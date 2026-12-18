@@ -82,7 +82,8 @@ Rules added after the port, each beside the text that showed the gap (comments b
 - a provider token cut short by a length limit, with the ellipsis after it (``cut``);
 - the values under ``data:`` and ``stringData:`` of a Kubernetes Secret, and a ``.netrc``
   password or account (``[redacted assignment]``);
-- twelve or more words of the BIP-39 list in a row (``mnemonic``);
+- twelve or more words of the BIP-39 list in a row, in any case and in list or table form
+  (``mnemonic``);
 - ``0x`` and 64 hex digits, unless the words beside it say it is a hash and none says key
   (``ethkey``);
 - the exact value of an exported variable whose name says secret (``[redacted env NAME]``).
@@ -1348,23 +1349,27 @@ def _redact_netrc(text: str) -> str:
 
 # --- Wallet recovery phrases --------------------------------------------------------------------
 # A BIP-39 recovery phrase (12 to 24 words of its 2048-word list) is a wallet's whole key, and is all
-# lower-case letters, so no shape takes it. Twelve or more listed words in a row, with only blanks,
-# commas, quotes, line breaks (raw or JSON-escaped), the Bash output arrow or list numbers ("1.",
-# "2)") between them, become one mnemonic placeholder. Prose does not run that long on the list:
-# its commonest words (the, of, to, and, a, is) are not on it. A phrase is drawn at random, so
-# its words are nearly all different: a run needs 9 different ones, which keeps a phrase with a
-# repeated word or two and leaves filler ("long text long text ...", "echo echo ...") alone. A
-# word glued to a digit ("word0") is an identifier, not a word.
+# letters, so no shape takes it. Twelve or more listed words in a row, in any case (a phone
+# capitalises the first, a note may use capitals), with only blanks, commas, quotes, hyphens, line
+# breaks (raw or JSON-escaped), the Bash output arrow, list marks ("-", "*", "•", "#"), table bars
+# ("|") or list numbers ("1.", "2)", "(3)", "#4") between them, become one mnemonic placeholder.
+# Prose does not run that long on the list: its commonest words (the, of, to, and, a, is) are not
+# on it. A phrase is drawn at random, so its words are nearly all different: a run needs 9
+# different ones, which keeps a phrase with a repeated word or two and leaves filler ("long text
+# long text ...", "ERROR WARNING ...", a table of a few repeated words) alone. A word glued to a
+# digit ("word0") is an identifier, not a word.
 _MNEMONIC_MIN = 12
 _MNEMONIC_MIN_DISTINCT = 9
-_MNEMONIC_GAP = r"(?:[ \t\r\n,\"']|\\[nrt]|→|[0-9]{1,3}(?![0-9])[.):]?)+"
-# A run of 12+ short lower-case words with such gaps: the only places the list is looked up.
+# Every gap character is outside [A-Za-z0-9], and a number takes its 1-3 digits whole, so a run of
+# gaps can be split one way only.
+_MNEMONIC_GAP = r"(?:[ \t\r\n,\"'|*•#(-]|\\[nrt]|→|[0-9]{1,3}(?![0-9])[.):]?)+"
+# A run of 12+ short words with such gaps: the only places the list is looked up.
 _MNEMONIC_RUN = re.compile(
-    r"(?:(?<![A-Za-z\\])|(?<=\\[nrt]))(?:[a-z]{3,8}(?![0-9])"
+    r"(?:(?<![A-Za-z\\])|(?<=\\[nrt]))(?:[A-Za-z]{3,8}(?![0-9])"
     + _MNEMONIC_GAP
-    + r"){%d,}[a-z]{3,8}(?![A-Za-z0-9])" % (_MNEMONIC_MIN - 1)
+    + r"){%d,}[A-Za-z]{3,8}(?![A-Za-z0-9])" % (_MNEMONIC_MIN - 1)
 )
-_MNEMONIC_WORD = re.compile(r"(?:(?<![A-Za-z\\])|(?<=\\[nrt]))[a-z]{3,8}(?![A-Za-z0-9])")
+_MNEMONIC_WORD = re.compile(r"(?:(?<![A-Za-z\\])|(?<=\\[nrt]))[A-Za-z]{3,8}(?![A-Za-z0-9])")
 
 
 def _redact_mnemonics(text: str) -> str:
@@ -1377,8 +1382,8 @@ def _redact_mnemonics(text: str) -> str:
     for found in _MNEMONIC_RUN.finditer(text):
         run = []
         for word in _MNEMONIC_WORD.finditer(text, found.start(), found.end()):
-            if word.group() in BIP39_ENGLISH:
-                run.append((word.group(), word.span()))
+            if word.group().lower() in BIP39_ENGLISH:
+                run.append((word.group().lower(), word.span()))
             else:
                 close(run)
                 run = []

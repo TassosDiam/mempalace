@@ -435,10 +435,81 @@ def test_a_phrase_inside_repeated_filler_is_hidden():
     assert not any(w in out.split() for w in words if w != "echo")
 
 
+def _table(words, columns=4):
+    rows = [words[i : i + columns] for i in range(0, len(words), columns)]
+    head = "| " + " | ".join(str(i) for i in range(1, columns + 1)) + " |"
+    rule = "|" + "---|" * columns
+    return "\n".join([head, rule] + ["| " + " | ".join(r) + " |" for r in rows])
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        lambda w: " ".join(x.capitalize() for x in w),
+        lambda w: " ".join(x.upper() for x in w),
+        lambda w: " ".join([w[0].capitalize()] + w[1:]),
+        lambda w: "-".join(w),
+        lambda w: " ".join(f"({i}) {x}" for i, x in enumerate(w, 1)),
+        lambda w: " ".join(f"#{i} {x}" for i, x in enumerate(w, 1)),
+        lambda w: "\n".join(f"- {x}" for x in w),
+        lambda w: "\n".join(f"* {x}" for x in w),
+        lambda w: "\n".join(f"• {x}" for x in w),
+        _table,
+        lambda w: "\n".join(f"→ {i:>2}. {x.capitalize()}" for i, x in enumerate(w, 1)),
+    ],
+    ids=[
+        "title-case",
+        "upper-case",
+        "first-capital",
+        "hyphens",
+        "paren-numbers",
+        "hash-numbers",
+        "dash-bullets",
+        "star-bullets",
+        "dot-bullets",
+        "table",
+        "arrow-numbered-capitals",
+    ],
+)
+@pytest.mark.parametrize("n", [12, 24])
+def test_a_recovery_phrase_in_any_case_or_list_form_is_hidden(layout, n):
+    import re
+
+    frame = {"backup", "phrase", "written", "down"}
+    words = [w for w in _phrase(n + 4) if w not in frame][:n]
+    text = "Backup phrase:\n" + layout(words) + "\nWritten down."
+    out = _settled(text, skip_shapes=True)
+    assert out.startswith("Backup phrase:") and out.endswith("Written down.")
+    assert out.count("[redacted mnemonic sha256:") == 1
+    left = {t.lower() for t in re.findall(r"[A-Za-z]+", out)} - frame
+    assert not left & set(words)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Title case and capitals in prose and logs: list words, but few of them in a row.
+        "The Quick Brown Fox Jumps Over The Lazy Dog Again And Again",
+        "ERROR WARNING ERROR WARNING ERROR WARNING ERROR WARNING ERROR WARNING ERROR WARNING",
+        # A table or a bullet list of a few repeated words.
+        "\n".join("| name | type | size | date |" for _ in range(6)),
+        "\n".join(f"- {w}" for w in ["apple", "banana", "apple", "banana"] * 5),
+        # Hyphenated names and numbered steps of ordinary prose.
+        "state-of-the-art, end-to-end, well-known and so on",
+        "(1) open the file (2) read it (3) close it (4) save it",
+    ],
+)
+def test_text_in_other_cases_and_lists_that_is_not_a_phrase_stays(text):
+    assert redact(text) == text
+
+
 def test_recovery_phrases_scale_linearly():
     _scales_linearly(lambda n: "abandon " * n, 2000)
     _scales_linearly(lambda n: "abandon zzzzzzzzzz " * n, 2000)
     _scales_linearly(lambda n: ("abandon " * 11 + "11111111111 ") * n, 200)
+    _scales_linearly(lambda n: "Abandon-" * n, 2000)
+    _scales_linearly(lambda n: "| (1) #2 • * - " * n + "abandon", 500)
+    _scales_linearly(lambda n: ("ABANDON | " * 11 + "11111111111 ") * n, 200)
 
 
 # ── 0x private keys ──────────────────────────────────────────────────────
