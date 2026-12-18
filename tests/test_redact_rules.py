@@ -824,6 +824,78 @@ def test_secret_names_scale_linearly():
     _scales_linearly(lambda n: ("ΚΩΔΙΚΟΣ" * 10 + "=x ") * n, 200)
 
 
+# ── Secrets after a command-line flag ────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "mysql -u root --password {v} -h db",
+        "vault login --token {v}",
+        "gpg --batch --passphrase {v} -d f.gpg",
+        "aws configure set --aws-secret-access-key {v}",
+        "deploy --api-key '{v}' --env prod",
+        'deploy --client-secret "{v}"',
+        "sshpass -p {v} ssh root@host",
+        "sshpass -p{v} ssh root@host",
+        "mysql -uroot -p{v} db",
+        "mysqldump -u app -p{v} shop > dump.sql",
+        "docker login -u me -p {v} registry.example.com",
+        "podman login --username me -p {v} quay.io",
+        "curl -u admin:{v} https://api.example.com/v1",
+        "curl -s --user 'admin:{v}' https://api.example.com/v1",
+        "curl --proxy-user bob:{v} -x proxy:3128 https://example.com",
+        "htpasswd -b .htpasswd admin {v}",
+        "htpasswd -bc /etc/nginx/.htpasswd admin {v}",
+        "htpasswd -nb admin {v}",
+        "ssh-keygen -t ed25519 -N {v} -f id",
+        "ssh-keygen -p -P {v} -N {v} -f id",
+        "openssl enc -aes-256-cbc -k {v} -in f",
+        "redis-cli -h cache -a {v} ping",
+        # In a Bash call as the miner writes it, and inside a raw JSONL line.
+        "[Bash] vault login --token {v}",
+        '{{"command": "sshpass -p {v} ssh root@host"}}',
+        '{{\\"command\\": \\"curl -u admin:{v}\\"}}',
+    ],
+)
+def test_a_secret_after_a_command_line_flag_is_hidden(template):
+    value = "hunter2pass"
+    out = _settled(template.format(v=value), skip_shapes=True)
+    assert value not in out and "[redacted assignment]" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "mysql -u root --password $DB_PASSWORD -h db",
+        'vault login --token "$(cat ~/.vault-token)"',
+        "gh secret set --token ${GH_TOKEN}",
+        "docker login -u me --password-stdin < token.txt",
+        "kubectl --token-file /run/token get pods",
+        "deploy --api-key <your-api-key>",
+        "mysql -u root -p shop",
+        "ssh-keygen -t ed25519 -N '' -f id",
+        "curl -u admin https://api.example.com/v1",
+        "Use the --token flag, or the --password option and the --api-key argument.",
+        "Pass --token and --password together.",
+        # Usage text names the value by its flag (argparse's metavar).
+        "  --api-key API_KEY     the key to use\n  --token TOKEN         a token",
+        "usage: deploy [--client-secret SECRET] [--password PASSWORD]",
+        "tar -p -czf a.tgz dir",
+        "git log -p -- file",
+    ],
+)
+def test_a_flag_with_no_secret_after_it_stays(text):
+    assert redact(text, skip_shapes=True) == text
+
+
+def test_flag_values_scale_linearly():
+    _scales_linearly(lambda n: "--password x " * n, 2000)
+    _scales_linearly(lambda n: "sshpass " * n, 2000)
+    _scales_linearly(lambda n: ("curl " + "-v " * 30) * n, 200)
+    _scales_linearly(lambda n: "htpasswd -b " * n, 2000)
+
+
 # ── Cases from an earlier upstream detector ──────────────────────────────
 # A closed upstream proposal redacted private keys and tokens in mined chunks. Its cases, rebuilt
 # from its description: each is a shape that real transcripts hold.
