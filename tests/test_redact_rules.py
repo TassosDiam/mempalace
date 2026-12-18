@@ -419,3 +419,54 @@ def test_recovery_phrases_scale_linearly():
     _scales_linearly(lambda n: "abandon " * n, 2000)
     _scales_linearly(lambda n: "abandon zzzzzzzzzz " * n, 2000)
     _scales_linearly(lambda n: ("abandon " * 11 + "11111111111 ") * n, 200)
+
+
+# ── 0x private keys ──────────────────────────────────────────────────────
+
+HEX = "0123456789abcdef"
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "cast send 0xabc 'transfer()' --private-key 0x{k}",
+        'accounts: ["0x{k}"],',
+        'const privKey = "0x{k}";',
+        "seed 0x{k}",
+        "wallet = Wallet('0x{k}')  # test secret",
+        "→ Private key: 0x{k}",
+        '{{"stdout": "deployer\\nkey: 0x{k}\\n"}}',
+    ],
+)
+def test_a_hex_private_key_beside_a_hint_is_hidden(template):
+    key = _rand(64, HEX)
+    out = _settled(template.format(k=key), skip_shapes=True)
+    assert key not in out and key[:16] not in out
+    assert "[redacted ethkey sha256:" in out
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        '"transactionHash": "0x{k}", "blockHash": "0x{h}"',
+        "tx 0x{k} confirmed in block 0x{h}",
+        '"topics": ["0x{k}"]',
+        "the private key stays offline\n0x{k} is the deploy transaction",
+        "the deployer key\\ntx 0x{k}",
+    ],
+)
+def test_a_hex_value_with_no_hint_beside_it_stays(template):
+    text = template.format(k=_rand(64, HEX), h=_rand(64, HEX))
+    assert redact(text, skip_shapes=True) == text
+
+
+def test_hex_keys_scale_linearly():
+    _scales_linearly(lambda n: "key " + " ".join("0x" + "ab" * 32 for _ in range(n)), 300)
+    _scales_linearly(lambda n: ("0x" + "ab" * 32 + " ") * n, 300)
+
+
+def test_a_second_pass_takes_no_hash_beside_a_redacted_key():
+    key, tx = _rand(64, HEX), _rand(64, HEX)
+    text = f"--private-key 0x{key} {'x' * 40} 0x{tx}\ntx 0x{tx} done"
+    out = _settled(text)
+    assert key not in out and out.endswith(f"\ntx 0x{tx} done")

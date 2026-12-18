@@ -772,6 +772,7 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     clean = _redact_k8s_secrets(clean)
     clean = _redact_netrc(clean)
     clean = _redact_mnemonics(clean)
+    clean = _redact_hex_keys(clean)
     # Named values are judged partly by distance (a field's braces, a vault item's marker), and
     # replacing one value moves its neighbours closer. Each pass only adds placeholders (one is
     # never replaced), so passes repeat until nothing changes. A cascade that has not settled by
@@ -1161,6 +1162,41 @@ def _redact_mnemonics(text: str) -> str:
         if len(words) >= _MNEMONIC_MIN:
             spans.append((words[0][0], words[-1][1]))
     return _replace_spans(text, spans, lambda value: _placeholder("mnemonic", value))
+
+
+# --- 0x private keys ----------------------------------------------------------------------------
+# An Ethereum-style private key is "0x" and 64 hex digits, the same shape as a transaction or block
+# hash, which must stay searchable. So one is taken only on a line that also holds a word saying
+# what it is: priv (private, privKey, --private-key), secret, key, mnemonic, seed, or a Hardhat
+# "accounts: [". A line ends at a line break, raw or JSON-escaped. Named assignments
+# (PRIVATE_KEY=0x...) were already taken by the named-value pass. Each line is searched for a hint
+# once, however many values it holds, so a long line of hashes costs linear time. A placeholder
+# this pass writes holds "key", but only on a line that already had a hint, so a second pass
+# takes nothing more.
+_HEX_KEY = re.compile(r"(?<![A-Za-z0-9_])0x[0-9a-fA-F]{64}(?![0-9A-Za-z_])")
+_HEX_KEY_HINT = re.compile(r"(?i:priv|secret|key|mnemonic|seed|accounts[\"']?[ \t]*[:=][ \t]*\[)")
+_LINE_BREAK = re.compile(r"\r|\n|\\[nr]")
+
+
+def _redact_hex_keys(text: str) -> str:
+    if "0x" not in text:
+        return text
+    keys = list(_HEX_KEY.finditer(text))
+    if not keys:
+        return text
+    breaks = [(b.start(), b.end()) for b in _LINE_BREAK.finditer(text)]
+    starts = [b[0] for b in breaks]
+    hinted = {}
+    spans = []
+    for key in keys:
+        line = bisect.bisect_left(starts, key.start())
+        if line not in hinted:
+            lo = breaks[line - 1][1] if line else 0
+            hi = breaks[line][0] if line < len(breaks) else len(text)
+            hinted[line] = _HEX_KEY_HINT.search(text, lo, hi) is not None
+        if hinted[line]:
+            spans.append(key.span())
+    return _replace_spans(text, spans, lambda value: _placeholder("ethkey", value))
 
 
 # --- Values named as secrets -------------------------------------------------------------------
