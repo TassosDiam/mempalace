@@ -123,7 +123,6 @@ def test_a_token_cut_short_by_the_command_limit_leaves_little(keep):
     assert not _leaks(GITHUB[4 : 4 + keep], out, window=8)
 
 
-@pytest.mark.xfail(strict=True, reason="Authorization header rule comes later")
 def test_a_bearer_token_in_a_curl_header_is_redacted():
     out = _bash(f'curl -s -H "Authorization: Bearer {PLAIN}" https://api.example.invalid/v1/me')
     assert not _leaks(PLAIN, out)

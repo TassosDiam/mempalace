@@ -698,6 +698,7 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
 
         clean = combined.sub(replace, clean)
     clean = _redact_codes(clean)
+    clean = _redact_http_credentials(clean)
     # Named values are judged partly by distance (a field's braces, a vault item's marker), and
     # replacing one value moves its neighbours closer. Each pass only adds placeholders (one is
     # never replaced), so passes repeat until nothing changes. A cascade that has not settled by
@@ -880,6 +881,88 @@ def _redact_codes(text: str) -> str:
         pos = end
     if not out:
         return text
+    out.append(text[pos:])
+    return "".join(out)
+
+
+# --- HTTP credentials ---------------------------------------------------------------------------
+# A header line, as curl -H, a verbose curl, an HTTP log or a request dump prints it:
+# "Authorization: Bearer <token>", "Authorization: Basic <base64>", a "Bearer <token>" alone (a
+# headers dict), and the values of "Cookie:", "Set-Cookie:" and curl's --cookie. The header name,
+# the scheme and each cookie's name and attributes stay; each value becomes [redacted assignment],
+# with no hash because a cookie or a Basic password may be guessable. A reference ($TOKEN,
+# ${TOKEN}, <token>, {token}) or a placeholder stays, and so does prose: a value has 8+ token
+# characters, and one with no scheme before it, or after a bare "Bearer", holds a digit.
+_HTTP_HEAD_END = r"(?:\\?[\"'])?[ \t]*:[ \t]*(?:\\?[\"'])?"
+_HTTP_VALUE = r"(?![\[$<{%])[A-Za-z0-9._~+/-]{8,}=*(?![A-Za-z0-9._~+/=-])"
+_HTTP_DIGIT = r"(?=[A-Za-z0-9._~+/=-]*[0-9])"
+_AUTH = re.compile(
+    r"(?<![A-Za-z0-9_-])(?i:(?:proxy-)?authorization)"
+    + _HTTP_HEAD_END
+    + r"(?:(?i:bearer|basic|token|bot|apikey)[ \t]+(?P<v>"
+    + _HTTP_VALUE
+    + r")|(?P<w>"
+    + _HTTP_DIGIT
+    + _HTTP_VALUE
+    + r"))"
+    + r"|(?<![A-Za-z0-9_-])(?i:bearer)[ \t]+(?P<x>"
+    + _HTTP_DIGIT
+    + r"(?=[A-Za-z0-9._~+/-]{12})"
+    + _HTTP_VALUE
+    + r")"
+)
+_COOKIE_HEAD = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:(?i:(?:set-)?cookie)" + _HTTP_HEAD_END + r"|--cookie[ \t]+[\"']?)"
+)
+_COOKIE_PAIR = re.compile(
+    r"(?P<name>[A-Za-z0-9!#$%&*+.^_`|~-]{1,80})=(?P<v>[^;\s\"'\\,]*)(?P<sep>;[ \t]*)?"
+)
+# Set-Cookie attributes: what the server says about the cookie, not the cookie.
+_COOKIE_ATTRIBUTES = frozenset(
+    {"path", "domain", "expires", "max-age", "samesite", "secure", "httponly", "priority"}
+    | {"partitioned", "version", "comment"}
+)
+
+
+def _redact_http_credentials(text: str) -> str:
+    low = text.lower()
+    if "authorization" not in low and "bearer" not in low and "cookie" not in low:
+        return text
+    spans = []
+    for m in _AUTH.finditer(text):
+        group = next(g for g in ("v", "w", "x") if m.group(g) is not None)
+        spans.append(m.span(group))
+    for head in _COOKIE_HEAD.finditer(text):
+        pos = head.end()
+        while True:
+            pair = _COOKIE_PAIR.match(text, pos)
+            if pair is None:
+                break
+            value = pair.group("v")
+            if (
+                value
+                and pair.group("name").lower() not in _COOKIE_ATTRIBUTES
+                and not value.startswith(("[", "$", "<", "{"))
+            ):
+                spans.append(pair.span("v"))
+            if pair.group("sep") is None:
+                break
+            pos = pair.end()
+    return _replace_spans(text, spans, ASSIGNMENT_PLACEHOLDER)
+
+
+def _replace_spans(text: str, spans, placeholder) -> str:
+    """``text`` with each span replaced by ``placeholder`` (a string, or a function of the value).
+    Spans may come in any order; one inside or overlapping an earlier kept span is dropped."""
+    if not spans:
+        return text
+    out, pos = [], 0
+    for start, end in sorted(spans):
+        if start < pos:
+            continue
+        out.append(text[pos:start])
+        out.append(placeholder(text[start:end]) if callable(placeholder) else placeholder)
+        pos = end
     out.append(text[pos:])
     return "".join(out)
 
