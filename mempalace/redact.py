@@ -1261,12 +1261,22 @@ def _replace_spans(text: str, spans, placeholder) -> str:
 # kubectl get secret -o yaml (or -o json) prints a Secret's values under data: (base64) and
 # stringData: (plain). Their keys name files and fields (tls.key, username, config.json), not
 # secrets, and a short value has no shape, so neither the named-value pass nor the shapes take
-# them. In a text that says "kind: Secret", every value under a data: or stringData: key, and the
-# lines of a block scalar there, becomes [redacted assignment]. A line may start with the Bash
-# output arrow or a line number. Everything else in the manifest (metadata, type) stays.
+# them. In a text that says "kind: Secret" or holds a "get secret" command, every value under a
+# data: or stringData: key, and the lines of a block scalar there, becomes [redacted assignment].
+# A line may start with the Bash output arrow or a line number. Everything else in the manifest
+# (metadata, type) stays.
+# The conversation miner keeps the first and last 20 lines of a Bash result, with an omission line
+# between (2026-12-18 review): that line does not end a data: block, and as kubectl prints "kind:"
+# after "data:", a long Secret can lose its kind line to the cut. So a top-level data: block whose
+# values are all base64 (each a multiple of 4 characters, one of them 12 or more) is taken too,
+# with no kind and no command; the test reads only the values before a cut. Lines after a cut and
+# deeper than data: are taken as the block's: the cut may have hidden where it ended (a long
+# metadata block then loses values it did not need to), and a leak costs more. A value another
+# rule already replaced makes a block fail the test, so a second pass decides as the first did.
 _K8S_KIND = re.compile(
     r"(?<![A-Za-z0-9_])[\"']?kind[\"']?[ \t]*:[ \t]*[\"']?Secret(?![A-Za-z0-9_])"
 )
+_K8S_GET = re.compile(r"(?<![\w-])(?i:get)[ \t]+(?i:secrets?)(?![\w-])")
 _K8S_LEAD = re.compile(r"(?:[ \t]*(?:\d{1,6}(?:\t|→)|→|>))?(?P<indent> *)")
 _K8S_KEY = re.compile(
     r"(?P<key>[\"']?[A-Za-z0-9._/-]+[\"']?)[ \t]*:(?:[ \t]+(?P<value>[^\r\n]*?))?[ \t]*\r?$"
@@ -1274,44 +1284,86 @@ _K8S_KEY = re.compile(
 _K8S_BLOCK = re.compile(r"[|>][-+]?[0-9]?")
 _K8S_JSON = re.compile(r"[\"'](?:data|stringData)[\"'][ \t]*:[ \t]*\{(?P<body>[^{}]*)\}")
 _K8S_JSON_PAIR = re.compile(r"\"[^\"\\]*\"[ \t\r\n]*:[ \t\r\n]*\"(?P<v>[^\"\\]*)\"")
+# The line normalize.py writes where it cut a Bash result.
+_OMITTED_LINE = re.compile(r"\.\.\. \[[0-9]+ lines omitted\] \.\.\.")
+_K8S_BASE64 = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+_K8S_BASE64_LONG = 12
+
+
+def _k8s_base64_data(values: List[str]) -> bool:
+    """Whether a data: block's values read as a Secret's: all base64, one of them long."""
+    return (
+        bool(values)
+        and all(len(v) % 4 == 0 and _K8S_BASE64.fullmatch(v) for v in values)
+        and any(len(v) >= _K8S_BASE64_LONG for v in values)
+    )
 
 
 def _redact_k8s_secrets(text: str) -> str:
-    if "Secret" not in text or not _K8S_KIND.search(text):
+    if "ata:" not in text and 'ata"' not in text and "ata'" not in text:
         return text
+    trusted = bool(
+        ("Secret" in text and _K8S_KIND.search(text))
+        or (("secret" in text or "SECRET" in text or "Secret" in text) and _K8S_GET.search(text))
+    )
     spans = []
-    for data in _K8S_JSON.finditer(text):
-        for pair in _K8S_JSON_PAIR.finditer(text, data.start("body"), data.end("body")):
-            if pair.group("v") and not pair.group("v").startswith("[redacted"):
-                spans.append(pair.span("v"))
+    if trusted:
+        for data in _K8S_JSON.finditer(text):
+            for pair in _K8S_JSON_PAIR.finditer(text, data.start("body"), data.end("body")):
+                if pair.group("v") and not pair.group("v").startswith("[redacted"):
+                    spans.append(pair.span("v"))
     block = scalar = None  # the indent of the data: key, and of a block scalar's key under it
+    found: List[Tuple[int, int]] = []  # the value spans of the open block
+    values: Optional[List[str]] = None  # its values, for the base64 test; None once it fails
+    cut = False  # the open block has passed an omission line: its values no longer count
+
+    def close():
+        if found and (trusted or (values is not None and _k8s_base64_data(values))):
+            spans.extend(found)
+
     start = 0
     for line in text.split("\n"):
         lead = _K8S_LEAD.match(line)
         indent, at = len(lead.group("indent")), lead.end()
         content = line[at:].rstrip("\r \t")
+        if block is not None and _OMITTED_LINE.fullmatch(content):
+            cut = True
+            start += len(line) + 1
+            continue  # the block goes on after the cut
         if block is not None and (not content or indent > block):
             if scalar is not None and indent > scalar:
                 if content:
-                    spans.append((start + at, start + at + len(content)))
+                    found.append((start + at, start + at + len(content)))
+                    if not cut:
+                        values = None  # a block scalar holds text, not base64
             elif content:
                 scalar = None
                 kv = _K8S_KEY.match(line, at)
                 value = kv.group("value") if kv else None
                 if value and _K8S_BLOCK.fullmatch(value):
                     scalar = indent
+                    if not cut:
+                        values = None
                 elif value and not value.startswith("[redacted"):
-                    spans.append((start + kv.start("value"), start + kv.end("value")))
+                    found.append((start + kv.start("value"), start + kv.end("value")))
+                    if values is not None and not cut:
+                        values.append(value)
+                elif value and not cut:
+                    values = None  # another rule took it: the test fails, as it will next time
         else:
+            close()
             block = scalar = None
+            found, values, cut = [], None, False
             kv = _K8S_KEY.match(line, at)
-            if (
-                kv
-                and not kv.group("value")
-                and kv.group("key").strip("\"'") in ("data", "stringData")
-            ):
+            name = kv.group("key").strip("\"'") if kv else None
+            if kv and not kv.group("value") and name in ("data", "stringData"):
                 block = indent
+                # Top level: no indent, or the one blank the Bash output arrow is followed by.
+                arrow = line[: lead.start("indent")].endswith("→")
+                top = indent == 0 or (arrow and indent == 1)
+                values = [] if top and name == "data" else None
         start += len(line) + 1
+    close()
     return _replace_spans(text, spans, ASSIGNMENT_PLACEHOLDER)
 
 
@@ -1694,9 +1746,11 @@ def _escaped_quote_end(text: str, i: int):
 
 
 def _block_span(text: str, key_start: int, at: int):
-    """The lines of a YAML block scalar after "key: |": those indented deeper than the key."""
+    """The lines of a YAML block scalar after "key: |": those indented deeper than the key. A
+    line's indent is counted after its lead (the Bash output arrow, a line number), and the
+    miner's omission line inside the block does not end it."""
     line_start = text.rfind("\n", 0, key_start) + 1
-    indent = len(text[line_start:key_start]) - len(text[line_start:key_start].lstrip(" "))
+    indent = len(_K8S_LEAD.match(text, line_start, key_start).group("indent"))
     end = text.find("\n", at)
     if end == -1:
         return None
@@ -1705,9 +1759,11 @@ def _block_span(text: str, key_start: int, at: int):
     while pos < len(text):
         nl = text.find("\n", pos)
         line = text[pos : nl if nl != -1 else len(text)]
-        if line.strip() and len(line) - len(line.lstrip(" ")) <= indent:
-            break
-        if line.strip():
+        lead = _K8S_LEAD.match(line)
+        content = line[lead.end() :].strip()
+        if content and not _OMITTED_LINE.fullmatch(content):
+            if len(lead.group("indent")) <= indent:
+                break
             last = pos + len(line)
         if nl == -1:
             break

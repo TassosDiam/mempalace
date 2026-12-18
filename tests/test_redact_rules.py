@@ -317,9 +317,89 @@ def test_text_that_is_not_a_secrets_data_stays(text):
     assert redact(text) == text
 
 
+def _bash_output(lines, n=20):
+    """Lines as the conversation miner writes a Bash result: each behind the arrow, and only
+    the first and last ``n`` when there are more than 2n, with an omission line between."""
+    if len(lines) <= 2 * n:
+        return "→ " + "\n→ ".join(lines)
+    omitted = len(lines) - 2 * n
+    return (
+        "→ "
+        + "\n→ ".join(lines[:n])
+        + f"\n→ ... [{omitted} lines omitted] ..."
+        + "\n→ "
+        + "\n→ ".join(lines[-n:])
+    )
+
+
+def _b64(n):
+    # base64 of a random value: a multiple of 4 characters.
+    return _rand(n - n % 4, B64)
+
+
+def test_secret_values_after_the_omission_line_are_hidden():
+    values = [_b64(16) for _ in range(60)]
+    lines = ["apiVersion: v1", "data:"] + [f"  key{i}: {v}" for i, v in enumerate(values)]
+    lines += ["kind: Secret", "metadata:", "  name: db", "type: Opaque"]
+    out = _settled("[Bash] kubectl get secret db -o yaml\n" + _bash_output(lines), skip_shapes=True)
+    assert not [v for v in values if v in out]
+    assert "lines omitted]" in out and "→   key59: [redacted assignment]" in out
+
+
+@pytest.mark.parametrize("tool_line", ["[Bash] kubectl -n prod get secret db -o yaml\n", ""])
+def test_secret_values_are_hidden_when_the_kind_line_was_cut(tool_line):
+    # kubectl prints keys in order, so "kind:" comes after "data:"; a long metadata block puts it
+    # in the omitted middle.
+    values = [_b64(24) for _ in range(30)]
+    lines = ["apiVersion: v1", "data:"] + [f"  key{i}: {v}" for i, v in enumerate(values)]
+    lines += ["kind: Secret", "metadata:", "  annotations:"]
+    lines += [f"    note{i}: value {i}" for i in range(25)]
+    lines += ["  name: db", "type: Opaque"]
+    out = _settled(tool_line + _bash_output(lines), skip_shapes=True)
+    assert "kind: Secret" not in out
+    assert not [v for v in values if v in out]
+    # After the cut, deeper lines are taken as the block's (the cut hid where it ended); a line
+    # back at the top level ends it.
+    assert out.endswith("→ type: Opaque")
+
+
+@pytest.mark.parametrize("lead", ["→ ", "     7→"])
+def test_a_block_scalar_behind_the_arrow_is_hidden(lead):
+    a, b = _rand(20), _rand(20)
+    text = "\n".join(lead + line for line in ["password: |", f"  {a}", f"  {b}", "user: app"])
+    out = _settled(text, skip_shapes=True)
+    assert a not in out and b not in out and out.endswith(lead + "user: app")
+
+
+def test_a_block_scalar_cut_by_the_omission_line_is_hidden():
+    body = [_rand(40) for _ in range(50)]
+    lines = ["config:", "  private_key: |"] + [f"    {x}" for x in body] + ["  user: app"]
+    out = _settled(_bash_output(lines), skip_shapes=True)
+    assert not [x for x in body if x in out] and out.endswith("→   user: app")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A ConfigMap's data, cut so that no kind line is left: plain values stay.
+        _bash_output(["data:"] + [f"  key{i}: value-{i}.example" for i in range(50)]),
+        # Short values that happen to be base64 letters (a flag, a port) are not a Secret's.
+        "data:\n  enabled: true\n  port: 8080\n  mode: prod",
+        # Nested under something else: not a Secret's top-level data.
+        "spec:\n  data:\n    a: " + "QUJDREVGR0hJSktMTU5PUFFSU1RV",
+    ],
+)
+def test_data_that_is_not_a_secrets_stays(text):
+    assert redact(text, skip_shapes=True) == text
+
+
 def test_kubernetes_secrets_scale_linearly():
     _scales_linearly(lambda n: "kind: Secret\ndata:\n" + "  k: v\n" * n, 500)
     _scales_linearly(lambda n: 'kind: Secret {"data": {' + '"k": "v", ' * n + "}}", 500)
+    _scales_linearly(lambda n: "data:\n" + "  k: QUJDREVGR0hJSktM\n" * n, 500)
+    _scales_linearly(lambda n: "→ data:\n" + "→ ... [3 lines omitted] ...\n" * n, 500)
+    _scales_linearly(lambda n: "→ password: |\n" + "→   x\n" * n, 500)
+    _scales_linearly(lambda n: "get secret\n" + "data:\n  k: v\n" * n, 500)
 
 
 # ── .netrc ───────────────────────────────────────────────────────────────
