@@ -2087,9 +2087,12 @@ _COMMANDS = re.compile(
 )
 _COMMAND_FLAG = [re.compile(f) for _, f, _ in _COMMAND_RULES]
 _CURL = len(_COMMAND_RULES) - 1
+# The flag letters are one run, read once; lookaheads find the b (and the n) in it. With two or
+# three runs over the same letters, a long run with no blank after it was split every way
+# (cubic in its length).
 _HTPASSWD = re.compile(
-    r"(?<![\w-])htpasswd[ \t]+-(?:[a-mo-zA-Z]*b[a-mo-zA-Z]*[ \t]+[^\s]+"
-    r"|[a-zA-Z]*(?:n[a-zA-Z]*b|b[a-zA-Z]*n)[a-zA-Z]*)[ \t]+[^\s]+[ \t]+"
+    r"(?<![\w-])htpasswd[ \t]+-(?:(?=[a-mo-zA-Z]*b)[a-mo-zA-Z]+[ \t]+[^\s]+"
+    r"|(?=[a-zA-Z]*n)(?=[a-zA-Z]*b)[a-zA-Z]+)[ \t]+[^\s]+[ \t]+"
 )
 _COMMAND_WORDS = ("sshpass", "mysql", "mariadb", "login", "ssh-keygen", "openssl", "redis", "curl")
 _RAW_ESCAPE = re.compile(r"\\[nrt\"]")

@@ -1107,6 +1107,9 @@ def test_flag_values_scale_linearly():
     _scales_linearly(lambda n: "sshpass " * n, 2000)
     _scales_linearly(lambda n: ("curl " + "-v " * 30) * n, 200)
     _scales_linearly(lambda n: "htpasswd -b " * n, 2000)
+    # A long run of flag letters with no blank after it: each split of the run was tried.
+    _scales_linearly(lambda n: "htpasswd -" + "bn" * n, 100)
+    _scales_linearly(lambda n: "htpasswd -" + "b" * n, 1000)
 
 
 # ── Cases from an earlier upstream detector ──────────────────────────────
