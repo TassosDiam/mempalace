@@ -114,9 +114,10 @@ _PEM_SEP = (
 )
 # A blank is a space or a tab, raw or URL-escaped (%20, %09): one token each, so blanks split one way.
 _PEM_BL = r"(?:[ \t]|%20|%09)"
-# A line number (from a numbered listing) belongs to the lead, never to a short body line.
+# A line number (from a numbered listing) belongs to the lead, never to a short body line. So does
+# the bare arrow that a mined transcript puts before each line of a Bash tool's output.
 _PEM_LINE_NO = r"\d{1,6}(?:\t|→|\\{1,3}t)"
-_PEM_LEAD = rf"{_PEM_BL}*(?:>{_PEM_BL}*){{0,4}}(?:{_PEM_LINE_NO}{_PEM_BL}*)?"
+_PEM_LEAD = rf"{_PEM_BL}*(?:>{_PEM_BL}*){{0,4}}(?:(?:{_PEM_LINE_NO}|→){_PEM_BL}*)?"
 # The armour may be URL-escaped too: a dash as %2D, a space as %20 or "+".
 _PEM_DASH5 = r"(?:-|%2[Dd]){5}"
 _PEM_SP = r"(?: |%20|\+)"

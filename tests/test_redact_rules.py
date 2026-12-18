@@ -138,3 +138,32 @@ def test_text_about_http_credentials_stays(text):
 def test_http_credentials_scale_linearly():
     _scales_linearly(lambda n: "Authorization: Bearer x\nCookie: a=b; " * n, 400)
     _scales_linearly(lambda n: "Cookie: " + "a=b; " * n, 2000)
+
+
+# ── PEM keys in Bash output ──────────────────────────────────────────────
+
+B64 = string.ascii_letters + string.digits + "+/"
+_LABEL = "OPENSSH " + "PRIVATE KEY"
+
+
+def _pem(lines: int = 25, last: int = 6):
+    body = [_rand(64, B64) for _ in range(lines)] + [_rand(last, B64) + "=="]
+    text = f"-----BEGIN {_LABEL}-----\n" + "\n".join(body) + f"\n-----END {_LABEL}-----"
+    return text, body
+
+
+def test_a_pem_key_behind_the_bash_output_arrow_is_one_placeholder():
+    pem, body = _pem()
+    text = "\n".join("→ " + line for line in pem.split("\n"))
+    out = _settled(text, skip_shapes=True)
+    assert out.startswith("→ [redacted pem sha256:") and out.count("[redacted") == 1
+    assert all(_hidden(line, out) for line in body)
+
+
+def test_a_pem_key_behind_the_arrow_in_a_longer_output_leaves_the_rest():
+    pem, body = _pem(lines=3)
+    lines = ["$ cat id_ed25519"] + pem.split("\n") + ["done"]
+    out = _settled("\n".join("→ " + line for line in lines), skip_shapes=True)
+    assert out.startswith("→ $ cat id_ed25519\n→ [redacted pem sha256:")
+    assert out.endswith("]\n→ done")
+    assert all(_hidden(line, out) for line in body)
