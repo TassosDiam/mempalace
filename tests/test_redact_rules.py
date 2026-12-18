@@ -259,3 +259,64 @@ def test_a_prefix_with_nothing_after_it_stays(text):
 def test_cut_tokens_scale_linearly():
     _scales_linearly(lambda n: "ghp_abcd " * n, 2000)
     _scales_linearly(lambda n: ("sk-" + "a" * 50 + " ") * n, 400)
+
+
+# ── Kubernetes Secrets ───────────────────────────────────────────────────
+
+
+def _secret_yaml(a, b, c, lead=""):
+    lines = [
+        "apiVersion: v1",
+        "data:",
+        f"  tls.key: {a}",
+        f"  username: {b}",
+        "kind: Secret",
+        "metadata:",
+        "  name: db-credentials",
+        "  namespace: prod",
+        "stringData:",
+        "  config.yaml: |",
+        "    host: db.prod.internal",
+        f"    auth: {c}",
+        "type: Opaque",
+    ]
+    return "\n".join(lead + line for line in lines)
+
+
+@pytest.mark.parametrize("lead", ["", "→ ", "     7→"])
+def test_the_values_of_a_kubernetes_secret_are_hidden(lead):
+    a, b, c = _rand(12, B64), _rand(8, LOW), _rand(10, LOW)
+    out = _settled(_secret_yaml(a, b, c, lead), skip_shapes=True)
+    for value in (a, b, c):
+        assert value not in out
+    for kept in ("tls.key: [redacted", "username: [redacted", "config.yaml: |", "kind: Secret"):
+        assert kept in out
+    assert "name: db-credentials" in out and "namespace: prod" in out and "type: Opaque" in out
+
+
+def test_the_values_of_a_kubernetes_secret_in_json_are_hidden():
+    a, b = _rand(12, B64), _rand(8, LOW)
+    text = (
+        '{"apiVersion": "v1", "data": {"tls.key": "%s", "username": "%s"}, '
+        '"kind": "Secret", "metadata": {"name": "db"}}' % (a, b)
+    )
+    out = _settled(text, skip_shapes=True)
+    assert a not in out and b not in out
+    assert '"tls.key": "[redacted assignment]"' in out and '"name": "db"' in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "apiVersion: v1\nkind: ConfigMap\ndata:\n  log.level: debug\n  region: eu-west-1\n",
+        "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  labels:\n    app: api\n",
+        "Use a Secret (kind: Secret) and read it with data: from the volume.",
+    ],
+)
+def test_text_that_is_not_a_secrets_data_stays(text):
+    assert redact(text) == text
+
+
+def test_kubernetes_secrets_scale_linearly():
+    _scales_linearly(lambda n: "kind: Secret\ndata:\n" + "  k: v\n" * n, 500)
+    _scales_linearly(lambda n: 'kind: Secret {"data": {' + '"k": "v", ' * n + "}}", 500)

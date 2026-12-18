@@ -767,6 +767,7 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     clean = _redact_pem_tails(clean)
     clean = _redact_codes(clean)
     clean = _redact_http_credentials(clean)
+    clean = _redact_k8s_secrets(clean)
     # Named values are judged partly by distance (a field's braces, a vault item's marker), and
     # replacing one value moves its neighbours closer. Each pass only adds placeholders (one is
     # never replaced), so passes repeat until nothing changes. A cascade that has not settled by
@@ -1033,6 +1034,64 @@ def _replace_spans(text: str, spans, placeholder) -> str:
         pos = end
     out.append(text[pos:])
     return "".join(out)
+
+
+# --- Kubernetes Secrets -------------------------------------------------------------------------
+# kubectl get secret -o yaml (or -o json) prints a Secret's values under data: (base64) and
+# stringData: (plain). Their keys name files and fields (tls.key, username, config.json), not
+# secrets, and a short value has no shape, so neither the named-value pass nor the shapes take
+# them. In a text that says "kind: Secret", every value under a data: or stringData: key, and the
+# lines of a block scalar there, becomes [redacted assignment]. A line may start with the Bash
+# output arrow or a line number. Everything else in the manifest (metadata, type) stays.
+_K8S_KIND = re.compile(
+    r"(?<![A-Za-z0-9_])[\"']?kind[\"']?[ \t]*:[ \t]*[\"']?Secret(?![A-Za-z0-9_])"
+)
+_K8S_LEAD = re.compile(r"(?:[ \t]*(?:\d{1,6}(?:\t|→)|→|>))?(?P<indent> *)")
+_K8S_KEY = re.compile(
+    r"(?P<key>[\"']?[A-Za-z0-9._/-]+[\"']?)[ \t]*:(?:[ \t]+(?P<value>[^\r\n]*?))?[ \t]*\r?$"
+)
+_K8S_BLOCK = re.compile(r"[|>][-+]?[0-9]?")
+_K8S_JSON = re.compile(r"[\"'](?:data|stringData)[\"'][ \t]*:[ \t]*\{(?P<body>[^{}]*)\}")
+_K8S_JSON_PAIR = re.compile(r"\"[^\"\\]*\"[ \t\r\n]*:[ \t\r\n]*\"(?P<v>[^\"\\]*)\"")
+
+
+def _redact_k8s_secrets(text: str) -> str:
+    if "Secret" not in text or not _K8S_KIND.search(text):
+        return text
+    spans = []
+    for data in _K8S_JSON.finditer(text):
+        for pair in _K8S_JSON_PAIR.finditer(text, data.start("body"), data.end("body")):
+            if pair.group("v") and not pair.group("v").startswith("[redacted"):
+                spans.append(pair.span("v"))
+    block = scalar = None  # the indent of the data: key, and of a block scalar's key under it
+    start = 0
+    for line in text.split("\n"):
+        lead = _K8S_LEAD.match(line)
+        indent, at = len(lead.group("indent")), lead.end()
+        content = line[at:].rstrip("\r \t")
+        if block is not None and (not content or indent > block):
+            if scalar is not None and indent > scalar:
+                if content:
+                    spans.append((start + at, start + at + len(content)))
+            elif content:
+                scalar = None
+                kv = _K8S_KEY.match(line, at)
+                value = kv.group("value") if kv else None
+                if value and _K8S_BLOCK.fullmatch(value):
+                    scalar = indent
+                elif value and not value.startswith("[redacted"):
+                    spans.append((start + kv.start("value"), start + kv.end("value")))
+        else:
+            block = scalar = None
+            kv = _K8S_KEY.match(line, at)
+            if (
+                kv
+                and not kv.group("value")
+                and kv.group("key").strip("\"'") in ("data", "stringData")
+            ):
+                block = indent
+        start += len(line) + 1
+    return _replace_spans(text, spans, ASSIGNMENT_PLACEHOLDER)
 
 
 # --- Values named as secrets -------------------------------------------------------------------
