@@ -72,6 +72,24 @@ A webhook id beside its label is replaced. Its limits:
   digit. ``webhook id(s) are not registered`` passes.
 - A YAML ``!secret <name>`` value is left; it names an entry in a secret store.
 
+Rules added after the port, each beside the text that showed the gap (comments below):
+
+- ``Authorization`` header values, a bare ``Bearer`` token and cookie values, the header and
+  cookie names kept (``[redacted assignment]``);
+- a PEM key behind the Bash output arrow, and the tail of one whose BEGIN line was cut off
+  (``pem``);
+- a provider token cut short by a length limit, with the ellipsis after it (``cut``);
+- the values under ``data:`` and ``stringData:`` of a Kubernetes Secret, and a ``.netrc``
+  password or account (``[redacted assignment]``);
+- twelve or more words of the BIP-39 list in a row (``mnemonic``);
+- ``0x`` and 64 hex digits on a line that names a key or a seed (``ethkey``); hashes elsewhere stay;
+- the exact value of an exported variable whose name says secret (``[redacted env NAME]``).
+
+Settings in the palace config, beside ``secret_patterns``: ``secret_rules_off`` lists rules to
+turn off (:func:`rule_names`); ``secret_env`` (default on), ``secret_env_names`` and
+``secret_env_ignore`` tune the exported-value rule. A setting of the wrong type, or an unknown
+rule name, fails closed like a pattern that does not compile.
+
 Ported from techempower-org/mempalace at 37ad9a2 (Jeffrey Hein), MIT licensed
 like this project, without its password-vault lookups. The dated notes in the
 comments below record what each rule was written for in that fork.

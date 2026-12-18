@@ -11,6 +11,17 @@ applied. Two layers use the same detector:
   string values of their metadata before the backend sees them
   (:func:`wrap_collection_writes`).
 
+The entry gates are the ``<private>`` functions in :mod:`mempalace.privacy`, which every ingest
+path already calls on whole text and which run the detector too; ``validate_tool_arguments``,
+which every door that runs an MCP tool goes through (:func:`redact_tool_arguments`); and
+``HubClient.post``, before a tool call leaves for a hub. The store gates beside the collections
+are the knowledge graph's writes, the WAL, the revision journal, the logstream, the daemon's job
+queue and tunnel labels, each calling :func:`redact_text` or :func:`redact_value`.
+
+Values are judged by the key they sit under (:data:`LOOKUP_KEYS`, :data:`PATH_KEYS`), one table
+for drawer metadata, tool arguments, WAL lines, logstream metadata and the daemon's queue, so a
+filter redacted on the way in matches what was stored.
+
 A placeholder is never matched again, so text that passes both layers is redacted once.
 
 ``redact_secrets`` in ``config.json``, or ``MEMPALACE_REDACT_SECRETS`` in the environment,
