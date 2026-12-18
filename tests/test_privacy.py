@@ -242,6 +242,7 @@ class TestUnpairedPrivateTags:
             lambda n: "→ a\n" * n + "→ </private>\n" * n,
             lambda n: "<private>" + "\n[Bash] ls" * n,
             lambda n: "\n\n> q" * n + "</private>",
+            lambda n: "</private" + "<private\n" * n,
         ],
     )
     def test_unpaired_tags_scale_linearly(self, make):

@@ -165,10 +165,14 @@ _PEM_GAP = rf"(?:{_PEM_SEP}{_PEM_LEAD})"
 # A short line counts as key only as the last data line: right before END, or before a PGP checksum
 # line ("=" and 4 characters) and END.
 _PEM_LAST = rf"(?={_PEM_GAP}*(?:=[A-Za-z0-9+/]{{4}}{_PEM_BL}*{_PEM_GAP}*)?{_PEM_END})"
+_PEM_HEADER_MAX = 20
 _PEM = (
     # The BEGIN line owns its trailing blanks. A header line's value is taken whole and never given
     # back (a lookahead captures it, a backreference consumes it: an atomic group that works on Python
-    # 3.10), so a run of long header lines cannot be retried at every shorter length.
+    # 3.10), so a run of long header lines cannot be retried at every shorter length. A key has a few
+    # header lines (Proc-Type and DEK-Info, or an armour's Version and Comment): 20 at most are read,
+    # since a header line may hold the BEGIN line a later match starts from, and with no bound each
+    # of those starts read every line after it (2026-12-18 review: quadratic).
     # The body starts on the BEGIN line (glued or after blanks): runs of 16+ separated by blanks and
     # ending at a line end or END (a key flattened onto one line), or one strong run. Or it starts after
     # header lines and line breaks with a body line. A body wrapped at a short width (lines under 16)
@@ -180,7 +184,8 @@ _PEM = (
     rf"(?:{_PEM_BL}+{_PEM_B64}{{1,15}}(?={_PEM_BL}*{_PEM_LAST}))?{_PEM_BL}*{_PEM_EOL}"
     rf"|{_PEM_STRONG}"
     rf"|(?:{_PEM_GAP}+(?!{_PEM_LINE_NO}){_PEM_B64}{{1,76}}{_PEM_BL}*){{2,}}(?={_PEM_GAP}*{_PEM_END})"
-    rf"|(?:{_PEM_GAP}[A-Za-z][A-Za-z0-9-]{{0,40}}:(?=(?P<pemhv>(?:(?!{_PEM_SEP})[^\r\n])*))(?P=pemhv))*"
+    rf"|(?:{_PEM_GAP}[A-Za-z][A-Za-z0-9-]{{0,40}}:"
+    rf"(?=(?P<pemhv>(?:(?!{_PEM_SEP})[^\r\n])*))(?P=pemhv)){{0,{_PEM_HEADER_MAX}}}"
     rf"{_PEM_GAP}+{_PEM_LINE})"
     rf"(?:{_PEM_GAP}+(?:{_PEM_B64}{{16,}}{_PEM_BL}*{_PEM_EOL}|(?!{_PEM_LINE_NO}){_PEM_B64}{{1,15}}{_PEM_BL}*{_PEM_LAST}))*"
     rf"(?:{_PEM_GAP}*{_PEM_END})?"
@@ -1207,6 +1212,7 @@ _COOKIE_HEAD = re.compile(
 _COOKIE_PAIR = re.compile(
     r"(?P<name>[A-Za-z0-9!#$%&*+.^_`|~-]{1,80})=(?P<v>[^;\s\"'\\,]*)(?P<sep>;[ \t]*)?"
 )
+_COOKIE_NAME = re.compile(r"[A-Za-z0-9!#$%&*+.^_`|~-]{1,80}=")
 # Set-Cookie attributes: what the server says about the cookie, not the cookie.
 _COOKIE_ATTRIBUTES = frozenset(
     {"path", "domain", "expires", "max-age", "samesite", "secure", "httponly", "priority"}
@@ -1222,23 +1228,52 @@ def _redact_http_credentials(text: str) -> str:
     for m in _AUTH.finditer(text):
         group = next(g for g in ("v", "w", "x") if m.group(g) is not None)
         spans.append(m.span(group))
+    # A head may sit inside a value ("a=Cookie:b=c; "), and walking the rest again from each such
+    # head took quadratic time (2026-12-18 review). It need not be walked: a head that ends inside
+    # the walk before it ends after a ":", which only a value holds, so its first pair ends where
+    # that value ends, and after it the walks are one. That pair matters only inside a value the
+    # walk kept (an attribute's, or a reference); its name is read up to its "=", never further.
+    reached = -1  # where the last walk ended
+    values: List[List] = []  # the last walk's values: [start, end, hidden]
+    at = 0  # the first of them a later head can end in
     for head in _COOKIE_HEAD.finditer(text):
         pos = head.end()
+        if pos <= reached:
+            while at < len(values) and values[at][1] < pos:
+                at += 1
+            if at == len(values) or values[at][2] or pos <= values[at][0]:
+                continue
+            pair = _COOKIE_NAME.match(text, pos, values[at][1])
+            if pair is not None:
+                start, end = pair.end(), values[at][1]
+                hidden = _cookie_hidden(text[pos : start - 1], text[start:end])
+                values[at] = [start, end, hidden]
+                if hidden:
+                    spans.append((start, end))
+            continue
+        values, at, reached = [], 0, pos
         while True:
             pair = _COOKIE_PAIR.match(text, pos)
             if pair is None:
                 break
-            value = pair.group("v")
-            if (
-                value
-                and pair.group("name").lower() not in _COOKIE_ATTRIBUTES
-                and not value.startswith(("[", "$", "<", "{"))
-            ):
+            hidden = _cookie_hidden(pair.group("name"), pair.group("v"))
+            values.append([pair.start("v"), pair.end("v"), hidden])
+            if hidden:
                 spans.append(pair.span("v"))
+            reached = pair.end()
             if pair.group("sep") is None:
                 break
             pos = pair.end()
     return _replace_spans(text, spans, ASSIGNMENT_PLACEHOLDER)
+
+
+def _cookie_hidden(name: str, value: str) -> bool:
+    """Whether a cookie pair's value is a secret: not empty, not an attribute, not a reference."""
+    return (
+        bool(value)
+        and name.lower() not in _COOKIE_ATTRIBUTES
+        and not value.startswith(("[", "$", "<", "{"))
+    )
 
 
 def _replace_spans(text: str, spans, placeholder) -> str:
@@ -1278,8 +1313,11 @@ _K8S_KIND = re.compile(
 )
 _K8S_GET = re.compile(r"(?<![\w-])(?i:get)[ \t]+(?i:secrets?)(?![\w-])")
 _K8S_LEAD = re.compile(r"(?:[ \t]*(?:\d{1,6}(?:\t|→)|→|>))?(?P<indent> *)")
+# The value is read greedily and _k8s_value takes its trailing blanks off: a lazy value with "[ \t]*$"
+# after it read the blanks again at each longer reading, so a value, a long run of blanks and one
+# more character took quadratic time (2026-12-18 review).
 _K8S_KEY = re.compile(
-    r"(?P<key>[\"']?[A-Za-z0-9._/-]+[\"']?)[ \t]*:(?:[ \t]+(?P<value>[^\r\n]*?))?[ \t]*\r?$"
+    r"(?P<key>[\"']?[A-Za-z0-9._/-]+[\"']?)[ \t]*:(?:[ \t]+(?P<value>[^\r\n]*))?\r?$"
 )
 _K8S_BLOCK = re.compile(r"[|>][-+]?[0-9]?")
 _K8S_JSON = re.compile(r"[\"'](?:data|stringData)[\"'][ \t]*:[ \t]*\{(?P<body>[^{}]*)\}")
@@ -1288,6 +1326,13 @@ _K8S_JSON_PAIR = re.compile(r"\"[^\"\\]*\"[ \t\r\n]*:[ \t\r\n]*\"(?P<v>[^\"\\]*)
 _OMITTED_LINE = re.compile(r"\.\.\. \[[0-9]+ lines omitted\] \.\.\.")
 _K8S_BASE64 = re.compile(r"[A-Za-z0-9+/]+={0,2}")
 _K8S_BASE64_LONG = 12
+
+
+def _k8s_value(kv: Optional[re.Match]) -> Optional[str]:
+    """The value of a key line, without its trailing blanks: None for no line or no value."""
+    if kv is None or kv.group("value") is None:
+        return None
+    return kv.group("value").rstrip(" \t")
 
 
 def _k8s_base64_data(values: List[str]) -> bool:
@@ -1339,13 +1384,14 @@ def _redact_k8s_secrets(text: str) -> str:
             elif content:
                 scalar = None
                 kv = _K8S_KEY.match(line, at)
-                value = kv.group("value") if kv else None
+                value = _k8s_value(kv)
                 if value and _K8S_BLOCK.fullmatch(value):
                     scalar = indent
                     if not cut:
                         values = None
                 elif value and not value.startswith("[redacted"):
-                    found.append((start + kv.start("value"), start + kv.end("value")))
+                    begin = start + kv.start("value")
+                    found.append((begin, begin + len(value)))
                     if values is not None and not cut:
                         values.append(value)
                 elif value and not cut:
@@ -1356,7 +1402,7 @@ def _redact_k8s_secrets(text: str) -> str:
             found, values, cut = [], None, False
             kv = _K8S_KEY.match(line, at)
             name = kv.group("key").strip("\"'") if kv else None
-            if kv and not kv.group("value") and name in ("data", "stringData"):
+            if kv and not _k8s_value(kv) and name in ("data", "stringData"):
                 block = indent
                 # Top level: no indent, or the one blank the Bash output arrow is followed by.
                 arrow = line[: lead.start("indent")].endswith("→")
@@ -1373,11 +1419,14 @@ def _redact_k8s_secrets(text: str) -> str:
 # several. In an entry for a host (a name with a dot or a port) or the default entry, the values
 # of password and account become [redacted assignment]; machine and login stay. Tokens may be
 # separated by line breaks (raw or JSON-escaped), the Bash output arrow or a line number.
+# The host holds no arrow, so a run of separators can end in one place only: when the host could
+# take the arrows too, each shorter run of them was tried, and the dot the host needs was looked for
+# to the end of the run each time (2026-12-18 review: quadratic on runs of arrows).
 _NETRC_WS = r"(?:[ \t\r\n]|\\[nrt]|\d{1,6}→|→)+"
 _NETRC = re.compile(
     r"(?:(?<![A-Za-z0-9_.-])|(?<=\\[nrt]))(?:machine"
     + _NETRC_WS
-    + r"(?=[^\s\\]*[.:])[^\s\\]+|default)(?P<rest>(?:"
+    + r"(?=[^\s\\→]*[.:])[^\s\\→]+|default)(?P<rest>(?:"
     + _NETRC_WS
     + r"(?:login|account|password|port)"
     + _NETRC_WS

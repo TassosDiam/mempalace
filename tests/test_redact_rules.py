@@ -135,9 +135,31 @@ def test_text_about_http_credentials_stays(text):
     assert redact(text) == text
 
 
+@pytest.mark.parametrize(
+    "template",
+    [
+        "Set-Cookie: Path=cookie:sid={v}; HttpOnly",
+        "Cookie: a=$x;cookie:sid={v}",
+        "Cookie: path=cookie:path=cookie:sid={v}",
+    ],
+)
+def test_a_cookie_header_inside_a_kept_value_is_still_read(template):
+    # A value that is kept (an attribute's, or one that reads as a reference) may hold a cookie
+    # header of its own, and the pair after that header is a cookie.
+    value = _rand(14, LOW)
+    out = _settled(template.format(v=value), skip_shapes=True)
+    assert value not in out and "sid=[redacted assignment]" in out
+
+
 def test_http_credentials_scale_linearly():
     _scales_linearly(lambda n: "Authorization: Bearer x\nCookie: a=b; " * n, 400)
     _scales_linearly(lambda n: "Cookie: " + "a=b; " * n, 2000)
+    # A cookie header inside the values of another: each one used to walk the rest again.
+    _scales_linearly(lambda n: "Set-Cookie: " + "a=Cookie:b=c; " * n, 200)
+    _scales_linearly(lambda n: "cookie: " + "a=cookie:b=c; " * n, 200)
+    _scales_linearly(lambda n: "Cookie: path=" + "cookie:path=" * n, 500)
+    _scales_linearly(lambda n: "Cookie: a=" + "cookie:a=" * n, 500)
+    _scales_linearly(lambda n: "Cookie: a=" + "cookie:a=" * n + ";" + " " * n, 500)
 
 
 # ── PEM keys in Bash output ──────────────────────────────────────────────
@@ -211,6 +233,24 @@ def test_pem_tails_scale_linearly():
     _scales_linearly(lambda n: f"-----END {_LABEL}-----\n" * n, 500)
     _scales_linearly(lambda n: ("A" * 64 + "\n") * n + "x y\n" + f"-----END {_LABEL}-----", 500)
     _scales_linearly(lambda n: ("A" * 64 + "\n" + f"-----END {_LABEL}-----\n") * n, 300)
+
+
+@pytest.mark.parametrize("lead", ["", "→ ", "     4→"])
+def test_a_header_line_that_names_another_begin_line_does_not_hide_the_key(lead):
+    pem, body = _pem(lines=3)
+    lines = pem.split("\n")
+    lines.insert(1, f"Comment: copied from -----BEGIN {_LABEL}-----")
+    out = _settled("\n".join(lead + line for line in lines), skip_shapes=True)
+    assert all(_hidden(line, out) for line in body)
+
+
+def test_pem_header_lines_scale_linearly():
+    # Every header value holds the BEGIN line of the next "key": each used to read the rest.
+    begin = f"-----BEGIN {_LABEL}-----"
+    _scales_linearly(lambda n: ("Comment: " + begin + "\r\n") * n, 100)
+    _scales_linearly(lambda n: ("→ X: " + begin + "\n") * n, 100)
+    _scales_linearly(lambda n: ("X: " + begin + "\\n") * n, 100)
+    _scales_linearly(lambda n: ("X: " + begin + "%0A") * n, 100)
 
 
 # ── Tokens cut short by a length limit ───────────────────────────────────
@@ -393,6 +433,13 @@ def test_data_that_is_not_a_secrets_stays(text):
     assert redact(text, skip_shapes=True) == text
 
 
+def test_blanks_after_a_secret_value_stay_and_the_value_goes():
+    a, b = _b64(16), _b64(12)
+    out = _settled(f"kind: Secret\ndata:\n  a: {a}   \n  b: {b}\t\r\n", skip_shapes=True)
+    hidden = "[redacted assignment]"
+    assert out == f"kind: Secret\ndata:\n  a: {hidden}   \n  b: {hidden}\t\r\n"
+
+
 def test_kubernetes_secrets_scale_linearly():
     _scales_linearly(lambda n: "kind: Secret\ndata:\n" + "  k: v\n" * n, 500)
     _scales_linearly(lambda n: 'kind: Secret {"data": {' + '"k": "v", ' * n + "}}", 500)
@@ -400,6 +447,11 @@ def test_kubernetes_secrets_scale_linearly():
     _scales_linearly(lambda n: "→ data:\n" + "→ ... [3 lines omitted] ...\n" * n, 500)
     _scales_linearly(lambda n: "→ password: |\n" + "→   x\n" * n, 500)
     _scales_linearly(lambda n: "get secret\n" + "data:\n  k: v\n" * n, 500)
+    # A value followed by a long run of blanks and one more character: each longer reading of the
+    # value used to scan the blanks again.
+    _scales_linearly(lambda n: "kind: Secret\ndata:\n  a: x" + " " * n + "y", 500)
+    _scales_linearly(lambda n: "data:\na: x" + " " * n + "y", 500)
+    _scales_linearly(lambda n: "get secret\nstringData:\n  a: x" + "\t" * n + "y", 500)
 
 
 # ── .netrc ───────────────────────────────────────────────────────────────
@@ -414,6 +466,7 @@ def test_kubernetes_secrets_scale_linearly():
         "     1→machine git.example.invalid login alice password {v}",
         "default login anonymous password {v}",
         "machine 127.0.0.1:8080 login bob account {v}",
+        "machine api.example.invalid\n  2→login alice\n  3→password {v}",
         '{{"stdout": "machine api.example.invalid\\nlogin alice\\npassword {v}\\n"}}',
     ],
 )
@@ -439,6 +492,11 @@ def test_text_about_logins_stays(text):
 def test_netrc_scales_linearly():
     _scales_linearly(lambda n: "machine a.b login x " * n, 400)
     _scales_linearly(lambda n: "machine a.b " + "login x " * n, 400)
+    # Runs of the Bash output arrow, which both a separator and a host could take.
+    _scales_linearly(lambda n: "password machine " + "→" * n + "abc", 500)
+    _scales_linearly(lambda n: "password machine a.b" + "→" * n + "z", 300)
+    _scales_linearly(lambda n: "password " + "machine→" * n, 500)
+    _scales_linearly(lambda n: "account machine " + "1→" * n + " x", 500)
 
 
 # ── Wallet recovery phrases ──────────────────────────────────────────────
