@@ -824,6 +824,81 @@ def test_secret_names_scale_linearly():
     _scales_linearly(lambda n: ("ΚΩΔΙΚΟΣ" * 10 + "=x ") * n, 200)
 
 
+# ── Weak values on a config line ─────────────────────────────────────────
+# After ": " or " = " a bare value used to need 8+ characters of two kinds, to keep prose and code
+# readable. When a secret-named key starts its line and its value runs to the line's end, the line
+# is config, not prose: the value goes whatever it looks like, unless it is a reference or code.
+# Accepted cost: "password: required" in a document.
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "POSTGRES_PASSWORD: {v}",
+        "services:\n  db:\n    environment:\n      POSTGRES_PASSWORD: {v}\n      POSTGRES_USER: app",
+        "pwd = {v}",
+        "token: {v}",
+        "→   password: {v}",
+        "  - password: {v}",
+        "     12→password = {v}",
+        "password: {v}  # dev only",
+        '{{"stdout": "db:\\n  password: {v}\\n  user: app"}}',
+        # Blanks and signs that are not ASCII.
+        "password:\u00a0{v}",
+        "password=\u00a0{v}",
+        "password\uff1d{v}",
+        "password\uff1a{v}",
+    ],
+)
+@pytest.mark.parametrize(
+    "value", ["mysecretpassword", "Hunt3r", "aB3(xY9!kL2#zQ", "my.secret.pass"]
+)
+def test_a_weak_value_on_a_config_line_is_hidden(template, value):
+    out = _settled(template.format(v=value), skip_shapes=True)
+    assert value not in out and "[redacted assignment]" in out
+
+
+def test_several_words_on_a_config_line_go_too():
+    out = _settled("password: correct horse battery staple\nuser: app", skip_shapes=True)
+    assert out == "password: [redacted assignment]\nuser: app"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Code: types, calls, subscripts, members, the name itself.
+        "password: str",
+        "    token: Optional[str] = None",
+        "  password: string;",
+        "  password: process.env.DB_PASSWORD,",
+        "    password = getpass.getpass()",
+        "token = os.environ['TOKEN']",
+        "    password = password",
+        # References, placeholders and YAML structure.
+        "password: ${DB_PASSWORD}",
+        "password: !secret db_password",
+        "password: null",
+        "password: <your password>",
+        "secret: $(cat /run/secret)",
+        "token: # set in CI",
+        # Not alone on its line: prose keeps its words.
+        "The password: hunter in the docs is fake.",
+        "see token: abc and more",
+        # Several pairs on one line: each value is judged as before.
+        "password: authenticationrequired  credentials = default_credentials_provider",
+    ],
+)
+def test_code_and_references_on_a_config_line_stay(text):
+    assert redact(text, skip_shapes=True) == text
+
+
+def test_config_lines_scale_linearly():
+    _scales_linearly(lambda n: "password: x\n" * n, 2000)
+    _scales_linearly(lambda n: "a " * n + "password: x", 2000)
+    _scales_linearly(lambda n: "password: " + "x " * n, 2000)
+    _scales_linearly(lambda n: "x password: x" * n, 1000)
+
+
 # ── Secrets after a command-line flag ────────────────────────────────────
 
 

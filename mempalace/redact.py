@@ -1576,7 +1576,13 @@ _SECRET_NAME = re.compile(
 # line, --password=. Only the key is matched here, never its value, so a key that names no secret
 # cannot swallow one that follows it ("user: password=..."). A name may hold letters of any script
 # (κωδικός=...), as \w does.
-_KEY = re.compile(r"(?<![\w.])(?P<name>[^\W\d][\w.\-]{0,80})(?:\\?[\"'])?(?P<sep>[ \t]*[=:][ \t]*)")
+# The separator may be full-width (＝, ：) and the blanks around it any Unicode space.
+_SEP_BLANK = "[ \\t\u00a0\u2000-\u200a\u202f\u205f\u3000]"
+_KEY = re.compile(
+    r"(?<![\w.])(?P<name>[^\W\d][\w.\-]{0,80})(?:\\?[\"'])?"
+    rf"(?P<sep>{_SEP_BLANK}*[=:＝：]{_SEP_BLANK}*)"
+)
+_TIGHT_SEPS = ("=", "＝")
 # Bare after a tight "=" (KEY=value: env files, CLI flags, kwargs): everything to whitespace.
 # A quote mid-value is part of it ("ab''cd", "ab'\\xcd"); one followed by whitespace, , ; ) } ],
 # the end or a raw JSONL escape closes an enclosing string. A backslash is part of it too, except
@@ -1726,6 +1732,69 @@ def _quoted(text: str, at: int):
     return (start, end) if end > start else None
 
 
+# A config line (2026-12-18 review: "POSTGRES_PASSWORD: mysecretpassword" in a compose file was
+# kept, one kind of character): the secret-named key starts its line, after indentation, a list
+# mark, the Bash output arrow or a line number, and its value after ": " or " = " runs to the end
+# of the line. Such a line is not prose, so the value goes whatever it looks like: a short or
+# single-kind password, one with "(" or dots, several words. Kept: a reference or placeholder, a
+# comment, YAML structure (| > [ { & * !), and code (a type, a call, a subscript, a member followed
+# by "," or ";", the key's own name), which cannot be a password and fills code transcripts.
+# Accepted cost: "password: required" on a line of its own. A line ends at a line break (raw or
+# JSON-escaped) or at a JSON-escaped quote, the end of a raw JSONL string. A line that holds
+# another pair after a blank ("password: x  token = y") is not one value: each is judged as before.
+_CONFIG_LEAD = re.compile(r"(?:[ \t]*(?:\d{1,6}(?:\t|→)|→|>))?[ \t]*(?:[-*][ \t]+)?[\"']?")
+_CONFIG_END = re.compile(r"[\r\n]|\\[nr\"]")
+_CONFIG_REACH = 64  # how far back a line may start: the lead is short
+_CONFIG_VALUE_REACH = 400
+_CONFIG_PAIR = re.compile(r"\s[^\W\d][\w.\-]{0,80}(?:\\?[\"'])?" + rf"{_SEP_BLANK}*[=:＝：]")
+_CONFIG_CODE = re.compile(
+    r"(?:Optional|Union|List|Dict|Tuple|Sequence|Mapping|list|dict|tuple|set)\[.*"
+    r"|(?:str|string|bytes|int|bool|boolean|number|float|any|Any|object|unknown|SecretStr"
+    r"|SecretBytes)(?![\w.(\[]).*"
+    r"|[A-Za-z_][\w.]*(?:\(.*\)|\[.*\])"  # a call or a subscript
+)
+
+
+def _config_line_value(text: str, key: re.Match):
+    """For a key that starts its line, with its value running to the line's end: the value's span,
+    or False to keep it. None when the line is not such a line."""
+    start = key.start()
+    lo = max(0, start - _CONFIG_REACH)
+    head = text[lo:start]
+    brk = max(head.rfind("\n"), head.rfind("\r"))
+    esc = max(head.rfind("\\n"), head.rfind("\\r"))
+    if brk == -1 and esc == -1:
+        if lo:
+            return None
+        line_start = 0
+    else:
+        line_start = lo + max(brk + 1, esc + 2 if esc != -1 else 0)
+    if not _CONFIG_LEAD.fullmatch(text, line_start, start):
+        return None
+    at = key.end()
+    end = _CONFIG_END.search(text, at, at + _CONFIG_VALUE_REACH + 1)
+    if end is None:
+        if len(text) - at > _CONFIG_VALUE_REACH:
+            return None
+        stop = len(text)
+    else:
+        stop = end.start()
+    value = text[at:stop].rstrip(" \t\u00a0")
+    bare = value.rstrip(",;")
+    if not bare or _CONFIG_PAIR.search(bare):
+        return None
+    if (
+        _placeholder_value(bare)
+        or _LEADING_REFERENCE.match(bare)
+        or bare[0] in "$#|>[{&*!"
+        or _CONFIG_CODE.fullmatch(bare)
+        or (bare != value and _DOTTED_IDENTIFIER.match(bare))
+        or bare.lower() == key.group("name").lower()
+    ):
+        return False
+    return at, at + len(bare)
+
+
 def _value_span(text: str, key: re.Match):
     """Where the secret value after a secret-named key sits, or None to leave it."""
     at = key.end()
@@ -1734,7 +1803,7 @@ def _value_span(text: str, key: re.Match):
         return None if _placeholder_value(text[q[0] : q[1]]) else q
     if q is False:
         at += 2 if text.startswith('\\"', at) else 1  # an unclosed quote: the rest is bare
-    if key.group("sep") == "=" or q is False:
+    if key.group("sep") in _TIGHT_SEPS or q is False:
         lead = _LEADING_REFERENCE.match(text, at)
         if lead:
             if not _BARE_TIGHT.match(text, lead.end()):
@@ -1745,8 +1814,11 @@ def _value_span(text: str, key: re.Match):
         if v is None or _placeholder_value(v.group(0)):
             return None
         return v.span()
-    if ":" in key.group("sep") and _BLOCK.match(text, at):
+    if (":" in key.group("sep") or "：" in key.group("sep")) and _BLOCK.match(text, at):
         return _block_span(text, key.start(), at)
+    line = _config_line_value(text, key)
+    if line is not None:
+        return line or None
     v = _BARE_LOOSE.match(text, at)
     if v is None:
         return None
@@ -1789,7 +1861,7 @@ def _list_spans(
     shared by every key of one assignment pass over ``text``: turn start -> (the outcome of the scan that passed
     it, how many of its spans came before that start)."""
     at = key.end()
-    if key.group("sep") == "=" or not text.startswith("[", at):
+    if key.group("sep") in _TIGHT_SEPS or not text.startswith("[", at):
         return None
     i = _LIST_BLANK.match(text, at + 1).end()
     if text.startswith("]", i):
@@ -2211,7 +2283,7 @@ def _bw_notes(text: str, key: re.Match, items: List[int], wide: bool) -> bool:
 
 def _redact_assignments(text: str, wide: bool = False) -> str:
     text = _redact_flag_values(text)  # a flag names its value with a blank, not "=" or ":"
-    if "=" not in text and ":" not in text:
+    if "=" not in text and ":" not in text and "＝" not in text and "：" not in text:
         return text
     text = _redact_url_passwords(text)
     text = _redact_fields(text, wide)
