@@ -395,6 +395,32 @@ def test_a_reference_or_a_key_that_names_no_secret_keeps_its_value(value):
     assert redact_value(value) is value
 
 
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda n: {"a_" * n: ["v"] * n},
+        lambda n: {"A" * n: [["v"]] * n},
+        lambda n: {"db_password" * n: ("v",) * n},
+    ],
+)
+def test_a_long_key_over_many_items_scales_linearly(make):
+    # A key's name is read once for all the items under it, not once for each.
+    import time
+
+    from mempalace.redact_gates import redact_value
+
+    def cpu(value):
+        best = float("inf")
+        for _ in range(3):
+            t0 = time.process_time()
+            redact_value(value)
+            best = min(best, time.process_time() - t0)
+        return best
+
+    small, large = cpu(make(250)), cpu(make(2000))
+    assert large < 16 * small + 0.02, f"{large / max(small, 1e-9):.1f}x: superlinear"
+
+
 def test_no_lookup_key_or_tool_argument_is_taken_for_a_secret_name():
     from mempalace.mcp_server import TOOLS
     from mempalace.redact_gates import (

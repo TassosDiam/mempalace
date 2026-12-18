@@ -274,30 +274,46 @@ def _lookup_string(key: str, value: str) -> str:
 # is empty, a reference or a placeholder, or another rule already replaced it whole (which keeps
 # its kind). A PIN name takes 4 or more digits only, as in text. The items of a list under such a
 # key go the same way. Lookup keys keep their own rule; none of them names a secret.
-def _secret_key_value(key: str, value: str, out: str) -> bool:
-    if not key or not value.strip():
-        return False
+def _key_rules(key: str) -> Tuple[bool, bool, bool]:
+    """What a key's name says of the strings under it: whether it names an id or a digest, a
+    secret, a PIN. Worked out once for all the items of a list under the key: reading a long name
+    again for each item cost its length times their number."""
+    id_field = bool(_redact._ID_FIELD.search(key))
+    if not key:
+        return id_field, False, False
     words = _redact._FIELD_NAME_SEP.sub("_", key).strip("_")
-    if _redact._SECRET_NAME.search(words):
+    return id_field, bool(_redact._SECRET_NAME.search(words)), bool(_redact._PIN_NAME.search(words))
+
+
+def _secret_key_value(rules: Tuple[bool, bool, bool], value: str, out: str) -> bool:
+    if not value.strip():
+        return False
+    _, secret, pin = rules
+    if secret:
         return not _redact._placeholder_value(out.strip())
-    return bool(_redact._PIN_NAME.search(words) and _redact._PIN_DIGITS.fullmatch(value.strip()))
+    return bool(pin and _redact._PIN_DIGITS.fullmatch(value.strip()))
 
 
-def _keyed(key, value):
-    """``value`` found under ``key``, redacted by that key's rule, at any depth."""
+def _keyed(key, value, rules: Optional[Tuple[bool, bool, bool]] = None):
+    """``value`` found under ``key``, redacted by that key's rule, at any depth. ``rules`` is
+    ``_key_rules(key)`` when the caller has it already."""
     if isinstance(value, str):
         if key in LOOKUP_KEYS:
             return _lookup_string(key, value)
+        if rules is None:
+            rules = _key_rules(key)
         # A digest or an id by name keeps its hex (a content hash for dedup).
-        skip_hex = bool(_redact._ID_FIELD.search(key) and _redact._WHOLE_HEX.fullmatch(value))
+        skip_hex = bool(rules[0] and _redact._WHOLE_HEX.fullmatch(value))
         out = _redact.redact(value, skip_hex=skip_hex)
-        return _redact.ASSIGNMENT_PLACEHOLDER if _secret_key_value(key, value, out) else out
+        return _redact.ASSIGNMENT_PLACEHOLDER if _secret_key_value(rules, value, out) else out
     if isinstance(value, dict):
         out = {k: _keyed(k if isinstance(k, str) else "", v) for k, v in value.items()}
         return value if all(out[k] is value[k] for k in value) else out
     if isinstance(value, (list, tuple)):
         # Items of a list keep the key they sit under ("ids": [...] is a list of identifiers).
-        out = [_keyed(key, v) for v in value]
+        if rules is None:
+            rules = _key_rules(key)
+        out = [_keyed(key, v, rules) for v in value]
         if all(a is b for a, b in zip(out, value)):
             return value
         # A changed tuple comes back as a plain one: a subclass may not rebuild from one iterable.
