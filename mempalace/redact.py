@@ -768,6 +768,7 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     clean = _redact_codes(clean)
     clean = _redact_http_credentials(clean)
     clean = _redact_k8s_secrets(clean)
+    clean = _redact_netrc(clean)
     # Named values are judged partly by distance (a field's braces, a vault item's marker), and
     # replacing one value moves its neighbours closer. Each pass only adds placeholders (one is
     # never replaced), so passes repeat until nothing changes. A cascade that has not settled by
@@ -1091,6 +1092,38 @@ def _redact_k8s_secrets(text: str) -> str:
             ):
                 block = indent
         start += len(line) + 1
+    return _replace_spans(text, spans, ASSIGNMENT_PLACEHOLDER)
+
+
+# --- .netrc -------------------------------------------------------------------------------------
+# A .netrc entry names its password with a word and a blank, not "=" or ":", so the named-value
+# pass never sees it: "machine api.github.com login alice password <value>", on one line or
+# several. In an entry for a host (a name with a dot or a port) or the default entry, the values
+# of password and account become [redacted assignment]; machine and login stay. Tokens may be
+# separated by line breaks (raw or JSON-escaped), the Bash output arrow or a line number.
+_NETRC_WS = r"(?:[ \t\r\n]|\\[nrt]|\d{1,6}→|→)+"
+_NETRC = re.compile(
+    r"(?:(?<![A-Za-z0-9_.-])|(?<=\\[nrt]))(?:machine"
+    + _NETRC_WS
+    + r"(?=[^\s\\]*[.:])[^\s\\]+|default)(?P<rest>(?:"
+    + _NETRC_WS
+    + r"(?:login|account|password|port)"
+    + _NETRC_WS
+    + r"[^\s\\]+){1,8})"
+)
+_NETRC_SECRET = re.compile(
+    r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt]))(?:password|account)" + _NETRC_WS + r"(?P<v>[^\s\\]+)"
+)
+
+
+def _redact_netrc(text: str) -> str:
+    if "password" not in text and "account" not in text:
+        return text
+    spans = []
+    for entry in _NETRC.finditer(text):
+        for secret in _NETRC_SECRET.finditer(text, entry.start("rest"), entry.end("rest")):
+            if not secret.group("v").startswith("[redacted"):
+                spans.append(secret.span("v"))
     return _replace_spans(text, spans, ASSIGNMENT_PLACEHOLDER)
 
 

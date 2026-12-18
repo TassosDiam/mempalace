@@ -320,3 +320,42 @@ def test_text_that_is_not_a_secrets_data_stays(text):
 def test_kubernetes_secrets_scale_linearly():
     _scales_linearly(lambda n: "kind: Secret\ndata:\n" + "  k: v\n" * n, 500)
     _scales_linearly(lambda n: 'kind: Secret {"data": {' + '"k": "v", ' * n + "}}", 500)
+
+
+# ── .netrc ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "machine api.example.invalid login alice password {v}",
+        "machine api.example.invalid\n  login alice\n  password {v}\n",
+        "→ machine api.example.invalid\n→   login alice\n→   password {v}",
+        "     1→machine git.example.invalid login alice password {v}",
+        "default login anonymous password {v}",
+        "machine 127.0.0.1:8080 login bob account {v}",
+        '{{"stdout": "machine api.example.invalid\\nlogin alice\\npassword {v}\\n"}}',
+    ],
+)
+def test_a_netrc_password_is_hidden_and_the_rest_stays(template):
+    value = _rand(10, LOW)
+    out = _settled(template.format(v=value), skip_shapes=True)
+    assert value not in out and "[redacted assignment]" in out
+    assert "alice" in out or "anonymous" in out or "bob" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Enter your login and password below.",
+        "machine learning login page password reset",
+        "The password is in the vault, and the account manager has it.",
+    ],
+)
+def test_text_about_logins_stays(text):
+    assert redact(text) == text
+
+
+def test_netrc_scales_linearly():
+    _scales_linearly(lambda n: "machine a.b login x " * n, 400)
+    _scales_linearly(lambda n: "machine a.b " + "login x " * n, 400)
