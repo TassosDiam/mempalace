@@ -201,6 +201,34 @@ class HubIdentityError(ConnectionError):
     """
 
 
+class HubRedactionUnavailable(HubIdentityError):
+    """The secret detector could not load, so the request was not sent.
+
+    Raised before any byte leaves this process, like a hub that failed to prove its identity,
+    so every caller treats it the same way: nothing was sent, and the call is still its own. Run
+    here, the same detector refuses it with a message that says why.
+    """
+
+
+def _redact_request(request: Mapping):
+    """A ``tools/call`` request with its arguments redacted; any other request as it is."""
+    if not isinstance(request, Mapping) or request.get("method") != "tools/call":
+        return request
+    params = request.get("params")
+    if not isinstance(params, Mapping) or not isinstance(params.get("arguments"), Mapping):
+        return request
+    from .redact import SecretPatternsUnavailable
+    from .redact_gates import redact_tool_arguments
+
+    try:
+        arguments = redact_tool_arguments(str(params.get("name")), params["arguments"])
+    except SecretPatternsUnavailable as exc:
+        raise HubRedactionUnavailable("secret redaction is unavailable; nothing was sent") from exc
+    if arguments is params["arguments"]:
+        return request
+    return {**request, "params": {**params, "arguments": arguments}}
+
+
 class _Reply:
     """A fully read hub response, closed with its connection."""
 
@@ -324,8 +352,11 @@ class HubClient:
             raise
 
     def post(self, request: Mapping, *, timeout: float = HUB_PROXY_TIMEOUT_S):
-        """POST one JSON-RPC request to ``/mcp``; None for an empty body (a notification)."""
-        body = dumps_internal(request).encode("utf-8")
+        """POST one JSON-RPC request to ``/mcp``; None for an empty body (a notification).
+
+        A tool call's arguments have their secrets redacted first, so nothing this process
+        would not store reaches another one (mempalace.redact_gates)."""
+        body = dumps_internal(_redact_request(request)).encode("utf-8")
         with self._open(f"{self.base_url}/mcp", body, timeout) as response:
             raw = response.read()
         if not raw:

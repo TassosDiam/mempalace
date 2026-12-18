@@ -899,7 +899,15 @@ def validate_tool_arguments(tool_name: str, arguments: dict) -> dict:
         if value is None and not (schema or {}).get(STRICT_SCHEMA_KEY):
             continue
         checked[key] = value if schema is None else _coerce_argument(value, schema, key)
-    return checked
+    # Secrets are redacted here, before the WAL, the tool, the daemon's queue or a hub sees
+    # them (mempalace.redact_gates).
+    from ..redact import SecretPatternsUnavailable
+    from ..redact_gates import redact_tool_arguments
+
+    try:
+        return redact_tool_arguments(tool_name, checked)
+    except SecretPatternsUnavailable as exc:
+        raise ToolArgumentError("secret redaction is unavailable; fix config.json") from exc
 
 
 def call_tool(req_id, params: dict, internal: bool = False, forward_refused_writes: bool = False):

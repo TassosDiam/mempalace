@@ -463,15 +463,6 @@ PATHS = {
     "session_end_hook": _run_session_end_hook,
 }
 
-# Paths whose gates are not in place yet. Each entry goes when its gate lands.
-_PENDING = {
-    name: pytest.mark.xfail(strict=True, reason="redaction gate not in place yet")
-    for name in (
-        "mcp_tunnels",
-        "mcp_logstream",
-    )
-}
-
 
 def _report(leaks) -> str:
     return "fake secrets left on disk (file, secret kind):\n" + "\n".join(
@@ -479,7 +470,7 @@ def _report(leaks) -> str:
     )
 
 
-@pytest.mark.parametrize("path", [pytest.param(p, marks=_PENDING.get(p, ())) for p in PATHS])
+@pytest.mark.parametrize("path", list(PATHS))
 def test_no_fake_secret_reaches_disk(path, make_sweep_env):
     env = make_sweep_env()
     PATHS[path](env)

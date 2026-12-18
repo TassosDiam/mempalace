@@ -480,3 +480,139 @@ def test_the_revision_journal_holds_no_secret(tmp_path):
     text = revisions_path(str(palace)).read_text()
     assert FAKE["github"] not in text and FAKE["aws"] not in text
     assert "[redacted github sha256:" in text
+
+
+# ── Entry gate: MCP tool arguments ────────────────────────────────────────
+
+
+def _schema_properties(schema, out):
+    """Every property name in a JSON schema, nested objects and array items included."""
+    for name, prop in (schema.get("properties") or {}).items():
+        out.setdefault(name, []).append(prop)
+        _schema_properties(prop, out)
+    items = schema.get("items")
+    if isinstance(items, dict):
+        _schema_properties(items, out)
+    return out
+
+
+def test_every_tool_argument_has_a_rule():
+    from mempalace.mcp_server import TOOLS
+    from mempalace.redact_gates import CONTENT_ARGUMENTS, LOOKUP_KEYS, SCALAR_ARGUMENTS
+
+    assert not (LOOKUP_KEYS & CONTENT_ARGUMENTS)
+    assert not (LOOKUP_KEYS & SCALAR_ARGUMENTS)
+    assert not (CONTENT_ARGUMENTS & SCALAR_ARGUMENTS)
+    found = {}
+    for tool in TOOLS.values():
+        _schema_properties(tool["input_schema"], found)
+    decided = LOOKUP_KEYS | CONTENT_ARGUMENTS | SCALAR_ARGUMENTS
+    missing = sorted(set(found) - decided)
+    assert not missing, f"tool arguments with no redaction rule: {missing}"
+    for name in SCALAR_ARGUMENTS & set(found):
+        for prop in found[name]:
+            assert prop.get("type") in ("integer", "number", "boolean"), (name, prop)
+
+
+@pytest.fixture
+def received(monkeypatch):
+    from mempalace import mcp_server
+
+    calls = []
+
+    def handler(content="", wing="", drawer_ids=None, metadata=None):
+        calls.append({"content": content, "wing": wing, "drawer_ids": drawer_ids, "meta": metadata})
+        return {"ok": True}
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "content": {"type": "string"},
+            "wing": {"type": "string"},
+            "drawer_ids": {"type": "array", "items": {"type": "string"}},
+            "metadata": {"type": "object"},
+        },
+    }
+    monkeypatch.setattr(
+        mcp_server, "TOOLS", {"mempalace_fake": {"handler": handler, "input_schema": schema}}
+    )
+    monkeypatch.setattr(mcp_server, "_mcp_tool_preflight_refusal", lambda req_id, name: None)
+    return calls
+
+
+def _tools_call(arguments):
+    from mempalace import mcp_server
+
+    return mcp_server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {"name": "mempalace_fake", "arguments": arguments},
+        }
+    )
+
+
+def test_a_tool_gets_its_arguments_redacted(received):
+    response = _tools_call(
+        {
+            "content": f"deploy with {FAKE['github']}",
+            "wing": "MyProjectRepo2026Final",
+            "drawer_ids": ["Ab12Cd34Ef56Gh78Ij90Kl"],
+            "metadata": {"note": FAKE["aws"], "source_file": "/srv/Ab12Cd34Ef56Gh78Ij90.txt"},
+        }
+    )
+    assert "error" not in response
+    (call,) = received
+    assert FAKE["github"] not in call["content"] and FAKE["aws"] not in repr(call["meta"])
+    assert call["wing"] == "MyProjectRepo2026Final"
+    assert call["drawer_ids"] == ["Ab12Cd34Ef56Gh78Ij90Kl"]
+    assert call["meta"]["source_file"] == "/srv/Ab12Cd34Ef56Gh78Ij90.txt"
+
+
+def test_a_tool_call_is_refused_cleanly_when_the_detector_cannot_load(received, _config):
+    (_config / "config.json").write_text('{"secret_patterns": ["("]}')
+    response = _tools_call({"content": f"deploy with {FAKE['github']}"})
+    assert received == []
+    assert response["error"]["code"] == -32602
+    assert "secret redaction is unavailable" in response["error"]["message"]
+    assert FAKE["github"] not in repr(response)
+
+
+def _hub_capturing(monkeypatch):
+    import contextlib
+    import io
+
+    from mempalace.hub_client import HubClient
+
+    sent = []
+
+    @contextlib.contextmanager
+    def fake_open(self, url, body, timeout):
+        sent.append(body.decode("utf-8"))
+        yield io.BytesIO(b'{"jsonrpc": "2.0", "id": 1, "result": {}}')
+
+    monkeypatch.setattr(HubClient, "_open", fake_open)
+    hub = object.__new__(HubClient)
+    hub.base_url = "http://127.0.0.1:1"
+    return hub, sent
+
+
+def test_a_tool_call_forwarded_to_a_hub_is_redacted_before_it_is_sent(monkeypatch):
+    hub, sent = _hub_capturing(monkeypatch)
+    hub.call_tool("mempalace_add_drawer", {"wing": "w", "room": "r", "content": FAKE["slack"]})
+    hub.post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    assert len(sent) == 2
+    assert FAKE["slack"] not in sent[0] and "[redacted slack sha256:" in sent[0]
+    assert '"tools/list"' in sent[1]
+
+
+def test_nothing_is_sent_to_a_hub_when_the_detector_cannot_load(monkeypatch, _config):
+    from mempalace.hub_client import HubRedactionUnavailable, sent_nothing
+
+    hub, sent = _hub_capturing(monkeypatch)
+    (_config / "config.json").write_text('{"secret_patterns": ["("]}')
+    with pytest.raises(HubRedactionUnavailable) as raised:
+        hub.call_tool("mempalace_add_drawer", {"content": FAKE["slack"]})
+    assert sent == []
+    assert sent_nothing(raised.value)

@@ -81,28 +81,33 @@ def redact_text(text):
     return _redact.redact(text)
 
 
-# ── Metadata keys ────────────────────────────────────────────────────────
+# ── The key table ────────────────────────────────────────────────────────
 
+# One table for drawer metadata, MCP tool arguments, WAL lines and the daemon's queue: a value
+# is judged by the name of the key it sits under.
+#
 # Keys a lookup filters on or an identity is read from. A value under one of them that is a
 # single identifier (no whitespace) skips only the prefix-free shapes (token, hex, quoted,
 # encoded, letters): a directory segment, a session id or a wing slug can look like a token,
 # and rewriting it breaks every later lookup by it. Provider keys, PEM blocks, URL passwords,
 # named assignments and configured patterns are still replaced there: a real secret in an
-# identity field is a leak, and the identity loses to it. Any key not listed gets every rule.
-# Values that are a digest or an id by name keep their hex (see ``mempalace.redact``).
+# identity field is a leak, and the identity loses to it. A value with whitespace in it gets
+# every rule. Any key not listed gets every rule. Values that are a digest or an id by name
+# keep their hex (see ``mempalace.redact``).
 LOOKUP_KEYS = frozenset(
     {
+        # drawer metadata
         "added_by",
         "agent",
         "agent_name",
         "drawer_id",
         "drawer_ids",
         "entry_id",
+        "extract_mode",
         "hall",
         "id",
         "ids",
         "ingest_mode",
-        "extract_mode",
         "parent_drawer_id",
         "parent_entry_id",
         "room",
@@ -111,6 +116,104 @@ LOOKUP_KEYS = frozenset(
         "source_file",
         "source_path",
         "wing",
+        # tool arguments that name or address something
+        "artifact_id",
+        "artifact_ids",
+        "as_of",
+        "at",
+        "base_commit",
+        "before",
+        "before_event_id",
+        "branch",
+        "candidate_strategy",
+        "correlation_id",
+        "created_by",
+        "direction",
+        "ended",
+        "event_id",
+        "extract",
+        "from_agent",
+        "hallway_id",
+        "include_ignored",
+        "kind",
+        "mode",
+        "order",
+        "project",
+        "project_dir",
+        "query_task",
+        "since",
+        "since_created_at",
+        "since_event_id",
+        "sort",
+        "source",
+        "source_drawer_id",
+        "source_room",
+        "source_wing",
+        "start_room",
+        "status",
+        "stream",
+        "target_drawer_id",
+        "target_room",
+        "target_wing",
+        "to_agent",
+        "tunnel_id",
+        "type",
+        "valid_from",
+        "valid_to",
+        "wing_a",
+        "wing_b",
+        "writer",
+    }
+)
+
+# Tool arguments that carry content or free text: every rule, at any depth. Listed so that a
+# test can prove every argument of every tool was decided; an argument missing from all three
+# sets is treated as content.
+CONTENT_ARGUMENTS = frozenset(
+    {
+        "body",
+        "content",
+        "context",
+        "diary",
+        "done",
+        "entity",
+        "entry",
+        "goal",
+        "items",
+        "label",
+        "metadata",
+        "new_object",
+        "object",
+        "old_object",
+        "predicate",
+        "query",
+        "source_closet",
+        "subject",
+        "topic",
+    }
+)
+
+# Tool arguments that are numbers or flags: nothing to redact.
+SCALAR_ARGUMENTS = frozenset(
+    {
+        "apply",
+        "cli_compatible",
+        "dedup_threshold",
+        "desktop_toast",
+        "dry_run",
+        "include_content",
+        "include_media",
+        "include_source_bytes",
+        "include_subagents",
+        "last_n",
+        "limit",
+        "max_distance",
+        "max_hops",
+        "offset",
+        "preview",
+        "silent_save",
+        "threshold",
+        "timeout_ms",
     }
 )
 _ONE_IDENTIFIER = re.compile(r"\S+")
@@ -150,6 +253,18 @@ def redact_value(value):
         return value
     _redact.patterns()
     return _keyed("", value)
+
+
+def redact_tool_arguments(tool_name: str, arguments):
+    """An MCP tool's arguments with secrets redacted, each by its key's rule, at any depth.
+
+    Run on every call before the tool, the WAL, the daemon's queue or a hub sees the arguments,
+    so a query or a filter holding a secret matches the placeholder it was stored as."""
+    del tool_name  # one table for every tool; kept so a per-tool rule needs no new signature
+    if not enabled():
+        return arguments
+    _redact.patterns()
+    return _keyed("", arguments)
 
 
 def _redact_metadata(meta):
