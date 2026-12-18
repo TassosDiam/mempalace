@@ -1,0 +1,2976 @@
+"""Secrets are replaced by a placeholder before anything stores them (#596).
+
+Ported from techempower-org/mempalace at 37ad9a2 (Jeffrey Hein), without the tests
+of its password-vault lookups, which this fork does not carry. Issue numbers in
+these tests are that fork's.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import random as _random
+import string as _string
+
+import pytest
+
+from mempalace.redact import SecretPatternsUnavailable, redact, redact_metadatas
+
+# Built at run time so the file itself holds no credential-shaped literal.
+FAKE = {
+    "anthropic": "sk-" + "ant-api03-" + "A1b2" * 10,
+    "openai": "sk-" + "proj-" + "Zz9" * 16,
+    "github": "gh" + "p_" + "Q" * 36,
+    "slack": "xo" + "xp-1234-5678-" + "abcd" * 6,
+    "aws": "AK" + "IA" + "Q7" * 8,
+    "google": "AI" + "za" + "x" * 35,
+    "notion": "nt" + "n_" + "N0" * 23,
+    # A LiteLLM virtual key: "sk-" and token_urlsafe(16), 22 characters.
+    "litellm": "sk-" + "Xq7" * 7 + "B",
+    # A DigitalOcean GenAI key ("sk-do-"); one-case letters, which the litellm shape alone leaves raw.
+    "digitalocean": "sk-" + "do-" + "qz" * 24,
+    # A bcrypt hash: "$2b$12$" and 53 characters of its alphabet (a fake, built in pieces).
+    "bcrypt": "$2" + "b$12$" + ("Ab3./Xy9Qe" * 6)[:53],
+}
+
+
+def _cpu_best(fn, repeats: int) -> float:
+    """Best-of-``repeats`` CPU time of fn() (this process only), with any line tracer suspended."""
+    import sys
+    import time
+
+    tracer = sys.gettrace()
+    sys.settrace(None)
+    try:
+        best = float("inf")
+        for _ in range(repeats):
+            t0 = time.process_time()
+            fn()
+            best = min(best, time.process_time() - t0)
+        return best
+    finally:
+        sys.settrace(tracer)
+
+
+def _assert_scales_linearly(
+    make, run, n: int, factor: int = 8, slack: float = 2.0, repeats: int = 3
+):
+    """Fail when run(make(factor * n)) costs more than ``slack`` x linear growth over run(make(n)).
+
+    A ratio of two CPU-time measurements of this process, each the best of ``repeats``, not a
+    wall-clock bound: other processes barely move CPU time, and the ratio cancels the host's speed
+    and coverage's tracer. Quadratic work grows factor**2 (64x at 8x the input) against a bound of
+    factor * slack (16x); the small floor keeps a run too short to time from deciding alone.
+    """
+    small = _cpu_best(lambda: run(make(n)), repeats)
+    large = _cpu_best(lambda: run(make(factor * n)), repeats)
+    assert large < factor * slack * small + 0.02, (
+        f"{factor}x the input cost {large / max(small, 1e-9):.1f}x the CPU time "
+        f"(small {small:.4f}s, large {large:.4f}s): superlinear"
+    )
+
+
+@pytest.fixture
+def scales_linearly():
+    """The linear-time check as a fixture: scales_linearly(make, run, n=...)."""
+    return _assert_scales_linearly
+
+
+def _placeholder(kind, value):
+    return f"[redacted {kind} sha256:{hashlib.sha256(value.encode()).hexdigest()[:8]}]"
+
+
+@pytest.fixture(autouse=True)
+def _config(tmp_path, monkeypatch):
+    cfg = tmp_path / "config"
+    cfg.mkdir()
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(cfg))
+    return cfg
+
+
+@pytest.mark.parametrize("kind", sorted(FAKE))
+def test_each_default_shape_becomes_its_placeholder(kind):
+    value = FAKE[kind]
+    out = redact(f"export TOKEN={value}\nnext line")
+    assert value not in out
+    assert out == f"export TOKEN={_placeholder(kind, value)}\nnext line"
+
+
+def test_a_token_after_a_literal_newline_escape_is_found():
+    # A raw JSONL line: the token follows "\n" with no word boundary.
+    value = FAKE["notion"]
+    assert value not in redact('{"text": "env:\\n' + value + '"}')
+
+
+def test_text_without_secrets_is_returned_unchanged():
+    text = "disk-usage task-list AKIA is a prefix, sk- alone too"
+    assert redact(text) is text
+
+
+def test_config_patterns_extend_the_defaults(_config):
+    (_config / "config.json").write_text('{"secret_patterns": ["acme_[0-9]{8}"]}')
+    # No hash for a configured pattern: its value may be guessable.
+    assert redact("key acme_12345678 end") == "key [redacted custom] end"
+
+
+@pytest.mark.parametrize(
+    "body", ['{"secret_patterns": ["("]}', '{"secret_patterns": "x"}', "{not json"]
+)
+def test_a_bad_pattern_or_an_unreadable_config_fails_closed(_config, body):
+    (_config / "config.json").write_text(body)
+    with pytest.raises(SecretPatternsUnavailable):
+        redact("anything")
+
+
+def test_metadata_strings_are_redacted_without_touching_the_callers_dict():
+    meta = {"aaak_source": "TOKEN=" + FAKE["notion"], "chunk_index": 3}
+    (out,) = redact_metadatas([meta])
+    assert FAKE["notion"] not in out["aaak_source"] and out["chunk_index"] == 3
+    assert FAKE["notion"] in meta["aaak_source"]
+
+
+def test_openai_project_keys_with_punctuation_are_fully_redacted():
+    for value in ("sk-" + "proj-" + "Ab_9-" * 12, "sk-" + "svcacct-" + "x-Y_z" * 10):
+        out = redact(f"key={value} end")
+        assert value not in out and out == f"key={_placeholder('openai', value)} end"
+
+
+def test_placeholders_survive_a_pattern_matching_their_hex(_config):
+    # A configured pattern that would match the digest must not rewrite a placeholder.
+    (_config / "config.json").write_text('{"secret_patterns": ["[0-9a-f]{8}"]}')
+    once = redact("tok " + FAKE["github"])
+    assert redact(once) == once
+
+
+def test_nested_metadata_values_are_redacted():
+    meta = {"details": {"token": FAKE["aws"]}, "tokens": [FAKE["google"], 1]}
+    (out,) = redact_metadatas([meta])
+    assert FAKE["aws"] not in repr(out) and FAKE["google"] not in repr(out)
+    assert out["tokens"][1] == 1 and FAKE["aws"] in meta["details"]["token"]
+
+
+def test_a_placeholder_just_written_is_not_rewritten_by_a_later_pattern(_config):
+    import re
+
+    (_config / "config.json").write_text('{"secret_patterns": ["[0-9a-f]{8}", "redacted"]}')
+    once = redact("id " + FAKE["aws"] + " end")
+    assert once == f"id {_placeholder('aws', FAKE['aws'])} end"
+    assert redact(once) == once
+    assert re.fullmatch(r"id \[redacted aws sha256:[0-9a-f]{8}\] end", once)
+
+
+def test_a_namedtuple_holding_a_secret_comes_back_as_a_plain_tuple():
+    from collections import namedtuple
+
+    Pair = namedtuple("Pair", "a b")
+    (out,) = redact_metadatas([{"pair": Pair("x", FAKE["notion"])}])
+    assert out["pair"] == ("x", _placeholder("notion", FAKE["notion"]))
+
+
+def test_a_global_inline_flag_in_a_configured_pattern_fails_closed(_config):
+    (_config / "config.json").write_text('{"secret_patterns": ["(?i)acme_[0-9]{8}"]}')
+    with pytest.raises(SecretPatternsUnavailable):
+        redact("anything")
+
+
+def test_a_configured_pattern_cannot_take_only_part_of_a_provider_token(_config):
+    (_config / "config.json").write_text('{"secret_patterns": ["TOKEN=[A-Za-z0-9_-]{10}"]}')
+    value = "sk-" + "proj-" + "A" * 40
+    out = redact("TOKEN=" + value)
+    assert "AAAA" not in out and _placeholder("openai", value) in out
+
+
+def test_configured_patterns_may_share_a_group_name(_config):
+    (_config / "config.json").write_text(
+        '{"secret_patterns": ["(?P<t>foo_[0-9]{6})", "(?P<t>bar_[0-9]{6})"]}'
+    )
+    assert redact("foo_123456 bar_654321") == "[redacted custom] [redacted custom]"
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [r"(api_key)(=)(['\"])[^'\"]+\3", r"(a)?(?(1)b|c)", r"(k=)(?(+1)x|y)", "(a)?(?( \u0661)b|c)"],
+)
+def test_a_numbered_group_reference_fails_closed(_config, pattern):
+    # "(?(+1)" and a non-ASCII digit compile only on Python <= 3.11; the guard rejects them first.
+    import json
+
+    (_config / "config.json").write_text(json.dumps({"secret_patterns": [pattern]}))
+    with pytest.raises(SecretPatternsUnavailable):
+        redact("api_key='bare-secret-value'")
+
+
+# --- Values named as secrets (2026-11-07: a calcom env dump printed in a session) -------------
+
+# A bare random value with no provider prefix, built at run time like FAKE.
+BARE = "Q" + "w3rTy9Zx" * 3 + "Ab1Cd2Ef"
+# Masked-looking secrets, also built at run time so a scanner reads no literal.
+MASKED = "x" * 4 + "Actual" + "Secret" + "123"
+A = "[redacted assignment]"
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "NEXTAUTH_SECRET={v}",
+        "export EMAIL_SERVER_PASSWORD='{v}'",
+        "  NEXTAUTH_SECRET: '{v}',",  # a JS object, as `node -e 'console.log(process.env)'` prints
+        '{{"client_secret": "{v}"}}',
+        '{{\\"password\\": \\"{v}\\"}}',  # a raw JSONL line: the quotes are escaped
+        "db:\n  password: {v}\n",
+        'connect(password="{v}")',
+        "mysql --password={v} calcom",
+        '"apiKey": "{v}"',
+        "CALENDSO_ENCRYPTION_KEY = {v}",
+        "GOOGLE_API_CREDENTIALS={v}",
+        "DATABASE_URL: 'postgresql://calcom:{v}@localhost:5432/calcom'",
+        "redis://default:{v}@cache:6379/0",
+    ],
+)
+def test_a_value_named_as_a_secret_is_replaced_and_its_name_kept(template):
+    out = redact(template.format(v=BARE))
+    assert BARE not in out
+    assert out == template.format(v=A)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "max_tokens=128000 bypass=Abcdef12345 SECRET_FILE=/run/secrets/calcom",
+        'password = getpass()  token = os.environ["X"]  secret = self.secret',
+        "NEXTAUTH_SECRET: rotated, password: compromised, PASSWORD=${DB_PASSWORD}",
+        "api_key=<your key> token=*** password: changeme PASSWORD=$(bw get password db)",
+        "password: authenticationrequired  credentials = default_credentials_provider",
+        '{{"password": "{{{{ vault_db_password }}}}"}}'.format(),
+        "postgres://palace:${PW}@db  https://example.org:8443/path",
+        "the passwords: we rotated all of them at 06:15",
+    ],
+)
+def test_references_placeholders_prose_and_other_names_are_left_alone(text):
+    assert redact(text) is text
+
+
+def test_a_key_naming_no_secret_does_not_swallow_one_that_follows():
+    assert redact(f"user: password={BARE}") == f"user: password={A}"
+
+
+def test_a_provider_token_keeps_its_own_placeholder_and_a_second_pass_changes_nothing():
+    value = FAKE["github"]
+    once = redact(f"GITHUB_TOKEN={value} NEXTAUTH_SECRET={BARE}")
+    assert once == f"GITHUB_TOKEN={_placeholder('github', value)} NEXTAUTH_SECRET={A}"
+    assert redact(once) is once
+
+
+def test_a_key_inside_a_value_already_replaced_is_not_redacted_twice():
+    text = f"PASSWORD={BARE}:token={BARE[::-1]} next"
+    assert redact(text) == f"PASSWORD={A} next"
+
+
+# Strong forms (a quoted value, or KEY=value with nothing around the "=") redact whatever the value
+# looks like; the cases a cross-model review found leaking (2026-11-07).
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("PASSWORD=12345678901234567890", f"PASSWORD={A}"),
+        ("password=hunter2", f"password={A}"),
+        ("NEXTAUTH_SECRET=abcdefghijklmnopqrs", f"NEXTAUTH_SECRET={A}"),
+        (f"PASSWORD={MASKED}", f"PASSWORD={A}"),
+        ("PASSWORD=$ecr3t!x", f"PASSWORD={A}"),
+        ("PASSWORD=Abcd1234;Efgh5678 next", f"PASSWORD={A} next"),
+        ("PASSWORD=Abcd1234,Efgh5678 next", f"PASSWORD={A} next"),
+        ("PASSWORD=Abcd1234(Efgh5678) next", f"PASSWORD={A} next"),
+        ('password="Abcd1234\'xyz" next', f'password="{A}" next'),
+        ('{"password":"Abcd1234\\u0041"}', f'{{"password":"{A}"}}'),
+        ("PASSWORD=" + "Ab1" * 400 + " next", f"PASSWORD={A} next"),
+        ('PASSWORD="' + "Ab1" * 400 + '" next', f'PASSWORD="{A}" next'),
+        ("postgres://u:Abcd1234'xyz@db/app", f"postgres://u:{A}@db/app"),
+        (f"postgres://u:{MASKED}@db/app", f"postgres://u:{A}@db/app"),
+        ("postgres://u:" + "Ab1" * 100 + "@db/app", f"postgres://u:{A}@db/app"),
+        (
+            "db:\n  password: |\n    Abcd1234Efgh5678\n    more\n  user: x\n",
+            f"db:\n  password: |\n{A}\n  user: x\n",
+        ),
+    ],
+)
+def test_strong_forms_redact_whatever_the_value_looks_like(text, expected):
+    assert redact(text) == expected
+
+
+def test_a_long_dotted_run_is_scanned_in_linear_time(scales_linearly):
+    scales_linearly(lambda n: "a." * n + "=", redact, n=25_000)
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ('password="Abcd1234\nEfgh5678" next', f'password="{A}" next'),
+        ("password='Abcd1234\nEfgh5678' next", f"password='{A}' next"),
+        (f"PASSWORD=${{VAR}}{MASKED} next", f"PASSWORD={A} next"),
+        (f"PASSWORD=[redacted assignment]{MASKED} next", f"PASSWORD={A} next"),
+        (f"PASSWORD=$(printf x){MASKED} next", f"PASSWORD={A} next"),
+        (f"PASSWORD=${{VAR}},{MASKED} next", f"PASSWORD={A} next"),
+        (f"PASSWORD=[redacted assignment];{MASKED} next", f"PASSWORD={A} next"),
+        (f"PASSWORD=$(printf x)){MASKED} next", f"PASSWORD={A} next"),
+        ('{\\"password\\":\\"Abcd1234\\\\\\"Efgh5678\\"}', '{\\"password\\":\\"' + A + '\\"}'),
+        ('{\\"password\\":\\"Abcd\\\\\\\\1234\\"}', '{\\"password\\":\\"' + A + '\\"}'),
+        (f'PASSWORD="[{MASKED}]"', f'PASSWORD="{A}"'),
+        ("postgres://o'connor:Abcd1234Efgh5678@db/app", f"postgres://o'connor:{A}@db/app"),
+        (
+            f'password="{MASKED} and the quote never closes',
+            f'password="{A} and the quote never closes',
+        ),
+    ],
+)
+def test_round_two_review_cases(text, expected):
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["PASSWORD=${ ", 'password="x ', '\\"password\\":\\"x ', "PASSWORD=$("],
+)
+def test_adversarial_runs_of_keys_scan_in_linear_time(unit, scales_linearly):
+    # Flow fbc43bb9: growth, not a wall-clock bound (the old 2 s bound failed under load and under coverage's tracer).
+    scales_linearly(lambda n: unit * n, redact, n=6_250)
+
+
+def test_references_and_masks_that_are_the_whole_value_are_kept():
+    for text in (
+        "PASSWORD=${DB_PASSWORD:-x} next",
+        "PASSWORD=$(bw get password db) next",
+        "PASSWORD=[REDACTED]",
+        'PASSWORD="[redacted github sha256:0123abcd]"',
+        "PASSWORD=<your key>",
+    ):
+        assert redact(text) is text, text
+
+
+# The security-guidance review of the round-4 commit (2026-11-07).
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("postgres://u:p@ss/w0rd@db/app", f"postgres://u:{A}@db/app"),
+        (
+            "smtp://jp@example.org:Abcd1234Efgh@mail.example.org:587",
+            f"smtp://jp@example.org:{A}@mail.example.org:587",
+        ),
+        ("postgres://u:changeme@db/app", f"postgres://u:{A}@db/app"),
+        ("PASSWORD=$ecr3tValue next", f"PASSWORD={A} next"),
+        (f'PASSWORD="[redacted {MASKED}]" next', f'PASSWORD="{A}" next'),
+        (f"PASSWORD=[redacted-{MASKED}] next", f"PASSWORD={A} next"),
+        ("PASSWORD=abc'def123 next", f"PASSWORD={A} next"),
+        (
+            "PASSWORD=Abcd\\\\1234\\nnext",
+            f"PASSWORD={A}\\nnext",
+        ),  # raw JSONL: a literal backslash, then \n
+        ("PASSWORD=Abcd\\x1234 next", f"PASSWORD={A} next"),
+        (f"PASSWORD=${{VAR}}'{MASKED} next", f"PASSWORD={A} next"),
+        ("PASSWORD=Abcd1234'\\xSecret next", f"PASSWORD={A} next"),
+        ("PASSWORD=Abcd1234''Secret next", f"PASSWORD={A} next"),
+        ("PASSWORD=${VAR}'\\xSecret next", f"PASSWORD={A} next"),
+        ("postgres://u:pa\\ss1234@db/app", f"postgres://u:{A}@db/app"),
+        ("postgres://u:pa\\\\ss1234@db/app", f"postgres://u:{A}@db/app"),  # raw JSONL backslash
+        ("smb://CORP\\jp:Secret1234@files/share", f"smb://CORP\\jp:{A}@files/share"),
+        ("env X='PASSWORD=Abcd1234' next", f"env X='PASSWORD={A}' next"),
+    ],
+)
+def test_security_review_cases(text, expected):
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda n: "a://" + "\\" * (2 * n) + "x",
+        lambda n: "a://b:" * n,
+        lambda n: "a://b:c" * n + "@",
+        lambda n: "x://u:" + "p@" * (2 * n),
+    ],
+    ids=["backslashes", "heads", "heads-at", "at-runs"],
+)
+def test_runs_of_url_heads_scan_in_linear_time(make, scales_linearly):
+    scales_linearly(make, redact, n=6_250)
+
+
+def test_url_references_and_quoted_urls_keep_their_shape():
+    assert redact("postgres://palace:${PW}@db postgres://u:$DB_PASS@db") == (
+        "postgres://palace:${PW}@db postgres://u:$DB_PASS@db"
+    )
+    assert redact(f"'postgresql://calcom:{BARE}@localhost:5432/calcom',\\n") == (
+        f"'postgresql://calcom:{A}@localhost:5432/calcom',\\n"
+    )
+
+
+def test_a_google_oauth_client_secret_is_redacted_and_a_bare_prefix_is_not():
+    value = "GOC" + "SPX-" + "Ab3_" * 7
+    assert redact(f"client secret {value} copied") == (
+        f"client secret {_placeholder('google', value)} copied"
+    )
+    text = 'search for "GOCSPX-" with grep -F'
+    assert redact(text) is text
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "xo" + "xb-1234-5678-" + "abcd" * 6,
+        "xa" + "pp-1-A0B1C2D3E4-5678-" + "ab12" * 16,
+        "xo" + "xe-1-" + "Zz09" * 10,
+        "xo" + "xe.xoxp-1-" + "Qq77" * 10,
+    ],
+)
+def test_every_slack_token_class_is_redacted(value):
+    assert redact(f"token {value} end") == f"token {_placeholder('slack', value)} end"
+
+
+def test_slack_placeholders_in_docs_are_left_alone():
+    text = "paste the xoxb-your-token or the xapp-... from the app page"
+    assert redact(text) is text
+
+
+# --- 2026-11-11: the shapes queued after the 11-07..11-09 leaks -------------------------------
+GOCSPX = "GOC" + "SPX-"
+
+
+@pytest.mark.parametrize("tail", [24, 28, 29, 32])
+def test_a_google_client_secret_of_any_tail_from_24_is_redacted(tail):
+    value = GOCSPX + ("Ab3_9" * 8)[:tail]
+    assert redact(f"secret {value} end") == f"secret {_placeholder('google', value)} end"
+
+
+def test_a_google_client_secret_prefix_with_a_short_tail_is_left():
+    text = "see " + GOCSPX + "abc in the docs"
+    assert redact(text) is text
+
+
+def _jwt():
+    return "ey" + "JhbGciOiJIUzI1NiJ9" + ".ey" + "JzdWIiOiI0MmMxIiwiaWF0IjoxfQ" + "." + "s1G" * 14
+
+
+@pytest.mark.parametrize("prefix", ["HA_TOKEN ", "Bearer ", "\\n", "token="])
+def test_a_bare_jwt_is_redacted_wherever_it_is_printed(prefix):
+    value = _jwt()
+    out = redact(f"{prefix}{value} end")
+    assert value not in out
+    assert "[redacted jwt sha256:" in out or "[redacted assignment]" in out
+
+
+def test_a_base64_json_blob_is_redacted_and_a_short_one_is_not():
+    value = "ey" + "JpZCI6" + "IkFiYzEyMyIs" * 9
+    assert redact(f"echo {value} | bw edit item x") == (
+        f"echo {_placeholder('blob', value)} | bw edit item x"
+    )
+    text = "cursor eyJwYWdlIjoyfQ next"
+    assert redact(text) is text
+
+
+def test_an_otpauth_uri_is_redacted_whole():
+    value = "otp" + "auth://totp/Acme:jp?secret=" + "JBSWY3DPEHPK3PXP" + "&issuer=Acme"
+    assert redact(f"uri {value} done") == f"uri {_placeholder('otpauth', value)} done"
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "G-482913 is your Google verification code.",
+            "G-[redacted code] is your Google verification code.",
+        ),
+        (
+            "\\nG-482913 is your Google verification code.",
+            "\\nG-[redacted code] is your Google verification code.",
+        ),
+        ("482913 is your Acme sign-in code", "[redacted code] is your Acme sign-in code"),
+        ("Your verification code is 482913.", "Your verification code is [redacted code]."),
+        ("Verification code: 4829", "Verification code: [redacted code]"),
+    ],
+)
+def test_a_one_time_code_beside_its_words_is_redacted_without_a_hash(text, expected):
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "build 482913 is your build number",
+        "in 2026 we shipped 123456 items",
+        "a [redacted code] stays as it is",
+    ],
+)
+def test_digits_without_code_words_are_left(text):
+    assert redact(text) is text
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Support PIN: 4821 thanks", "Support PIN: [redacted assignment] thanks"),
+        ('{"pin": "4821"}', '{"pin": "[redacted assignment]"}'),
+        ("PIN_CODE=123456", "PIN_CODE=[redacted assignment]"),
+        ("accountPasscode: 90210", "accountPasscode: [redacted assignment]"),
+    ],
+)
+def test_a_pin_of_digits_is_redacted(text, expected):
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text", ["pin=numpy", "pin: true", '{"pin": "latest"}', "spin: 1234", "pinned: 1234"]
+)
+def test_a_pin_name_without_digits_or_a_word_merely_containing_pin_is_left(text):
+    assert redact(text) is text
+
+
+def _bw_item():
+    return {
+        "object": "item",
+        "id": "0f0f",
+        "name": "Registrar",
+        "notes": "recovery 1234-5678 and the old pw",
+        "fields": [
+            {"name": "API Key", "value": "k3yv4lu3", "type": 0},
+            {"name": "Color", "value": "blue", "type": 0},
+            {"name": "Recovery", "value": "rc0d3s", "type": 1},
+            {"name": "Support PIN", "value": "4821", "type": 0},
+            {"name": "Unset", "value": None, "type": 1},
+        ],
+        "login": {"username": "jp", "password": "pw", "totp": "JBSWY3DPEHPK3PXP"},
+    }
+
+
+def _assert_bw_item_redacted(out):
+    for secret in ("recovery 1234-5678", "k3yv4lu3", "rc0d3s", "4821", "JBSWY3DPEHPK3PXP"):
+        assert secret not in out
+    assert "blue" in out and "Registrar" in out and '"jp"' in out.replace('\\"', '"')
+
+
+def test_a_vault_item_has_its_notes_secret_fields_and_totp_redacted():
+    import json
+
+    out = redact(json.dumps(_bw_item()))
+    _assert_bw_item_redacted(out)
+    assert '"value": null' in out
+
+
+def test_a_vault_item_inside_a_raw_jsonl_line_is_redacted_too():
+    import json
+
+    out = redact(json.dumps({"type": "tool_result", "content": json.dumps(_bw_item())}))
+    _assert_bw_item_redacted(out)
+
+
+def test_notes_outside_a_vault_item_are_left():
+    text = '{"notes": "meeting notes are fine", "object": "page"}'
+    assert redact(text) is text
+
+
+def test_a_field_named_as_nothing_secret_and_not_hidden_is_left():
+    text = '[{"name": "Color", "value": "blue", "type": 0}]'
+    assert redact(text) is text
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda n: "eyJ-" * (8 * n),
+        lambda n: "eyJaaaaaaaa." * (8 * n),
+        lambda n: ("123456 is your " + "a" * 50 + " ") * (2 * n // 5),
+        lambda n: '"name":"API Key","value":' * n,
+        lambda n: "otpauth://" * (8 * n),
+        lambda n: '\\"object\\":\\"item\\",\\"notes\\":' * n,
+    ],
+    ids=["jwt-heads", "jwt-dots", "code-phrases", "name-values", "otpauth", "escaped-items"],
+)
+def test_the_new_shapes_scan_long_adversarial_runs_in_linear_time(make, scales_linearly):
+    # Flow fbc43bb9: growth from n to 8n (8n reaches the old fixed inputs), not a 2 s wall-clock bound
+    scales_linearly(make, redact, n=625)
+
+
+def test_a_second_pass_over_the_new_placeholders_changes_nothing():
+    import json
+
+    once = redact(json.dumps(_bw_item()) + " G-482913 is your Google verification code " + _jwt())
+    assert redact(once) == once
+
+
+# --- 2026-11-11 security review of #604 --------------------------------------------------------
+def test_a_pretty_printed_vault_item_is_redacted_plain_and_in_a_jsonl_line():
+    import json
+
+    pretty = json.dumps(_bw_item(), indent=2)
+    _assert_bw_item_redacted(redact(pretty))
+    _assert_bw_item_redacted(redact(json.dumps({"type": "tool_result", "content": pretty})))
+
+
+def test_a_hidden_field_with_type_before_value_is_redacted():
+    text = '[{"name": "Recovery", "type": 1, "value": "rc0d3s"}]'
+    assert redact(text) == '[{"name": "Recovery", "type": 1, "value": "[redacted assignment]"}]'
+    shown = '[{"name": "Color", "type": 0, "value": "blue"}]'
+    assert redact(shown) is shown
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("PIN: 1234 5678 thanks", "PIN: [redacted assignment] thanks"),
+        ('{"pin": "12-34-56"}', '{"pin": "[redacted assignment]"}'),
+        ("pin=4821-9930", "pin=[redacted assignment]"),
+    ],
+)
+def test_a_grouped_pin_is_redacted_whole(text, expected):
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda n: ("eyJaaaa" * 57 + ".eyJ" + "b" * 7990 + " ") * (n // 1000),
+        lambda n: '"name":' + "\\n " * n,
+        lambda n: '"name": "x"' + " ," * n,
+        lambda n: '\\"object\\":' + "\\t" * n,
+    ],
+    ids=["jwt-blocks", "escaped-newlines", "commas", "escaped-tabs"],
+)
+def test_review_adversarial_runs_scan_in_linear_time(make, scales_linearly):
+    scales_linearly(make, redact, n=5_000)
+
+
+# --- 2026-11-11 cross-model review of #604 (gpt-6.1-sol, round 1) -----------------------------
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Your sign-in code is 482913.", "Your sign-in code is [redacted code]."),
+        ("Your security code is 482913.", "Your security code is [redacted code]."),
+        ("Your verification code:482913", "Your verification code:[redacted code]"),
+        ("482913 IS YOUR VERIFICATION CODE", "[redacted code] IS YOUR VERIFICATION CODE"),
+        ("Login code = 4829", "Login code = [redacted code]"),
+    ],
+)
+def test_one_time_codes_in_either_order_and_any_case(text, expected):
+    assert redact(text) == expected
+
+
+def test_a_jwt_whose_payload_is_not_compact_json_is_redacted():
+    value = "ey" + "JhbGciOiJIUzI1NiJ9" + ".e30." + "s1G" * 14
+    assert redact(f"token {value} end") == f"token {_placeholder('jwt', value)} end"
+
+
+def test_a_pretty_json_blob_is_redacted_and_a_long_path_is_not():
+    import base64
+    import json
+
+    blob = base64.b64encode(json.dumps(_bw_item(), indent=2).encode()).decode()
+    assert blob.startswith("ew")
+    assert redact(f"echo {blob} | bw edit item x") == (
+        f"echo {_placeholder('blob', blob)} | bw edit item x"
+    )
+    path = "see /var/n" + "ews/" + "abcd/" * 30 + " end"
+    assert redact(path) is path
+
+
+@pytest.mark.parametrize(
+    "obj",
+    [
+        '{"type": 1, "name": "Recovery", "value": "rc0d3s"}',
+        '{"value": "rc0d3s", "name": "Recovery", "type": 1}',
+        '{"value": "rc0d3s", "type": 0, "name": "Backup Password"}',
+        '{\\"type\\": 1, \\"name\\": \\"Recovery\\", \\"value\\": \\"rc0d3s\\"}',
+    ],
+)
+def test_a_field_is_judged_by_its_siblings_in_any_order(obj):
+    assert "rc0d3s" not in redact(f"[{obj}]")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[{"type": 0, "value": "blue", "name": "Color"}]',
+        '{"type": 1, "value": "x1"}',
+        '{"value": "abc", "type": 1} and later {"name": "Password"}',
+    ],
+)
+def test_a_value_without_a_secret_sibling_in_its_own_object_is_left(text):
+    assert redact(text) is text
+
+
+def test_notes_after_a_sorted_item_object_key_are_redacted():
+    import json
+
+    out = redact(json.dumps(_bw_item(), sort_keys=True))
+    _assert_bw_item_redacted(out)
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("PIN: 4 8 2 1", "PIN: [redacted assignment]"),
+        ("PIN: 4-8-2-1.", "PIN: [redacted assignment]."),
+    ],
+)
+def test_a_pin_spelled_digit_by_digit_is_redacted(text, expected):
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("pin: 1234 5678 9012 3456 end", "pin: [redacted assignment] end"),
+        ("pin=12345678901234", "pin=[redacted assignment]"),
+    ],
+)
+def test_a_digit_run_longer_than_a_pin_is_replaced_whole(text, expected):
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "eyJ-",
+        "eyJaaaaaaaa.e",
+        '{"value": "x", ',
+        '"name": "a", "value": "b"} ',
+        "is your " * 3 + "code ",
+        "security code 1",
+        "pin: 1 ",
+    ],
+)
+def test_review_runs_scale_linearly(unit, scales_linearly):
+    # Eight times the input; a quadratic scan would take ~64x (CPU time, Flow fbc43bb9)
+    scales_linearly(lambda n: unit * n, redact, n=5_000)
+
+
+# --- 2026-11-11 cross-model review of #604 (round 2) -------------------------------------------
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda n: "security code" + " " * n + "x",
+        lambda n: "security code is" + " " * n + ":" + " " * n + "x",
+        lambda n: "482913" + " is your" + " " * n + "x",
+        lambda n: '{"value": "v"' + " " * n + "}",
+    ],
+)
+def test_long_whitespace_runs_with_a_failing_suffix_scale_linearly(build, scales_linearly):
+    scales_linearly(build, redact, n=5_000)
+
+
+def test_notes_brought_near_their_item_by_a_shortened_password_are_redacted_in_one_pass():
+    text = '{"object":"item","password":"' + "a" * 5000 + '","notes":"recovery material"}'
+    once = redact(text)
+    assert "recovery material" not in once
+    assert redact(once) == once
+
+
+# --- 2026-11-11 automated security review of e90f8f26 ------------------------------------------
+@pytest.mark.parametrize(
+    "text, secret",
+    [
+        ('[{"name": "API {Key}", "value": "k3yv4l", "type": 0}]', "k3yv4l"),
+        ('[{"name": "Recovery", "value": "rc0d3s", "note": "a}b", "type": 1}]', "rc0d3s"),
+        ('{"name": "API Key", "value": "trunc4ted"', "trunc4ted"),
+        ('{\\"name\\": \\"API {Key}\\", \\"value\\": \\"k3yv4l\\"}', "k3yv4l"),
+    ],
+)
+def test_a_brace_in_a_string_or_a_missing_brace_does_not_hide_a_field(text, secret):
+    assert secret not in redact(text)
+
+
+def test_a_blob_after_a_slash_is_redacted():
+    value = "ey" + "JpZCI6" + "IkFiYzEyMyIs" * 9
+    assert value not in redact(f"GET /api/{value} 200")
+
+
+def test_a_field_cut_from_its_braces_still_finds_a_name_after_its_value():
+    assert "x9y8z7" not in redact('..."value": "x9y8z7", "name": "API Key", "type": 0')
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        '"value": "a", "s": "{{{{{{{{{{{{", ',
+        '"value": "a", "s": "}}}}}}}}}}}}", ',
+        '"s": "{", "value": "b", "t": "}", ',
+    ],
+)
+def test_braces_inside_strings_near_many_values_scale_linearly(unit, scales_linearly):
+    scales_linearly(lambda n: unit * n, redact, n=1_000)
+
+
+# --- 2026-11-11 cross-model review of #604 (round 3) and security review of db2ba399 ----------
+def test_a_notes_cascade_past_the_pass_cap_fails_closed_and_is_a_fixed_point():
+    text = '{"object":"item",' + ",".join('"notes":"' + "a" * 5000 + '"' for _ in range(10)) + "}"
+    once = redact(text)
+    assert "a" * 5000 not in once
+    assert redact(once) == once
+
+
+def test_a_field_brought_within_reach_by_shortened_siblings_is_redacted_in_one_call():
+    tokens = ",".join('"token":"' + "b" * 1500 + '"' for _ in range(12))
+    text = '{"name":"API Key",' + tokens + ',"value":"k3yv4l"}'
+    once = redact(text)
+    assert "k3yv4l" not in once
+    assert redact(once) == once
+
+
+def test_the_wide_pass_redacts_a_field_out_of_reach():
+    cascade = (
+        '{"object":"item",' + ",".join('"notes":"' + "a" * 5000 + '"' for _ in range(10)) + "}"
+    )
+    far = '{"name":"API Key",' + ",".join(f'"x{i}":"' + "c" * 200 + '"' for i in range(8))
+    text = cascade + " " + far + ',"value":"k3yv4l"}'
+    once = redact(text)
+    assert "k3yv4l" not in once
+    assert redact(once) == once
+
+
+@pytest.mark.parametrize("escaped", [False, True])
+def test_an_escaped_backslash_before_a_closing_quote_does_not_hide_a_field(escaped):
+    import json
+
+    obj = json.dumps({"name": "API Key", "note": "a" * 400 + "\\", "value": "k3yv4l", "type": 0})
+    text = json.dumps({"content": obj}) if escaped else obj
+    assert "k3yv4l" not in redact(text)
+
+
+def test_any_secret_name_among_the_siblings_counts():
+    text = '{"name": "Color", "label": "x", "name": "Password", "value": "s3cr3tv"}'
+    assert "s3cr3tv" not in redact(text)
+
+
+# --- 2026-11-11 cross-model review of #604 (round 4) -------------------------------------------
+def test_the_wide_pass_finds_the_item_marker_once_not_per_notes_key(scales_linearly):
+    cascade = (
+        '{"object":"item",' + ",".join('"notes":"' + "a" * 5000 + '"' for _ in range(10)) + "}"
+    )
+
+    def run(text):
+        out = redact(text)
+        assert "a" * 5000 not in out
+
+    scales_linearly(lambda n: '{"notes":"x"},' * n + cascade, run, n=2_000)
+
+
+@pytest.mark.parametrize("escaped", [False, True])
+def test_an_odd_escaped_quote_and_a_brace_in_a_string_do_not_hide_a_field(escaped):
+    import json
+
+    # The name sits beyond the 300-character fallback, so only a correct quote count finds it.
+    obj = json.dumps(
+        {"name": "API Key", "pad": "p" * 400, "note": 'say " then {', "value": "k3yv4l"}
+    )
+    text = json.dumps({"content": obj}) if escaped else obj
+    assert "k3yv4l" not in redact(text)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Xq7" * 7 + "B",  # alphanumeric, as the key leaked on 2026-11-14 was
+        "aB3_" * 5 + "c-D",  # token_urlsafe may use "_" and "-"
+        "Mk" + "9z" * 30,  # a longer master key
+        "q4" * 11,  # lower case and digits only
+        "Q4" * 11,  # upper case and digits only
+        "aB3_" * 30 + "x",  # past 100 characters
+    ],
+)
+@pytest.mark.parametrize("before", ["api_key ", "Bearer ", "\\n", '"', "key: ", "KEY="])
+@pytest.mark.parametrize("after", [" end", "@proxy.example:4000/v1", "@openssh.com.evil/v1"])
+def test_a_litellm_key_is_redacted_wherever_it_is_printed(body, before, after):
+    value = "sk-" + body
+    out = redact(f"{before}{value}{after}")
+    assert value not in out
+    assert body[:8] not in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "pip install sk-learn-compatible-estimators-for-x",  # one case only: a kebab name
+        "the task-ManagementDashboardOverview page",  # "sk-" inside a word
+        "SK-" + "Q7" * 12,  # not the lower-case prefix
+        "sk-" + "Ab1" * 6,  # 18 characters: shorter than any key
+        "sk-" + "abcdefghij" * 3,  # letters of one case: a name, not a key
+        "PubkeyAcceptedAlgorithms sk-ecdsa-sha2-nistp256@openssh.com,"
+        "sk-ssh-ed25519-cert-v01@openssh.com",  # SSH key types
+    ],
+)
+def test_text_that_only_resembles_a_litellm_key_is_left(text):
+    assert redact(text) is text
+
+
+def test_a_provider_key_keeps_its_own_kind_before_the_litellm_shape():
+    for kind in ("anthropic", "openai"):
+        value = FAKE[kind]
+        assert redact(value) == _placeholder(kind, value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "sk-" + "A1" * 20 + "_" + "b2C" * 10,
+        "sk-" + "A" * 40 + "_",  # letters of one case: only the openai shape takes it
+        "sk-" + "Ab1" * 334 + "_",  # past the litellm shape's 1000
+    ],
+)
+def test_a_long_key_with_punctuation_is_redacted_to_the_end_of_its_token(value):
+    # The bare openai shape once stopped at "_" and left the rest of the key.
+    out = redact(f"key {value} end")
+    assert out == f"key {_placeholder('openai', value)} end"
+
+
+def test_a_key_inside_a_longer_word_is_still_redacted():
+    value = "sk-" + "Ab1" * 20 + "_"
+    out = redact(f"prefix-{value} end")
+    assert value not in out and "Ab1Ab1" not in out
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda n: " sk-" * n,
+        lambda n: (" sk-" + "aB3-" * 400) * (n // 500),
+        lambda n: "sk-" + "a" * (5 * n),
+        lambda n: ("sk-" + "A" * 999 + "_") * (n // 333),
+    ],
+    ids=["sk-heads", "sk-dashed", "sk-long", "sk-blocks"],
+)
+def test_adversarial_sk_runs_scan_in_linear_time(make, scales_linearly):
+    scales_linearly(make, redact, n=2_500)
+
+
+# --- #619 slice 1: shapes without a vendor prefix, and vault-item needles -------------------------
+# Synthetic values, built at run time (the issue's recipe); nothing here is a real credential.
+SHAPE_TOKEN = "".join(_random.Random(619).sample(_string.ascii_letters + _string.digits, 32))
+assert (
+    any(c.isupper() for c in SHAPE_TOKEN)
+    and any(c.islower() for c in SHAPE_TOKEN)
+    and any(c.isdigit() for c in SHAPE_TOKEN)
+)
+
+
+def _ph(kind, value):
+    return f"[redacted {kind} sha256:{hashlib.sha256(value.encode()).hexdigest()[:8]}]"
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "why: the key {t} looks live",  # a judge's free-text why
+        "token={t}",
+        "bare on a line\n{t}\nnext",
+        '{{"type":"text","text":"x\\n{t}"}}',  # raw JSONL: right after a literal \n escape
+    ],
+)
+def test_619_bare_mixed_token_is_redacted(template):
+    out = redact(template.format(t=SHAPE_TOKEN))
+    assert SHAPE_TOKEN not in out
+    assert "[redacted" in out
+
+
+def test_619_hex_runs_of_32_or_more_but_not_a_git_sha():
+    rnd = _random.Random(32)
+    h32 = "".join(rnd.choice("0123456789abcdef") for _ in range(32))
+    h64 = "".join(rnd.choice("0123456789abcdef") for _ in range(64))
+    sha1 = "".join(rnd.choice("0123456789abcdef") for _ in range(40))
+    out = redact(f"k {h32} and {h64} and commit {sha1}")
+    assert h32 not in out and h64 not in out
+    assert _ph("hex", h32) in out and _ph("hex", h64) in out
+    assert sha1 in out  # exactly 40 hex: a git sha, kept for recall
+
+
+def test_619_quoted_secret_alphabet_is_redacted_but_paths_urls_times_are_not():
+    q = "Ab3dEf+hJkLmNoP/q9"  # 18 chars, base64 alphabet, 3 classes
+    out = redact(f'cfg "{q}" end')
+    assert q not in out
+    kept = [
+        '"/home/jp/Projects/memorypalace/mempalace"',
+        '"https://example.org/a/b/c/d/e"',
+        '"2026-11-15T13:21:02.179Z"',
+        '"mempalace.backends.postgres"',
+        '"2026-11-12-plan-design.md"',
+        '"just_a_long_snake_case_name"',
+    ]
+    for s in kept:
+        assert redact(f"x {s} y") == f"x {s} y", s
+
+
+def test_619_url_encoded_dsn_password_is_redacted():
+    pw = "Ab%2Bcd%2F" + "1234xyzQ" * 2
+    out = redact(f"DSN postgresql://palace:{pw}@localhost:5433/db")
+    assert pw not in out and "Ab%2B" not in out
+
+
+@pytest.mark.parametrize(
+    "plain",
+    [
+        "drawer_palace_nemotron_references_d6daffa975cc887fcae92963",
+        "see 2026-11-12-plan-design.md and /home/jp/Projects/memorypalace/tests",
+        "SecretPatternsUnavailableErrorHandler raised",  # CamelCase, no digit
+        "uuid 2ca17ab7-9efe-4c37-bc71-2a23568bc11c here",
+        "Ordinary prose stays exactly as it was written, with no tokens in it.",
+    ],
+)
+def test_619_negative_controls_unchanged(plain):
+    assert redact(plain) == plain
+
+
+def test_619_idempotent_on_new_kinds():
+    rnd = _random.Random(7)
+    hexrun = "".join(rnd.choice("0123456789abcdef") for _ in range(32))
+    once = redact(f"a {SHAPE_TOKEN} b {hexrun}")
+    assert SHAPE_TOKEN not in once and hexrun not in once
+    assert redact(once) == once
+
+
+def test_619_long_runs_are_redacted_whole_and_fast(scales_linearly):
+    rnd = _random.Random(5000)
+    alpha = _string.ascii_letters + _string.digits
+    long_tok = "".join(rnd.choice(alpha) for _ in range(5000))
+    long_hex = "".join(rnd.choice("0123456789abcdef") for _ in range(3000))
+    out = redact(f"a {long_tok} b {long_hex} c")
+    assert long_tok[:50] not in out and long_tok[-50:] not in out
+    assert long_hex[:50] not in out
+    # 300 KB of prose and one long single-class run at 8n; growth, not a 5 s wall clock (Flow fbc43bb9)
+    scales_linearly(lambda n: ("word " * n) + "x" * (5 * n // 2), redact, n=5_000)
+
+
+def test_619_a_git_sha_in_any_case_is_kept():
+    rnd = _random.Random(40)
+    sha = "".join(rnd.choice("0123456789abcdefABCDEF") for _ in range(40))
+    assert redact(f"commit {sha} and '{sha}'") == f"commit {sha} and '{sha}'"
+
+
+def test_619_an_all_digit_run_is_a_number_not_hex():
+    digits = "0123456789" * 6
+    assert redact(f"n {digits} m") == f"n {digits} m"
+
+
+def test_619_metadata_hash_and_id_fields_keep_their_value_but_text_fields_do_not():
+    rnd = _random.Random(64)
+    h = "".join(rnd.choice("0123456789abcdef") for _ in range(64))
+    meta = {
+        "content_hash": h,
+        "source_dir_ino": h,
+        "drawer_id": SHAPE_TOKEN,
+        "aaak_source": f"cfg {SHAPE_TOKEN} and {h}",
+        "entities": [SHAPE_TOKEN],
+    }
+    out = redact_metadatas(meta)
+    assert out["content_hash"] == h and out["source_dir_ino"] == h
+    # an identifier under an id key keeps its value against the broad shapes (2026-11-17: identity
+    # fields are judged by the strong passes only)
+    assert out["drawer_id"] == SHAPE_TOKEN
+    assert SHAPE_TOKEN not in out["aaak_source"] and h not in out["aaak_source"]
+    assert SHAPE_TOKEN not in out["entities"][0]  # an extracted entity is not an id field
+
+
+def test_619_the_id_field_exemption_is_narrow():
+    out = redact_metadatas(
+        {
+            "hashtag_notes": SHAPE_TOKEN,  # "hash" inside a word, not a suffix
+            "content_hash": {"nested": SHAPE_TOKEN},  # nested under an id-named key
+            "drawer_id": f"free text {SHAPE_TOKEN}",  # whitespace: free text, not an id
+            "row_ids": [SHAPE_TOKEN],  # a list under an id-named key
+        }
+    )
+    for k in out:
+        assert SHAPE_TOKEN not in str(out[k]), k
+
+
+def test_619_the_exemption_never_reaches_nested_values_or_lookalike_keys():
+    rnd = _random.Random(65)
+    h = "".join(rnd.choice("0123456789abcdef") for _ in range(64))
+    out = redact_metadatas(
+        {
+            "recipe": {"aaak_source": SHAPE_TOKEN, "entities": [SHAPE_TOKEN], "inner_hash": h},
+            "shadow": SHAPE_TOKEN,
+            "hashtags": h,
+            "drawer_id": SHAPE_TOKEN,
+        }
+    )
+    assert out["drawer_id"] == SHAPE_TOKEN  # an identity field: strong passes only (2026-11-17)
+    s = str({k: v for k, v in out.items() if k != "drawer_id"})
+    assert SHAPE_TOKEN not in s
+    assert out["hashtags"] != h  # "hashtags" is not a digest field
+    assert out["recipe"]["inner_hash"] == h  # a whole-hex value under a digest key, at any depth
+
+
+def test_619_a_list_of_digests_under_a_digest_key_is_kept():
+    rnd = _random.Random(66)
+    hs = ",".join("".join(rnd.choice("0123456789abcdef") for _ in range(64)) for _ in range(3))
+    assert redact_metadatas({"content_hash": hs})["content_hash"] == hs
+    assert (
+        redact_metadatas({"content_hash": hs + "," + SHAPE_TOKEN})["content_hash"]
+        != hs + "," + SHAPE_TOKEN
+    )
+
+
+def test_619_a_key_with_a_trailing_newline_is_not_a_digest_field():
+    h = "0123456789abcdef" * 4
+    assert redact_metadatas({"content_hash\n": h})["content_hash\n"] != h
+
+
+# --- PEM private keys (2026-11-17: 4 distinct OpenSSH private keys found in drawers; no rule took them)
+
+_HEAD = "-----" + "BEGIN OPENSSH " + "PRIVATE KEY-----"
+_END = "-----" + "END OPENSSH " + "PRIVATE KEY-----"
+
+
+def _pem_lines(seed=7, n=6):
+    rnd = _random.Random(seed)
+    alpha = _string.ascii_letters + _string.digits + "+/"
+    return ["".join(rnd.choice(alpha) for _ in range(70)) for _ in range(n)]
+
+
+@pytest.mark.parametrize(
+    "sep",
+    ["\n", "\\n", "\\\\n", "\r\n", "\\r\\n", "\\\\r\\\\n"],
+    ids=["newlines", "json-escaped", "json-escaped-twice", "crlf", "crlf-json", "crlf-json-twice"],
+)
+def test_a_pem_private_key_block_becomes_one_placeholder(sep):
+    lines = _pem_lines()
+    block = sep.join([_HEAD, *lines, _END])
+    out = redact(f"cat key{sep}{block}{sep}next")
+    assert all(ln not in out for ln in lines) and "BEGIN OPENSSH" not in out
+    assert out.startswith(f"cat key{sep}[redacted pem sha256:") and out.endswith(f"]{sep}next")
+    assert redact(out) == out
+
+
+def test_a_pem_key_without_its_end_line_is_still_taken_and_the_prose_after_it_stays():
+    lines = _pem_lines(seed=8)
+    prose = "Please keep this paragraph intact\nand this second line too"
+    out = redact("\n".join([_HEAD, *lines]) + "\n" + prose)
+    assert all(ln[:20] not in out for ln in lines)
+    assert out.startswith("[redacted pem sha256:") and out.endswith("\n" + prose)
+
+
+def test_a_traditional_encrypted_key_is_taken_with_its_preamble():
+    lines = _pem_lines(seed=9, n=4)
+    head = "-----" + "BEGIN RSA " + "PRIVATE KEY-----"
+    end = "-----" + "END RSA " + "PRIVATE KEY-----"
+    block = "\n".join(
+        [head, "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-256-CBC,0123ABCD", "", *lines, end]
+    )
+    out = redact(block + "\nafter")
+    assert all(ln not in out for ln in lines) and "DEK-Info" not in out
+    assert out.startswith("[redacted pem sha256:") and out.endswith("]\nafter")
+
+
+def test_pkcs8_encrypted_and_narrow_wrapping_are_taken():
+    head = "-----" + "BEGIN ENCRYPTED " + "PRIVATE KEY-----"
+    end = "-----" + "END ENCRYPTED " + "PRIVATE KEY-----"
+    rnd = _random.Random(10)
+    alpha = _string.ascii_letters + _string.digits + "+/"
+    lines = ["".join(rnd.choice(alpha) for _ in range(32)) for _ in range(8)]  # wrapped at 32
+    out = redact("\n".join([head, *lines, end]))
+    assert all(ln not in out for ln in lines)
+    assert out.startswith("[redacted pem sha256:") and out.endswith("]")
+
+
+def test_a_provider_shaped_run_inside_a_key_body_is_part_of_the_key():
+    lines = _pem_lines(seed=11)
+    lines[2] = FAKE["aws"] + lines[2][: 70 - len(FAKE["aws"])]
+    out = redact("\n".join([_HEAD, *lines, _END]))
+    assert "[redacted aws" not in out and FAKE["aws"] not in out
+    assert out.startswith("[redacted pem sha256:") and out.count("[redacted") == 1
+
+
+def test_a_mention_of_the_header_alone_is_left_as_it_is():
+    text = f"The file starts with {_HEAD} and then the key body."
+    assert redact(text) == text
+
+
+def test_a_line_numbered_view_of_a_key_is_taken():
+    lines = _pem_lines(seed=12)
+    rows = [_HEAD, *lines, _END]
+    for fmt in ("{n:>6}\t{row}", "{n:>6}→{row}"):
+        text = "\n".join(fmt.format(n=n, row=row) for n, row in enumerate(rows, 1))
+        out = redact(text)
+        assert all(ln not in out for ln in lines), fmt
+
+
+def test_a_pgp_private_key_block_is_taken():
+    lines = _pem_lines(seed=13, n=5)
+    head = "-----" + "BEGIN PGP " + "PRIVATE KEY BLOCK-----"
+    end = "-----" + "END PGP " + "PRIVATE KEY BLOCK-----"
+    out = redact("\n".join([head, "Version: GnuPG v2", "", *lines, "=AbCd", end]))
+    assert all(ln not in out for ln in lines) and out.startswith("[redacted pem sha256:")
+
+
+def test_a_putty_key_files_private_lines_are_taken_and_its_public_lines_stay():
+    pub = _pem_lines(seed=14, n=2)
+    priv = _pem_lines(seed=15, n=1)
+    text = "\n".join(
+        [
+            "PuTTY-User-" + "Key-File-3: ssh-ed25519",
+            "Encryption: none",
+            "Comment: k",
+            "Public-Lines: 2",
+            *pub,
+            "Private-Lines: 1",
+            *priv,
+            "Private-MAC: 00ff",
+        ]
+    )
+    out = redact(text)
+    assert priv[0] not in out and "[redacted ppk sha256:" in out
+    assert "Private-MAC: 00ff" in out and "Encryption: none" in out
+
+
+def test_a_key_shown_on_one_line_and_elided_is_taken():
+    lines = _pem_lines(seed=16, n=1)
+    for tail in ("...", "…"):
+        out = redact(f"{_HEAD} {lines[0][:52]}{tail} rest of the line")
+        assert lines[0][:52] not in out and out.endswith(f"]{tail} rest of the line")
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r\n", "\\n", "\\\\n"], ids=["lf", "crlf", "json", "json2"])
+def test_trailing_blanks_on_key_lines_do_not_stop_the_key(sep):
+    lines = _pem_lines(seed=17)
+    rows = [_HEAD, *(ln + (" " if k % 2 else "\t") for k, ln in enumerate(lines)), _END]
+    out = redact(sep.join(rows) + sep + "after")
+    assert all(ln not in out for ln in lines) and out.endswith(f"]{sep}after")
+
+
+def test_header_lines_with_a_backslash_or_a_long_value_go_with_the_key():
+    lines = _pem_lines(seed=18, n=3)
+    head = "-----" + "BEGIN PGP " + "PRIVATE KEY BLOCK-----"
+    end = "-----" + "END PGP " + "PRIVATE KEY BLOCK-----"
+    text = "\n".join([head, "Comment: C:\\keys\\mine", "Comment: " + "x" * 300, "", *lines, end])
+    out = redact(text)
+    assert all(ln not in out for ln in lines) and out.startswith("[redacted pem sha256:")
+
+
+def test_short_prose_lines_after_a_truncated_key_stay():
+    lines = _pem_lines(seed=19)
+    out = redact("\n".join([_HEAD, *lines, "Thanks", "Alice"]))
+    assert all(ln[:20] not in out for ln in lines) and out.endswith("]\nThanks\nAlice")
+
+
+def test_a_putty_private_section_stops_before_prose():
+    priv = _pem_lines(seed=20, n=2)
+    text = "\n".join(["Private-Lines: 2", *priv, "Thanks", "Alice"])
+    out = redact(text)
+    assert all(p not in out for p in priv) and out.endswith("]\nThanks\nAlice")
+
+
+def test_a_pgp_short_last_data_line_before_its_checksum_is_taken():
+    head = "-----" + "BEGIN PGP " + "PRIVATE KEY BLOCK-----"
+    end = "-----" + "END PGP " + "PRIVATE KEY BLOCK-----"
+    full = _pem_lines(seed=21, n=2)
+    out = redact("\n".join([head, "", *full, "QUJD", "=AbCd", end]))
+    assert all(ln not in out for ln in full) and "QUJD" not in out
+    assert out.startswith("[redacted pem sha256:") and out.endswith("]")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "\n" * 5000 + "!",
+        " \n" * 5000 + "!",
+        "\t \n" * 5000 + "!",
+        " \\n" * 5000 + "!",
+        # A line number read as a short last body line is a quadratic walk (25 s at 8000 lines):
+        # 20000 lines keep that far past the limit, where 5000 sat right at it.
+        "  7\t \n" * 20000 + "!",
+        " \r\n" * 5000 + "!",
+        " \\r\\n" * 5000 + "!",
+        " %0D%0A" * 5000 + "!",
+        "> \n" * 5000 + "!",
+        " " * 5000 + "!",
+        "%20" * 3000 + "!",
+    ],
+    ids=[
+        "bare-line-breaks",
+        "blank-lines",
+        "tab-blank-lines",
+        "escaped-blank-lines",
+        "numbered-blank-lines",
+        "crlf-blank-lines",
+        "escaped-crlf-blank-lines",
+        "url-crlf-blank-lines",
+        "quoted-blank-lines",
+        "one-long-blank-run",
+        "one-long-url-blank-run",
+    ],
+)
+@pytest.mark.parametrize("where", ["after-header", "after-a-body-line", "after-a-flattened-run"])
+def test_runs_of_blank_lines_cannot_stall_the_matcher(tail, where):
+    # A subprocess with a hard limit: an exponential split would never return. Each rule gets its
+    # own input, so the tail really is walked by both. The flattened case ends on a short run, so
+    # the walk is the short run's search for a closer on a later line.
+    import subprocess
+    import sys
+
+    body = {
+        "after-header": "\n",
+        "after-a-body-line": "\n" + "A" * 64 + "\n",
+        "after-a-flattened-run": " " + "A" * 64 + " QUJD",
+    }[where]
+    code = (
+        "import re, sys; from mempalace.redact import _PEM, _PPK; "
+        "t = sys.stdin.read(); a, b = t.split('\\x00'); "
+        "re.search(_PEM, a); re.search(_PPK, b)"
+    )
+    pem_text = _HEAD + body + tail
+    ppk_text = "Private-Lines: 3" + body + tail
+    r = subprocess.run(
+        [sys.executable, "-c", code], input=pem_text + "\x00" + ppk_text, text=True, timeout=10
+    )
+    assert r.returncode == 0
+
+
+@pytest.mark.parametrize("nl", ["\n", "\\n"], ids=["raw", "json"])
+@pytest.mark.parametrize("blank", [" ", "\t", " \t "], ids=["space", "tab", "mixed"])
+def test_blanks_after_the_begin_and_count_lines_do_not_stop_the_key(nl, blank):
+    line = "Ab+/" * 16
+    out = redact(f"{_HEAD}{blank}{nl}{line}{nl}{_END}")
+    assert line not in out and out.startswith("[redacted pem sha256:")
+    out = redact(f"Private-Lines: 1{blank}{nl}{line}{nl}Private-MAC: 00ff")
+    assert line not in out and out.endswith(f"]{nl}Private-MAC: 00ff")
+
+
+@pytest.mark.parametrize("nl", ["\n", "\\n"], ids=["raw", "json"])
+@pytest.mark.parametrize("blank", [" ", "\t", " \t "], ids=["space", "tab", "mixed"])
+def test_blanks_after_begin_then_header_lines_still_take_the_key(nl, blank):
+    head = "-----" + "BEGIN RSA " + "PRIVATE KEY-----"
+    end = "-----" + "END RSA " + "PRIVATE KEY-----"
+    line = "Ab+/" * 16
+    text = nl.join(
+        [head + blank, "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-256-CBC,0123ABCD", "", line, end]
+    )
+    out = redact(text)
+    assert line not in out and "DEK-Info" not in out and out.startswith("[redacted pem sha256:")
+
+
+@pytest.mark.parametrize("width", [128, 2000], ids=["128-columns", "unwrapped"])
+def test_wide_and_unwrapped_key_bodies_are_taken(width):
+    rnd = _random.Random(22)
+    alpha = _string.ascii_letters + _string.digits + "+/"
+    data = "".join(rnd.choice(alpha) for _ in range(2000))
+    lines = [data[i : i + width] for i in range(0, len(data), width)]
+    out = redact("\n".join([_HEAD, *lines, _END]) + "\nafter")
+    assert all(ln[:40] not in out for ln in lines) and out.endswith("]\nafter")
+
+
+@pytest.mark.parametrize("nl", ["\n", "\\n"], ids=["raw", "json"])
+def test_a_header_line_of_any_length_does_not_hide_the_key(nl):
+    head = "-----" + "BEGIN PGP " + "PRIVATE KEY BLOCK-----"
+    end = "-----" + "END PGP " + "PRIVATE KEY BLOCK-----"
+    lines = _pem_lines(seed=23, n=3)
+    out = redact(nl.join([head, "Comment: " + "x" * 5000, "", *lines, end]))
+    assert all(ln not in out for ln in lines) and out.startswith("[redacted pem sha256:")
+
+
+@pytest.mark.parametrize("body", ["qz" * 24, "Ab3_" * 12, "0f" * 32])
+def test_a_digitalocean_key_is_named_and_never_left_raw(body):
+    """2026-11-17: a DigitalOcean GenAI key was printed into a session by jq. Every body shape is caught as its own
+    kind, in the contexts a transcript holds. Before this kind the one-case body leaked raw; the other two were
+    caught under the litellm label."""
+    value = "sk-" + "do-" + body
+    for text in (
+        f"key {value} end",
+        '{"api_key": "' + value + '"}',
+        f"Authorization: Bearer {value}",
+        "line one\\n" + value + "\\nline two",  # a raw JSONL escape right before and after the key
+        f"DO_KEY={value}",
+        f"token: {value}",
+        f"https://example.invalid/v1?api_key={value}&next=1",
+    ):
+        out = redact(text)
+        assert value not in out
+        if (
+            "api_key=" not in text
+        ):  # a named query value goes whole to the assignment rule, which is redacted too
+            assert _placeholder("digitalocean", value) in out
+
+
+# Real bcrypt encodings: public crypt_blowfish test vectors (passwords "U*U", "U*U*", and the 8-bit "\xa3"
+# under the $2x$ and $2y$ variants), built in pieces like the samples above. Plus a historical $2$ shape.
+BCRYPT_VECTORS = [
+    "$2" + "a$05$" + "CCCCCCCCCCCCCCCCCCCCC." + "E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW",
+    "$2" + "a$05$" + "CCCCCCCCCCCCCCCCCCCCC." + "VGOzA784oUp/Z0DY336zx7pLYAy0lwK",
+    "$2" + "x$05$" + "/OK.fbVrR/bpIqNJ5ianF." + "CE5elHaaO4EbggVDjb8P19RukzXSM3e",
+    "$2" + "y$05$" + "/OK.fbVrR/bpIqNJ5ianF." + "Sa7shbm4.OzKpvFnX1pQLmQW96oUlCq",
+    "$2" + "b$31$" + "abcdefghijklmnopqrstuu" + "5s2v8.iXieOjg/.AySBTTZIIVFJeBui",
+    "$2" + "$04$" + "abcdefghijklmnopqrstuu" + "5s2v8.iXieOjg/.AySBTTZIIVFJeBui",
+]
+
+
+@pytest.mark.parametrize("value", BCRYPT_VECTORS)
+def test_a_bcrypt_hash_is_named_and_never_left_raw(value):
+    """2026-11-24: Caddy basic_auth lines and an app's admin user row put bcrypt hashes into 14 drawers, and no
+    rule took them. Every variant is caught as its own kind, in the contexts a transcript holds."""
+    assert len(value) in (59, 60)  # "$2$" is one shorter
+    for text in (
+        f"    alice {value}",  # a Caddyfile basic_auth line
+        f"admin:{value}",  # an htpasswd line
+        "INSERT INTO users VALUES ('admin', '" + value + "');",
+        "line one\\n" + value + "\\nline two",  # a raw JSONL escape right before and after
+        f"the hash was {value}.",  # a sentence ends on it: "." is in its alphabet
+        f"see {value}/ and {value}, then {value}",  # several, and "/" right after one
+        repr({"hash": value}),  # a Python repr
+    ):
+        out = redact(text)
+        assert value not in out, text
+        assert _placeholder("bcrypt", value) in out, text
+        assert redact(out) == out, text  # idempotent
+
+
+@pytest.mark.parametrize("value", BCRYPT_VECTORS[:4])
+def test_a_bcrypt_hash_in_an_encoded_spelling_is_taken(value):
+    """xreview r1/r2 on #661: JSON may write "$" as \\u0024 and "/" as \\/; a URL component writes "$" as %24
+    and "/" as %2F (or %2f)."""
+    import urllib.parse
+
+    for encoded in (
+        value.replace("$", "\\u0024"),
+        value.replace("/", "\\/"),
+        value.replace("$", "%24"),
+        value.replace("$", "\\u0024").replace("/", "\\/"),
+        urllib.parse.quote(value, safe=""),  # a URL component: %24 and %2F
+        urllib.parse.quote(value, safe="").replace("%2F", "%2f"),
+    ):
+        out = redact(f"x {encoded} y")
+        assert "[redacted bcrypt sha256:" in out, encoded
+        assert value[-31:] not in out and value[7:29] not in out, (
+            encoded
+        )  # neither salt nor digest left
+
+
+def test_a_bcrypt_hash_beside_a_secret_name_is_redacted_either_way():
+    """Where the assignment rule also wants the value, whichever takes it, nothing of the hash is left and a
+    second pass changes nothing."""
+    value = BCRYPT_VECTORS[0]
+    for text in ('{"password": "' + value + '"}', f"password={value}", f"PASSWORD_HASH: {value}"):
+        out = redact(text)
+        assert value[7:29] not in out and value[29:] not in out, text
+        assert ("[redacted bcrypt sha256:" in out) or ("[redacted assignment]" in out), out
+        assert redact(out) == out, text
+
+
+def test_bcrypt_lookalikes_are_left():
+    body = BCRYPT_VECTORS[0][7:]
+    for text in (
+        "the $2a$ prefix marks bcrypt",
+        "$2b$12$" + body[:52] + " short by one",
+        "$2b$12$" + body + "Q",  # one more letter: a longer token, not a bcrypt hash
+        "$2c$12$" + body,  # not a bcrypt variant
+        "$2b$1$" + body,  # one cost digit
+        "$2b$03$" + body,  # cost below 4
+        "$2b$32$" + body,  # cost above 31
+        "$2b$" + "\u0661\u0662" + "$" + body,  # Arabic-Indic digits are not a cost
+    ):
+        assert "[redacted bcrypt" not in redact(text), text
+
+
+def test_bcrypt_scanning_stays_linear(scales_linearly):
+    scales_linearly(
+        lambda n: "$2b$12$" * n + "A" * (5 * n) + "$2b$12$" + ("\\/" * 60), redact, n=2_500
+    )
+
+
+def test_identity_fields_are_never_rewritten_but_content_fields_still_are():
+    # 2026-11-17: the broad token shape rewrote a project directory segment inside source_file; a re-mine
+    # then looked for the real path, saw none of the file's drawers, and collided with them.
+    from mempalace.redact import redact_metadatas
+
+    path = "/home/user/.claude/projects/-home-user-Projects-box0/0a1b2c3d-chat.jsonl"
+    token = "-home-user-Projects-box0"
+    assert redact(token) != token, "precondition: the broad shape takes this segment"
+    meta = {
+        "source_file": path,
+        "source_path": path,
+        "drawer_id": "drawer_" + token,
+        "id": token,
+        "topic": token,
+    }
+    out = redact_metadatas([meta])[0]
+    for key in ("source_file", "source_path", "drawer_id", "id"):
+        assert out[key] == meta[key], key
+    assert out["topic"] != token, "a content field is still redacted"
+
+
+def test_a_strong_secret_in_an_identity_field_is_still_redacted():
+    key = "AKIA" + "".join(
+        _random.Random(7).choice(_string.ascii_uppercase + _string.digits) for _ in range(16)
+    )
+    assert redact(key) != key, "precondition: the aws shape takes it"
+    out = redact_metadatas({"source_file": f"/x/{key}/chat.jsonl"})
+    assert key not in out["source_file"]
+
+
+def test_a_named_assignment_in_an_identity_field_is_still_redacted():
+    # xreview r1: identity fields skip only the broad shapes, never the assignment rules
+    value = "correct-horse-battery-staple-" + SHAPE_TOKEN[:6]
+    out = redact_metadatas({"drawer_id": "password=" + value})
+    assert value not in out["drawer_id"]
+
+
+def test_the_identity_list_is_explicit_not_a_suffix_rule():
+    out = redact_metadatas({"credential_id": SHAPE_TOKEN, "session_ids": SHAPE_TOKEN})
+    assert SHAPE_TOKEN not in str(out)
+
+
+# W9 (2026-12-03): a bare "key" / "access" name with a long random-looking value. Three such values in a
+# live transcript were redacted from their drawers by PATCH and re-filed by the next incremental mine;
+# the rule exists so the write path takes them. Values are built by concatenation so no line of this file
+# reads as a credential to a secret scanner.
+_SLUG = "bright" + "-otter-river" + "-a1234" + "5678901"
+_UUID = "4f2a9c1e" + "-7b3d-4e8f" + "-9a1b-2c3d4e5f6a7b"
+_ASSIGN = "[redacted assignment]"
+
+
+def _bare_key_cases():
+    for name in ("key", "KEY", "api_key", "access_token", "access"):
+        for sep in ("=", ": "):
+            for quote in ("", '"'):
+                for value in (_SLUG, _UUID):
+                    yield f"before {name}{sep}{quote}{value}{quote} after"
+
+
+@pytest.mark.parametrize("text", list(_bare_key_cases()))
+def test_a_long_value_after_a_key_or_access_name_is_redacted_quoted_or_not(text):
+    out = redact(text)
+    assert _SLUG not in out and _UUID not in out
+    assert _ASSIGN in out
+    assert out.startswith("before ") and out.endswith(" after")
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "realm.watch spire  key=" + _SLUG + "\n→ e",
+        "https://share.example.invalid/view?access=" + _UUID + "\nThat link",
+    ],
+)
+def test_the_two_w9_shapes_are_redacted(text):
+    out = redact(text)
+    assert _SLUG not in out and _UUID not in out and _ASSIGN in out
+
+
+def test_redacted_json_still_parses():
+    out = redact(json.dumps({"key": _SLUG, "access": _UUID, "n": 1}))
+    assert json.loads(out) == {"key": _ASSIGN, "access": _ASSIGN, "n": 1}
+
+
+def test_redacted_escaped_json_inside_a_jsonl_line_still_parses():
+    line = json.dumps({"type": "tool_result", "text": json.dumps({"key": _SLUG, "note": "ok"})})
+    assert '\\"key\\"' in line, "precondition: the inner object is escaped"
+    out = redact(line)
+    assert json.loads(json.loads(out)["text"]) == {"key": _ASSIGN, "note": "ok"}
+
+
+_HEX40_DISTINCT = "0123456789abcdef" + "fedcba9876543210" + "a1b2c3d4"  # 40 hex, 16 distinct
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[raven 01M8W023GE7Q9H7X54E7779C2S] Sen 10:2x: hold the commit",  # a raven ULID after its label
+        "session " + _UUID + " ended at 23:15",  # a uuid outside an access context
+        "id=" + _UUID,
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ",  # base64 image data
+        "key=" + _HEX40_DISTINCT,  # a git sha with 8+ distinct characters
+        "rows.sort(key=lambda r: r.created_at_timestamp_value_long)",
+        "key=" + "a" * 4 + "-" + "b" * 30,  # fewer than 8 distinct characters
+        "monkey=" + _SLUG,  # the name must stand alone
+        "api.key: see the docs for the full description here",
+        "access=granted-for-the-whole-team-until-friday",  # no digit
+        "key=" + _SLUG[:27],  # 27: shorter than the rule
+        "key=" + _SLUG + "x1y2z3w4v5",  # 41: longer than the rule
+    ],
+)
+def test_text_the_bare_key_rule_must_leave(text):
+    from mempalace.redact import _redact_bare_key_values
+
+    assert _redact_bare_key_values(text) == text
+    assert _ASSIGN not in redact(text)
+
+
+def test_the_length_bounds_are_28_and_40():
+    assert len(_SLUG) == 31 and len(_SLUG + "x1y2z3w4v5") == 41 and len(_SLUG[:27]) == 27
+
+
+def test_the_sha_exclusion_is_what_keeps_a_distinct_40_hex():
+    assert len(set(_HEX40_DISTINCT)) >= 8 and len(_HEX40_DISTINCT) == 40
+    assert redact("key=" + _HEX40_DISTINCT) == "key=" + _HEX40_DISTINCT
+    # one hex digit fewer and the same run is a 39-char value the rule takes
+    assert _ASSIGN in redact("key=" + _HEX40_DISTINCT[:39])
+
+
+def _mine_and_read(tmp_path, body: str) -> list:
+    from mempalace.convo_miner import mine_convos
+    from mempalace.palace import get_collection
+
+    src = tmp_path / "convos"
+    src.mkdir(exist_ok=True)
+    (src / "chat.txt").write_text(body)
+    palace_path = str(tmp_path / "palace")
+    mine_convos(str(src), palace_path, wing="w9")
+    col = get_collection(palace_path, create=False)
+    return col.get(include=["documents"])["documents"]
+
+
+def _w9_chat(value_text: str) -> str:
+    turns = [
+        "> Which key does the spire use for the realm.watch handoff?\n"
+        f"The spire was started with this line: realm.watch spire  key={value_text}\nThen it answered.\n\n",
+        "> And the shared link?\n"
+        f"The link was https://share.example.invalid/view?access={value_text if len(value_text) == 36 else _UUID}\n"
+        "and it opened the board for the whole lane.\n\n",
+        "> Anything else to record?\nOnly that the handoff landed at 16:02 and the gate stayed green.\n\n",
+    ]
+    return "".join(turns)
+
+
+def test_mining_a_scrubbed_source_stays_clean(tmp_path):
+    scrubbed = "REDACTED-" + "x" * (
+        len(_SLUG) - 9
+    )  # same-length filler, as the in-place scrub writes
+    docs = _mine_and_read(tmp_path, _w9_chat(scrubbed).replace(_UUID, "REDACTED-ACCESS"))
+    joined = "\n".join(docs)
+    assert docs
+    assert _SLUG not in joined and _UUID not in joined
+    assert _ASSIGN not in joined
+    assert "REDACTED-" in joined
+
+
+# Canvas LMS access tokens: a numeric id, "~", 64 alphanumerics (Sen 2026-12-11: one was pasted into a
+# session). Fakes built from a prefix and filler at run time.
+def _canvas(body_len=64, prefix="1013", fill="aB3"):
+    return prefix + "~" + (fill * body_len)[:body_len]
+
+
+@pytest.mark.parametrize(
+    "fill",
+    ["aB3", "ab3", "AB3", "aBc", "000"],
+    ids=["mixed", "lower", "upper", "letters", "digits"],
+)
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        "{}",
+        "Authorization: Bearer {}",
+        '{{"token": "{}"}}',
+        "see {} for access",
+        "line\\n{}",
+        "line\\r{}",
+        "line\\t{}",
+        "line%0A{}",
+        "line%0a{}",
+        "line%0D{}",
+        "line%09{}",
+        "line%20{}",
+        "access_token%3D{}%26x%3D1",
+        "%22{}%22",
+    ],
+    ids=[
+        "bare",
+        "bearer",
+        "json",
+        "prose",
+        "json-lf",
+        "json-cr",
+        "json-tab",
+        "url-lf",
+        "url-lf-lower",
+        "url-cr",
+        "url-tab",
+        "url-space",
+        "url-query",
+        "url-quoted",
+    ],
+)
+def test_a_canvas_token_becomes_one_canvas_placeholder(fill, wrap):
+    tok = _canvas(fill=fill)
+    assert redact(wrap.format(tok)) == wrap.format(_placeholder("canvas", tok))
+
+
+@pytest.mark.parametrize("digits", [1, 20], ids=["1-digit-id", "20-digit-id"])
+def test_a_canvas_id_of_one_to_twenty_digits_is_taken(digits):
+    tok = _canvas(prefix="7" * digits)
+    assert redact("x " + tok) == "x " + _placeholder("canvas", tok)
+
+
+def test_a_canvas_token_in_an_assignment_is_gone():
+    tok = _canvas(fill="aBc")
+    assert tok.split("~")[1][:16] not in redact("token=" + tok + "&x=1")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _canvas(63),
+        _canvas(65),
+        _canvas() + "7",
+        "~" + "aB3" * 21 + "a",
+        "path/x" + _canvas(),
+        "~" + _canvas(),
+        _canvas(prefix="7" * 21),
+    ],
+    ids=[
+        "63-char-body",
+        "65-char-body-letter",
+        "digit-after",
+        "no-id",
+        "letter-before",
+        "tilde-before",
+        "21-digit-id",
+    ],
+)
+def test_near_canvas_shapes_are_not_named_canvas(text):
+    assert "[redacted canvas" not in redact(text)
+
+
+# Flow 7701e0f6 (parity corpus of row ac5381cf): layouts the guard's VENDOR pem/ppk caught and palace missed,
+# and separators both missed. Fake base64 only.
+_RSA_HEAD = "-----" + "BEGIN RSA " + "PRIVATE KEY-----"
+_RSA_END = "-----" + "END RSA " + "PRIVATE KEY-----"
+
+
+@pytest.mark.parametrize(
+    "sep",
+    ["\r", "\\r", "\\\\r", "%0A", "%0a", "%0D%0A"],
+    ids=["lone-cr", "json-lone-r", "json-lone-r-twice", "url-lf", "url-lf-lower", "url-crlf"],
+)
+def test_a_pem_block_with_other_line_breaks_becomes_one_placeholder(sep):
+    lines = _pem_lines(seed=21)
+    out = redact(f"key{sep}" + sep.join([_RSA_HEAD, *lines, _RSA_END]) + f"{sep}next")
+    assert all(ln[:20] not in out for ln in lines), out
+    assert "[redacted pem sha256:" in out and out.endswith(f"]{sep}next")
+
+
+@pytest.mark.parametrize("sep", ["\r", "%0A"], ids=["lone-cr", "url-lf"])
+def test_a_ppk_with_other_line_breaks_is_taken(sep):
+    priv = _pem_lines(seed=22, n=2)
+    out = redact(sep.join(["Private-Lines: 2", *priv, "Private-MAC: " + "ab" * 32]))
+    assert all(p[:20] not in out for p in priv) and "[redacted ppk sha256:" in out
+
+
+def test_a_pem_body_glued_to_its_header_is_taken():
+    lines = _pem_lines(seed=23, n=2)
+    out = redact(f"key={_RSA_HEAD}{lines[0]}{lines[1]} rest of note")
+    assert lines[0][:20] not in out and lines[1][-20:] not in out and out.endswith(" rest of note")
+    assert out.startswith("key=[redacted pem sha256:"), out
+
+
+def test_a_pem_flattened_onto_one_line_with_blanks_is_taken():
+    lines = _pem_lines(seed=24, n=3)
+    out = redact(f"{_RSA_HEAD} {' '.join(lines)} {_RSA_END} after")
+    assert (
+        out.startswith("[redacted pem sha256:")
+        and out.endswith("] after")
+        and out.count("[redacted") == 1
+    ), out
+
+
+def test_a_pem_first_line_followed_by_prose_is_taken_and_the_prose_stays():
+    line = _pem_lines(seed=25, n=1)[0]
+    out = redact(_RSA_HEAD + "\\n" + line + " and then some prose")
+    assert line[:20] not in out and out.endswith(" and then some prose")
+    assert out.startswith("[redacted pem sha256:"), out
+
+
+def test_a_ppk_line_followed_by_prose_is_taken_and_the_prose_stays():
+    line = _pem_lines(seed=26, n=1)[0][:40] + "+" + _pem_lines(seed=26, n=1)[0][40:]
+    out = redact("Private-Lines: 14\\n" + line + " trailing words")
+    assert line[:20] not in out and out.endswith(" trailing words")
+    assert out.startswith("[redacted ppk sha256:"), out
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "-----BEGIN%20RSA%20PRIVATE%20KEY-----",
+        "%2D%2D%2D%2D%2DBEGIN%20RSA%20PRIVATE%20KEY%2D%2D%2D%2D%2D",
+        "%2d%2d%2d%2d%2dBEGIN+RSA+PRIVATE+KEY%2d%2d%2d%2d%2d",
+    ],
+    ids=["spaces", "dashes-and-spaces", "lower-plus"],
+)
+def test_a_url_escaped_pem_is_taken(head):
+    lines = [ln.replace("+", "%2B").replace("/", "%2F") for ln in _pem_lines(seed=27, n=3)]
+    out = redact("u=" + head + "%0A" + "%0A".join(lines) + "&next=1")
+    assert all(ln[:20] not in out for ln in lines), out
+    assert (
+        out.startswith("u=[redacted pem sha256:")
+        and out.endswith("]&next=1")
+        and out.count("[redacted") == 1
+    ), out
+
+
+def test_a_header_mentioned_in_prose_is_left_alone():
+    text = f"Paste the {_RSA_HEAD} block here, then the rest of the instructions follow."
+    assert redact(text) == text
+
+
+def test_a_pem_wrapped_at_a_short_width_is_taken_when_its_end_line_closes_it():
+    body = ["MIIEA1b+"] * 12
+    out = redact("\n".join([_RSA_HEAD, *body, _RSA_END]) + "\nafter")
+    assert (
+        out.startswith("[redacted pem sha256:")
+        and out.endswith("]\nafter")
+        and "MIIEA1b+" not in out
+    )
+
+
+def test_short_lines_after_a_header_without_an_end_line_are_left_alone():
+    text = _RSA_HEAD + "\nshort\nlines\nof prose"
+    assert "short\nlines\nof prose" in redact(text)
+
+
+def test_a_quoted_pem_is_taken():
+    lines = _pem_lines(seed=28, n=2)
+    out = redact("> " + "\n> ".join([_RSA_HEAD, *lines, _RSA_END]) + "\n> after")
+    assert (
+        all(ln[:20] not in out for ln in lines)
+        and "[redacted pem sha256:" in out
+        and out.endswith("\n> after")
+    )
+
+
+def test_a_quoted_ppk_is_taken():
+    priv = _pem_lines(seed=29, n=1)[0]
+    out = redact("> Private-Lines: 1\n> " + priv + "\n> Private-MAC: " + "0" * 40)
+    assert priv[:20] not in out and "[redacted ppk sha256:" in out
+
+
+@pytest.mark.parametrize("gap", ["", " "], ids=["glued", "blank"])
+def test_a_ppk_line_on_the_count_line_is_taken(gap):
+    priv = _pem_lines(seed=30, n=1)[0]
+    out = redact("Private-Lines: 1" + gap + priv)
+    assert priv[:20] not in out and out.startswith("[redacted ppk sha256:")
+
+
+@pytest.mark.parametrize("esc", ["%0A", "%0a", "%0D", "%09", "%20"])
+@pytest.mark.parametrize(
+    "kind,value",
+    [("digitalocean", "sk-do-" + "A1b2" * 10), ("blob", "eyJ" + "A1b2" * 25)],
+    ids=["digitalocean", "blob"],
+)
+def test_a_key_after_a_url_escaped_break_is_taken(esc, kind, value):
+    out = redact("line" + esc + value)
+    assert (
+        value[:12] not in out
+        and f"[redacted {kind} sha256:" in out
+        and out.startswith("line" + esc)
+    )
+
+
+# xreview round 1 on #686: escapes are never taken from inside, encoded blanks have one owner, prose after a
+# header stays, glued bodies of letters and digits only are keys when a line end follows.
+_HEX64 = "".join(_random.Random(64).choices("0123456789abcdef", k=64))
+_SHA40 = "".join(_random.Random(40).choices("0123456789abcdef", k=40))
+
+
+@pytest.mark.parametrize("esc", ["%0A", "%0D", "%09", "%20", "%2F", "%3D"])
+def test_a_git_sha_after_a_url_escape_is_left_whole(esc):
+    text = "line" + esc + _SHA40
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize("esc", ["%0A", "%20", "%3D"])
+@pytest.mark.parametrize(
+    "kind,value",
+    [
+        ("hex", _HEX64),
+        ("token", SHAPE_TOKEN),
+        ("litellm", FAKE["litellm"]),
+        ("digitalocean", FAKE["digitalocean"]),
+        ("blob", "eyJ" + "A1b2" * 25),
+    ],
+    ids=["hex", "token", "litellm", "digitalocean", "blob"],
+)
+def test_a_value_after_a_url_escape_is_taken_and_the_escape_stays(esc, kind, value):
+    assert redact("line" + esc + value) == "line" + esc + _placeholder(kind, value)
+
+
+# A literal "%" is no escape before these heads ("s" and "e" then "w"/"y" are never "%XX"), so a key after it is
+# taken (the guard's review of #686, claude-config#232: the "%" in their left classes had lost these).
+@pytest.mark.parametrize(
+    "lead", ["%", "50%", "line %"], ids=["bare", "after-digits", "after-blank"]
+)
+@pytest.mark.parametrize(
+    "kind,value",
+    [
+        ("digitalocean", "sk-do-" + "a" * 20),
+        ("litellm", "sk-" + "Aa" * 10),
+        ("blob", "ey" + "a" * 98),
+        ("blob", "ew" + "a" * 98),
+    ],
+    ids=["digitalocean", "litellm", "blob-ey", "blob-ew"],
+)
+def test_a_key_after_a_literal_percent_is_taken(lead, kind, value):
+    assert redact(lead + value) == lead + _placeholder(kind, value)
+
+
+@pytest.mark.parametrize("blank", ["%20", "%09"])
+@pytest.mark.parametrize("armour", ["raw", "escaped"])
+def test_a_pem_flattened_with_url_escaped_blanks_is_taken(blank, armour):
+    lines = _pem_lines(seed=31, n=3)
+    head, end = _RSA_HEAD, _RSA_END
+    if armour == "escaped":
+        head, end = head.replace(" ", "%20"), end.replace(" ", "%20")
+    out = redact("u=" + head + blank + blank.join(lines) + blank + end + "&n=1")
+    assert (
+        out.startswith("u=[redacted pem sha256:")
+        and out.endswith("]&n=1")
+        and out.count("[redacted") == 1
+    ), out
+
+
+def test_a_pem_with_url_escaped_indentation_is_taken():
+    lines = _pem_lines(seed=32, n=3)
+    out = redact(
+        "u=" + _RSA_HEAD + "%0A%20%20" + "%0A%20%20".join(lines) + "%0A%20%20" + _RSA_END + "&n=1"
+    )
+    assert (
+        out.startswith("u=[redacted pem sha256:")
+        and out.endswith("]&n=1")
+        and out.count("[redacted") == 1
+    ), out
+
+
+@pytest.mark.parametrize("head", [_RSA_HEAD, "Private-Lines: 2"], ids=["pem", "ppk"])
+@pytest.mark.parametrize("sep", ["\n", "\\n"], ids=["newline", "json-escaped"])
+def test_prose_after_a_header_line_is_left_alone(head, sep):
+    text = head + sep + "ImplementationDetails are explained below."
+    assert redact(text) == text
+
+
+def test_a_long_word_glued_to_a_header_with_prose_after_is_left_alone():
+    # A glued run with no + or / is a key only when a line end follows it.
+    text = _RSA_HEAD + "Implementation" * 4 + "Details and more prose."
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "end", ["\n" + _RSA_END, " " + _RSA_END, "\n"], ids=["end-line", "end-same-line", "line-end"]
+)
+def test_a_glued_body_of_letters_and_digits_only_is_taken(end):
+    body = "A1b2" * 16
+    out = redact(_RSA_HEAD + body + end + "\nafter")
+    assert (
+        out.startswith("[redacted pem sha256:") and out.endswith("\nafter") and body[:12] not in out
+    ), out
+
+
+def test_a_url_escaped_body_with_encoded_padding_is_taken():
+    lines = [ln.replace("+", "%2B").replace("/", "%2F") for ln in _pem_lines(seed=33, n=2)]
+    out = redact("u=" + _RSA_HEAD + "%0A" + "%0A".join(lines) + "QUJD%3D%3D%0A" + _RSA_END + "&n=1")
+    assert (
+        out.startswith("u=[redacted pem sha256:")
+        and out.endswith("]&n=1")
+        and out.count("[redacted") == 1
+    ), out
+
+
+@pytest.mark.parametrize("n", [1, 3])
+def test_a_ppk_flattened_onto_the_count_line_before_its_mac_is_taken(n):
+    runs = [
+        "".join(_random.Random(70 + i).choices(_string.ascii_letters + _string.digits, k=64))
+        for i in range(n)
+    ]
+    out = redact(f"Private-Lines: {n} " + " ".join(runs) + " Private-MAC: " + "0" * 40)
+    assert all(r[:12] not in out for r in runs) and out.count("[redacted ppk") == 1, out
+    assert out.endswith(" Private-MAC: " + "0" * 40)
+
+
+@pytest.mark.parametrize("blank", [" ", "%20", "%09"], ids=["space", "url-space", "url-tab"])
+@pytest.mark.parametrize("tail", ["QUJDRA==", "QUJD", "=AbCd", "QUJDREVGR0hJSktM"[:15]])
+def test_a_flattened_key_with_a_short_last_run_is_taken_whole(blank, tail):
+    body = "".join(_random.Random(80).choices(_string.ascii_letters + _string.digits, k=64))
+    head, end = _RSA_HEAD, _RSA_END
+    if blank != " ":
+        head, end = head.replace(" ", "%20"), end.replace(" ", "%20")
+    out = redact("k=" + head + blank + body + blank + tail + blank + end + "&n=1")
+    assert (
+        out.startswith("k=[redacted pem sha256:")
+        and out.endswith("]&n=1")
+        and out.count("[redacted") == 1
+    ), out
+    out = redact(
+        "Private-Lines: 2" + blank + body + blank + tail + blank + "Private-MAC: " + "0" * 40
+    )
+    assert out.startswith("[redacted ppk sha256:") and out.endswith(
+        "]" + blank + "Private-MAC: " + "0" * 40
+    ), out
+
+
+@pytest.mark.parametrize(
+    "after",
+    [" and then some prose", " ok\nNext line", " ok"],
+    ids=["prose", "line-end", "text-end"],
+)
+def test_a_short_word_after_a_flattened_run_without_end_is_left(after):
+    # A short last run belongs to the key only when END closes it.
+    body = "".join(_random.Random(81).choices(_string.ascii_letters + _string.digits, k=64))
+    out = redact(_RSA_HEAD + " " + body + after)
+    assert out.endswith(after), out
+
+
+@pytest.mark.parametrize("sep", ["\n", "\\n", "%0A", "\r\n"], ids=["lf", "json", "url", "crlf"])
+@pytest.mark.parametrize("trail", ["", " "], ids=["bare", "trailing-blank"])
+@pytest.mark.parametrize("tail", ["QUJD", "QUJDREVGR0hJSktM"[:15]])
+def test_a_flattened_key_whose_short_last_run_ends_its_line_is_taken_whole(sep, trail, tail):
+    # The flattened body fills one line and END (or Private-MAC) sits on the next.
+    body = "".join(_random.Random(82).choices(_string.ascii_letters + _string.digits, k=64))
+    out = redact("k=" + _RSA_HEAD + " " + body + " " + tail + trail + sep + _RSA_END + "&n=1")
+    assert (
+        out.startswith("k=[redacted pem sha256:")
+        and out.endswith("]&n=1")
+        and out.count("[redacted") == 1
+    ), out
+    mac = "Private-MAC: " + "0" * 40
+    out = redact("Private-Lines: 2 " + body + " " + tail + trail + sep + mac)
+    assert out.startswith("[redacted ppk sha256:") and out.endswith("]" + sep + mac), out
+    assert body[:12] not in out and tail not in out
+
+
+@pytest.mark.parametrize("sep", [" ", "\n"], ids=["same-line", "next-line"])
+def test_a_short_word_between_a_flattened_run_and_its_closer_is_taken(sep):
+    # Accepted on purpose: before END or Private-MAC a short base64-shaped word cannot be told from a
+    # short last run, so it goes with the key. Without a closer it stays (the test above).
+    body = "".join(_random.Random(83).choices(_string.ascii_letters + _string.digits, k=64))
+    out = redact(_RSA_HEAD + " " + body + " ok" + sep + _RSA_END)
+    assert out.startswith("[redacted pem sha256:") and "ok" not in out, out
+    out = redact("Private-Lines: 2 " + body + " ok" + sep + "Private-MAC: " + "0" * 40)
+    assert out.startswith("[redacted ppk sha256:") and " ok" not in out, out
+
+
+# 2026-12-12: a "pat_" + base64 token (about 90 characters) was pasted into plan-chat and printed
+# into a lead's transcript. The token kind stops at "+" and "/", so a base64 key was stored in
+# pieces: 637 of these 1600 probes leaked a run of 8+ characters, the longest 72. Fake values only,
+# built here from a seeded generator.
+def _longest_surviving_run(body, out, floor=8):
+    for n in range(len(body), floor - 1, -1):
+        if any(body[i : i + n] in out for i in range(len(body) - n + 1)):
+            return n
+    return 0
+
+
+def _encoded_probes():
+    import base64
+
+    rnd = _random.Random(1212)
+    for i in range(400):
+        raw = rnd.randbytes(66)  # 88 characters of base64, about 90 with the prefix
+        body = (base64.urlsafe_b64encode if i % 2 else base64.b64encode)(raw).decode()
+        tok = ("pat_" + body) if i % 4 < 2 else body  # half prefixed, half bare
+        for ctx in (
+            f"here is the token {tok} thanks",
+            json.dumps({"content": f"key:\n{tok}"})[1:-1],  # raw JSONL, right after a \n escape
+            f'"{tok}"',
+            f"token={tok}",
+        ):
+            yield body, ctx
+
+
+def test_base64_secrets_leak_no_run_of_eight():
+    runs = [_longest_surviving_run(body, redact(ctx)) for body, ctx in _encoded_probes()]
+    leaks = [n for n in runs if n]
+    assert len(runs) == 1600
+    assert leaks == [], f"{len(leaks)} of 1600 leaked, longest {max(leaks)}"
+
+
+_ENC_CONTEXTS = {
+    "prose": lambda t: f"here is {t} ok",
+    "jsonl": lambda t: json.dumps({"c": f"k:\n{t}"})[1:-1],
+    "quoted": lambda t: f'"{t}"',
+    "assign": lambda t: f"token={t}",
+    "json-escaped-slash": lambda t: json.dumps({"c": t})[1:-1].replace("/", "\\/"),
+    "url-query": lambda t: (
+        "https://x.example/cb?code=" + __import__("urllib.parse").parse.quote(t, safe="") + "&s=1"
+    ),
+    "after-colon": lambda t: f"host:{t}",
+    "sentence-end": lambda t: f"it was {t}.",
+}
+
+
+def _key_has_marker(body):
+    return "+" in body or "/" in body or body.endswith("=")
+
+
+@pytest.mark.parametrize("nbytes", [15, 16, 18, 24, 32, 33, 48, 66, 96])
+@pytest.mark.parametrize("variant", ["std", "std-nopad", "url", "url-nopad"])
+@pytest.mark.parametrize("prefix", ["pat_", ""], ids=["pat", "bare"])
+def test_base64_keys_by_length_context_and_variant(nbytes, variant, prefix):
+    """Every pat_ key, and every bare key holding "+", "/", "=" padding or a digit, leaks no run of 8+.
+
+    Not pinned here, and measured instead: a bare key with NONE of those characters and no digit is the
+    letters kind's (a249396b; test_a_bare_key_with_no_digit_and_no_marker_is_taken pins its rates); and a "/"-only key fails the
+    path gate by chance about 1 in 10,000 (2 of 21,600 measured). Both are below.
+    """
+    import base64
+
+    enc = base64.urlsafe_b64encode if variant.startswith("url") else base64.b64encode
+    rnd = _random.Random(nbytes * 31 + len(variant) * 7 + len(prefix))
+    checked = 0
+    for _ in range(60):
+        body = enc(rnd.randbytes(nbytes)).decode()
+        if variant.endswith("nopad"):
+            body = body.rstrip("=")
+        if not prefix and not _key_has_marker(body) and not any(c.isdigit() for c in body):
+            continue  # the token kind's digit rule, measured in the docstring
+        for name, wrap in _ENC_CONTEXTS.items():
+            text = wrap(prefix + body)
+            n = _longest_surviving_run(body, redact(text))
+            assert n == 0, f"{name}: a run of {n} survived from {text!r}"
+            checked += 1
+    assert checked >= 8 * 20
+
+
+def test_residual_rates_for_bare_keys_are_what_the_docstring_says():
+    import base64
+
+    rnd = _random.Random(2026)
+    gate_misses = 0
+    for _ in range(2000):
+        body = base64.b64encode(rnd.randbytes(18)).decode()  # 24 characters, the short end
+        if _key_has_marker(body) and _longest_surviving_run(body, redact(f"k {body} k")):
+            gate_misses += 1
+    assert (
+        gate_misses <= 4
+    )  # measured 2 in 21,600 across lengths; 4 of 2000 here would be a regression
+
+
+def test_a_json_escaped_slash_and_url_escapes_do_not_cut_a_key():
+    body = "Ab3dEf9hJkLmNoPq/rStUv2xYz+aB4dEfGh/jK"
+    assert _longest_surviving_run(body, redact(body.replace("/", "\\/"))) == 0
+    q = body.replace("/", "%2F").replace("+", "%2B") + "%3D"
+    out = redact("https://x.example/cb?code=" + q + "&s=1")
+    assert _longest_surviving_run(body, out) == 0
+    assert out.startswith("https://x.example/cb?code=[redacted encoded sha256:") and out.endswith(
+        "]&s=1"
+    )
+
+
+def test_a_key_longer_than_any_old_bound_is_taken_whole():
+    import base64
+
+    body = base64.b64encode(_random.Random(9).randbytes(4500)).decode()  # 6000 characters
+    for tok in (body, "pat_" + body):
+        out = redact(f"x {tok} y")
+        assert _longest_surviving_run(body, out) == 0
+        assert out.count("[redacted ") == 1
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda n: "A/" * (8 * n // 3),
+        lambda n: "Ab1+" * (4 * n // 3),
+        lambda n: "\\/" * (8 * n // 3),
+        lambda n: "%2F" * (16 * n // 9),
+        lambda n: ("x" * 19 + "/") * (n // 4),
+        lambda n: "pat_" * (4 * n // 3),
+    ],
+    ids=["slash-runs", "plus-runs", "escaped-slashes", "url-escapes", "near-misses", "pat-heads"],
+)
+def test_encoded_and_pat_scan_in_linear_time_flat(make, scales_linearly):
+    # Flow fbc43bb9: growth from n to 8n (8n reaches the old fixed inputs), not a 2 s wall-clock bound
+    scales_linearly(make, redact, n=2_812)
+
+
+def test_a_pat_token_gets_its_own_kind_and_redaction_is_idempotent():
+    import base64
+
+    body = base64.b64encode(_random.Random(5).randbytes(66)).decode()
+    out = redact(f"x pat_{body} y")
+    assert out == f"x {_ph('pat', 'pat_' + body)} y"
+    assert redact(out) == out
+
+
+def test_a_bare_base64_key_with_slashes_is_one_placeholder():
+    import base64
+
+    rnd = _random.Random(11)
+    body = next(
+        b
+        for b in (base64.b64encode(rnd.randbytes(33)).decode() for _ in range(500))
+        if "/" in b and "+" in b
+    )
+    out = redact(f"k {body} k")
+    assert out == f"k {_ph('encoded', body)} k"
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "plain",
+    [
+        "/home/jp/Projects/memorypalace/mempalace/redact.py",
+        "~/.claude/projects/-home-jp-Projects-palace-nemotron/2ca17ab7-9efe-4c37-bc71-2a23568bc11c.jsonl",
+        "-home-jp-Projects-palace-nemotron/2ca17ab7-9efe-4c37-bc71-2a23568bc11c",
+        "Projects/palace-nemotron/scratch/age-orphans/p95-sweep-20261213",
+        "app/src/main/java/in/jphe/storyvox/ui/PlayerScreen2",
+        "https://github.com/techempower-org/mempalace/blob/main/mempalace/redact.py",
+        "see techempower-org/palace-daemon/pull/385 and jphein/forge-gateway#70",
+        "dates 2026/12/12 and 12/12/2026, times 09:43:07, ratio 50/60",
+        "origin/main..HEAD on fix/redact-pat-token-2026-12-12",
+        "PATH=/usr/local/bin:/usr/bin:/home/jp/.local/bin",
+        "x=1+2=3 and C++/Java/Python3 and a/b/c/d/e/f/g/h/i/j/k/l",
+        "srv/fleet/transcripts/Katana/2ca17ab7-9efe-4c37-bc71-2a23568bc11c",
+        "drawer_palace_nemotron_references_d6daffa975cc887fcae92963/sessions/2026-12-12",
+        "SECRET_FILE=/run/secrets/calcom and key=REDACTED-xxxxxxxxxxxxxxxxxxxx",
+        "pat_" + "x" * 250 + "A" * 30 + " a pat_ with one case in its first 200 units",
+        "compare Claude/OpenAI/Gemini on it",
+        "def pat_token_validation_check_name(): pass",
+    ],
+)
+def test_encoded_kind_keeps_paths_urls_and_dates(plain):
+    assert redact(plain) == plain
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda n: "pat_/" * n,
+        lambda n: "pat_\\/" * n,
+        lambda n: "Ab3dEf9hJkLmNoPqRsTu+" + "=" * (5 * n),
+        lambda n: "Ab3dEf9hJkLmNoPqRsTu+" + "%3D" * (2 * n),
+        lambda n: "k=" * (3 * n),
+        lambda n: "A/" * (3 * n),
+    ],
+    ids=["pat-slash", "pat-escaped-slash", "padding", "url-padding", "assignments", "slash-runs"],
+)
+def test_encoded_and_pat_time_grows_linearly(make, scales_linearly):
+    """xreview r2 of #690: 4x the input must cost about 4x the time, not 16x (CPU time, Flow fbc43bb9)."""
+    scales_linearly(make, redact, n=4_000, factor=4)
+
+
+# 2026-12-13, CHECK palace-secret-drawers: a run with inner "=" signs ("<17>=<5>=<27>@mail.gmail.com>",
+# "<8>=<15>=<26>@…") was cut by the token kind, which took only the tail after the last "="; the head
+# (value bytes, not a name) stayed in clear and, ending in "=", read as padded base64 on the next
+# redact(). Fake values only, built here.
+_ANY_PH = __import__("re").compile(r"\[redacted [a-z]+(?: sha256:[0-9a-f]{8})?\]")
+
+
+def _rand_seg(rnd, n, alphabet=_string.ascii_letters + _string.digits):
+    while True:
+        s = "".join(rnd.choice(alphabet) for _ in range(n))
+        if (
+            any(c.isupper() for c in s)
+            and any(c.islower() for c in s)
+            and any(c.isdigit() for c in s)
+        ):
+            return s
+
+
+@pytest.mark.parametrize("lens", [(17, 5, 27), (8, 15, 26), (12, 3, 30)])
+def test_a_run_cut_at_inner_equals_is_taken_whole_and_idempotent(lens):
+    rnd = _random.Random(sum(lens))
+    run = "=".join(_rand_seg(rnd, n) for n in lens)
+    for wrap in ("<{}@mail.gmail.com>", "id: {} ok", '"{}"'):
+        text = wrap.format(run)
+        out = redact(text)
+        assert out == wrap.format(_ph("encoded", run)), text  # no byte of the run survives
+        assert redact(out) == out
+
+
+@pytest.mark.parametrize("name", ["SESSION_ID", "x-goog-auth"])
+@pytest.mark.parametrize("eq", ["=", "%3D", "%3d"])
+def test_a_named_value_with_inner_equals_keeps_the_name_and_no_value_byte(name, eq):
+    rnd = _random.Random(len(name) + len(eq))
+    value = _rand_seg(rnd, 15) + "=" + _rand_seg(rnd, 26)
+    out = redact(f"k {name}{eq}{value} k")
+    assert out == f"k {name}{eq}{_ph('encoded', value)} k"
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("eq", ["=", "%3D", "%3d"])
+def test_a_name_that_would_read_as_padding_goes_with_its_value(eq):
+    """xreview r1 of #691: "abcdefghijklmnopqRst=" left alone is padded base64 to the next redact(), so
+    keeping it broke idempotence; it goes with the value instead."""
+    name = "abcdefghijklmnopqRst"
+    rnd = _random.Random(len(eq))
+    value = _rand_seg(rnd, 15) + "=" + _rand_seg(rnd, 26)
+    run = f"{name}{eq}{value}"
+    out = redact(f"k {run} k")
+    assert out == f"k {_ph('encoded', run)} k"
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "tail", ["[redacted nonsense", "[redacted token sha256:12345678] k"], ids=["malformed", "valid"]
+)
+@pytest.mark.parametrize("eq", ["=", "%3D"])
+def test_a_literal_placeholder_after_a_run_does_not_keep_it(tail, eq):
+    """xreview r2 of #691: what follows a run is the writer's text, so a "[redacted " typed after it must
+    not decide that the run is a kept name."""
+    run = f"abcdefghijklmnopqRst{eq}"
+    assert redact(f"k {run}{tail}") == f"k {_ph('encoded', run)}{tail}"
+    assert redact(f"k {run}{tail}", skip_hex=True) == f"k {_ph('encoded', run)}{tail}"
+
+
+@pytest.mark.parametrize("name", ["token", "apiKey"])
+def test_a_credential_name_is_the_assignment_kinds_and_stays_idempotent(name):
+    rnd = _random.Random(len(name))
+    value = _rand_seg(rnd, 15) + "=" + _rand_seg(rnd, 26)
+    out = redact(f"{name}={value} done")
+    assert out == f"{name}=[redacted assignment] done"
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("eq", ["=", "%3D", "%3d"])
+def test_a_head_that_is_no_name_goes_with_an_encoded_tail(eq):
+    """xreview r1 of #691: the "name=<encoded value>" shortcut kept any head, so a 19-character random
+    head stayed in clear and, with its "=", was taken on the next call."""
+    head = "aB3cD4eF5gH6jK7mN8p"
+    tail = "qR9sT0uV1wX2yZ3aC4dE5fG6hJ7="
+    out = redact(f"k {head}{eq}{tail} k")
+    assert out == f"k {_ph('encoded', head + eq + tail)} k"
+    assert redact(out) == out
+
+
+def test_a_run_the_later_pass_cuts_in_several_pieces_is_one_placeholder():
+    rnd = _random.Random(31)
+    run = "=".join([_rand_seg(rnd, 17), _rand_seg(rnd, 25), _rand_seg(rnd, 25)])
+    out = redact(f"k {run} k")
+    assert out == f"k {_ph('encoded', run)} k"
+    assert redact(out) == out
+
+
+def test_skip_hex_leaves_a_hex_value_and_still_takes_a_cut_token():
+    rnd = _random.Random(32)
+    head = _rand_seg(rnd, 17)
+    hexrun = f"{head}={'0123456789abcdef' * 3}"
+    assert redact(f"k {hexrun} k", skip_hex=True) == f"k {hexrun} k"
+    run = f"{head}={_rand_seg(rnd, 5)}={_rand_seg(rnd, 27)}"
+    out = redact(f"k {run} k", skip_hex=True)
+    assert out == f"k {_ph('encoded', run)} k"
+    assert redact(out, skip_hex=True) == out
+
+
+def test_a_stored_head_left_before_a_placeholder_goes_and_a_short_name_stays():
+    """Drawers written before this fix hold "<head>=<5>=[redacted token …]": that 20+ unit head ends in
+    "=" and is taken as padded base64 on the next redact() (as before), once; a short name stays."""
+    rnd = _random.Random(33)
+    head = _rand_seg(rnd, 17) + "=" + _rand_seg(rnd, 5) + "="
+    tok = _ph("token", "x" * 27)
+    out = redact(f"<{head}{tok}@mail.gmail.com>")
+    assert out == f"<{_ph('encoded', head)}{tok}@mail.gmail.com>"
+    assert redact(out) == out
+    kept = f"k SESSION_ID={tok} k"
+    assert redact(kept) == kept
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="residual, Flow 8a08d5b9: a head under 20 units left before a placeholder (a stored pre-fix "
+    "drawer, or a vendor pass that took the tail first) is below every shape's floor, and without "
+    "provenance no rule tells it from a name (xreview r2 of #691); the same on main",
+)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "k aB3cD4eF5gH6jK7mN8=[redacted token sha256:12345678] k",
+        "k aB3cD4eF5gH6jK7mN8=ghp_" + "A1" * 18 + " k",
+    ],
+    ids=["stored", "vendor-tail"],
+)
+def test_a_short_head_before_a_taken_value_is_a_known_residual(text):
+    assert "aB3cD4eF5gH6jK7mN8" not in redact(text)
+
+
+def test_runs_with_inner_equals_are_idempotent_and_leak_no_value_byte():
+    """Seeded A=B[=C[=D]] runs (each part mixed case with a digit) in prose. Once any part is taken,
+    what is left besides placeholders is exactly the context, plus the first part and its "=" only when
+    that part has a name's shape. Among such taken runs, a random first part kept that way is pinned
+    at 3% or less (the conditional rate in this sample, not _is_name's rate on any one length)."""
+    from mempalace.redact import _is_name
+
+    rnd = _random.Random(1213)
+    taken = heads_kept = 0
+    for _ in range(2000):
+        segs = [_rand_seg(rnd, rnd.randint(3, 30)) for _ in range(rnd.randint(2, 4))]
+        run = "=".join(segs)
+        text = f"k {run} k"
+        out = redact(text)
+        assert redact(out) == out, run
+        if out == text:
+            continue
+        taken += 1
+        left = _ANY_PH.sub("", out)
+        if left == f"k {segs[0]}= k":
+            assert _is_name(segs[0]), (run, out)
+            heads_kept += 1
+        else:
+            assert left == "k  k", (run, out)
+    assert taken > 1000
+    assert heads_kept * 100 <= taken * 3, (heads_kept, taken)
+
+
+# --- webhook ids beside their name (2026-12-13: an HA error's id, cut to a 22-hex fragment, reached a transcript) ---
+_WH_FRAG = "5e1d" + "0c9a7b3f" + "26d4e8a1c0"  # 22 hex: the cut-off shape the hex rule left whole
+_WH_FULL = "9c1f" + "4e2a7b3d" * 7 + "0a1b2c3d"[:4]  # 64 hex
+_WH_HA = (
+    "Rk3x" + "-q9_Tz2" + "mWb8YpL4" + "sN0vJ6hD" + "cA1eG5uF7iK"
+)  # 43 urlsafe, an HA automation id's shape
+
+
+@pytest.mark.parametrize(
+    "text,secrets",
+    [
+        ("Error for call_service at pos 1: Device(s) with webhook id(s) " + _WH_FRAG, [_WH_FRAG]),
+        ("Device(s) with webhook id(s) " + _WH_FULL + " not registered", [_WH_FULL]),
+        (
+            "Device(s) with webhook id(s) " + _WH_FRAG + ", " + _WH_FULL + " are gone",
+            [_WH_FRAG, _WH_FULL],
+        ),
+        ("Received remote request for local webhook " + _WH_HA, [_WH_HA]),
+        ("      webhook_id: " + _WH_HA, [_WH_HA]),
+        ('      webhook_id: "' + _WH_HA + '"', [_WH_HA]),
+        ("WEBHOOK-ID=" + _WH_FRAG, [_WH_FRAG]),
+        ("the webhook ids " + _WH_FRAG + ",  " + _WH_HA, [_WH_FRAG, _WH_HA]),
+    ],
+)
+def test_a_webhook_id_beside_its_name_is_redacted(text, secrets):
+    out = redact(text)
+    assert all(s not in out for s in secrets), out
+    assert _ASSIGN in out
+    assert redact(out) == out
+
+
+def test_a_webhook_id_in_json_stays_parseable():
+    out = redact(json.dumps({"webhook_id": _WH_HA, "n": 1}))
+    assert json.loads(out) == {"webhook_id": _ASSIGN, "n": 1}
+
+
+# Rule A (an assignment), narrowed by the lead after nine review rounds: a quoted value to its closing quote, an
+# unquoted scalar to the next delimiter. The reviewers' scalar counterexamples (r2 decimals and exponents, r3 the
+# 64-hex id shaped 111…e222…, r5 short numbers) stay; nested and escaped-JSON values are follow-up design work.
+_WH_TAIL = "1" * 8 + "e+" + "2" * 24
+_WH_VALUES = [
+    "4" + "8213907561",
+    "12345678" + ".5",
+    "-" + "12345678",
+    "12345678" + "e+10",
+    "12345678" + ".5e-3",
+    "1" * 31 + "e" + "2" * 32,  # r3
+    "1" + "e9",
+    "1.2345" + "6789",
+    "-" + "1234567",
+    "0." + "12345678",
+    "4217",  # r5
+    "true",
+    "null",  # not ids, still gone: over-redaction is fine here
+]
+
+
+def _wh_json(value, compact):
+    return (
+        '{"webhook_ids"'
+        + (":" if compact else ": ")
+        + value
+        + (',"n":1}' if compact else ', "n": 1}')
+    )
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("value", _WH_VALUES)
+def test_any_bare_json_scalar_after_a_webhook_key_is_replaced_whole(compact, value):
+    out = redact(_wh_json(value, compact))
+    assert json.loads(out) == {"webhook_ids": _ASSIGN, "n": 1}
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("value", _WH_VALUES)
+def test_any_bare_scalar_in_escaped_json_is_replaced_whole(value):
+    out = redact(json.dumps({"log": '{"webhook_id": ' + value + ', "n": 2}'}))
+    assert json.loads(json.loads(out)["log"]) == {"webhook_id": _ASSIGN, "n": 2}
+
+
+def test_a_quoted_value_in_escaped_json_is_replaced_to_its_escaped_quote():
+    out = redact(json.dumps({"log": '{"webhook_id": "' + _WH_HA + '", "n": 2}'}))
+    assert json.loads(json.loads(out)["log"]) == {"webhook_id": _ASSIGN, "n": 2}
+    assert _WH_HA not in out
+
+
+def test_a_quoted_value_is_gone_to_its_closing_quote_past_an_escaped_one():
+    out = redact('{"webhook_id":"abc\\"def' + '1234","n":3}')  # xreview r6 item 2
+    assert json.loads(out) == {"webhook_id": _ASSIGN, "n": 3}
+    assert (
+        redact('webhook_id="' + "abcd1234" + '.5e+9" next') == 'webhook_id="' + _ASSIGN + '" next'
+    )
+    assert redact("webhook_id='" + _WH_TAIL + "' next") == "webhook_id='" + _ASSIGN + "' next"
+
+
+def test_an_unclosed_quote_goes_to_its_line_end():
+    out = redact('webhook_id: "abc' + "def1234\nnext line")
+    assert out == 'webhook_id: "' + _ASSIGN + "\nnext line"
+
+
+@pytest.mark.parametrize(
+    "first",
+    ["abcd" + "1234", "12345678" + ".5", "-" + "1234567", "1" * 31 + "e" + "2" * 32, "abcd"],
+)  # r5: a non-id item first
+@pytest.mark.parametrize("later", [_WH_TAIL, "abcd" + "1234.5e+9", "deadbeef" + "+cafe12"])  # r4
+def test_an_unquoted_assigned_list_takes_every_digit_bearing_item(first, later):
+    out = redact("webhook ids: " + first + ", " + later + " done")
+    assert out == "webhook ids: " + _ASSIGN + " done"
+
+
+@pytest.mark.parametrize("value", ['["abcd' + '1234"]', '{"a": "abcd' + '1234"}', '[[1], ["x"]]'])
+def test_a_list_or_object_value_is_left_to_the_other_rules_and_json_stays_valid(value):
+    # the documented limit: rule A does not read a value that opens "[" or "{" (branch feat/redact-webhook-json-scan)
+    text = '{"webhook_ids": ' + value + ', "n": 3}'
+    out = redact(text)
+    assert json.loads(out)["n"] == 3
+
+
+def test_the_r3_id_is_gone_unquoted_and_in_prose():
+    hex_id = "1" * 31 + "e" + "2" * 32
+    for text in ("webhook_id: " + hex_id, "webhook id " + hex_id + " is not registered"):
+        out = redact(text)
+        assert "1" * 31 not in out and "2" * 32 not in out
+
+
+def test_prose_takes_the_digit_token_and_a_comma_list_and_leaves_the_sentence():
+    assert redact("webhook id " + "4217 failed") == "webhook id " + _ASSIGN + " failed"
+    assert redact("webhook id " + _WH_FRAG + ".") == "webhook id " + _ASSIGN + "."
+    out = redact("webhook id(s) " + _WH_FRAG + ", " + _WH_TAIL + ", " + _WH_HA + " are gone")
+    assert out == "webhook id(s) " + _ASSIGN + " are gone"
+
+
+def test_a_prose_id_inside_a_json_string_leaves_the_json_valid():
+    # xreview r10 #1: the prose token stopped only at a blank, so it took the closing quote and brace with it
+    for msg in (
+        "webhook id 4217",
+        "webhook id(s) " + _WH_FRAG,
+        "webhook id " + _WH_FRAG + ", " + _WH_TAIL,
+    ):
+        out = redact(json.dumps({"message": msg, "n": 1}, separators=(",", ":")))
+        assert json.loads(out)["n"] == 1
+        assert json.loads(out)["message"].endswith(_ASSIGN)
+
+
+def test_a_quoted_prose_id_with_a_digit_still_goes():
+    assert redact('webhook id "abcd' + '1234" failed') == 'webhook id "' + _ASSIGN + '" failed'
+
+
+@pytest.mark.parametrize("tail", ["!", "?", ")", ";", ",", ".", "...", "). Next"])
+def test_sentence_terminators_after_a_prose_id_stay(tail):
+    # xreview r10 #4
+    assert redact("(see webhook id " + _WH_FRAG + tail) == "(see webhook id " + _ASSIGN + tail
+
+
+def test_a_bare_word_after_a_quoted_webhook_key_goes_in_the_keys_quotes():
+    # not JSON (YAML-ish), but the placeholder must not leave a bare word behind it
+    out = redact('"webhook_id": ' + _WH_HA)
+    assert _WH_HA not in out
+    assert out == '"webhook_id": "' + _ASSIGN + '"'
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda n: "webhook id" + " " * n + "!",
+        lambda n: "webhook_id" + " " * n + ":" + " " * n + "!",
+        lambda n: '"webhook_id"' + " " * n + "!",
+        lambda n: "local" + " " * n + "webhook" + " " * n + "!",
+        lambda n: "webhook id " * (2 * n),
+        lambda n: "webhook_id: [" * (2 * n),  # a value that opens a list is not read
+        lambda n: '"webhook_id": "' * (2 * n),  # every quoted value runs into the next key
+        lambda n: "webhook_id: {" + '"\\' * (5 * n),
+        lambda n: '"webhook_id": "' + "\\x" * (5 * n),  # a quoted body of escapes
+        lambda n: (
+            ('{"webhook_id": ' + "[" * 4_000 + "\n") * (n // 250)
+        ),  # deep nesting, each line unbalanced
+        lambda n: "webhook_id: [\n" * (n // 2),
+    ],
+)
+def test_adversarial_webhook_separators_scan_in_linear_time(make, scales_linearly):
+    """xreview r1 #1 on #692: the old "[ \\t]*[=:]?[ \\t]*" took 6 s on the first input. Flow fbc43bb9: growth from
+    n to 8n (8n reaches the old fixed inputs), not a 2 s wall-clock bound."""
+    from mempalace.redact import _redact_webhook_ids
+
+    scales_linearly(make, _redact_webhook_ids, n=1_250)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Device(s) with webhook id(s) are not registered",  # prose: no digit in the next word
+        "webhook_id: !secret realm_scry_webhook_id",  # a YAML reference, not a value
+        "Received remote request for local webhook <id>",  # already a placeholder
+        "the webhook fired at 11:08 for glenn-precision",  # "webhook" alone is not a label
+        "mywebhook_id: " + _WH_FRAG,  # the name must stand alone
+        "webhook_id_suffix" + "123456",  # no right boundary after the label (xreview r1 #2)
+        "webhook identity" + "ABC12345",  # "webhook id" then more word is not the label
+        "webhook-ids2" + "024abcd",
+        'webhook id "disabled"',  # a quoted prose word without a digit (xreview r10 #2)
+        "not-webhook_id: abcd" + "1234",  # "-" before the label (r10 #3)
+        "x.webhook_id=abcd" + "1234",  # "." before the label
+    ],
+)
+def test_text_the_webhook_rule_must_leave(text):
+    from mempalace.redact import _redact_webhook_ids
+
+    assert _redact_webhook_ids(text) == text
+
+
+def test_the_fragment_was_the_gap():
+    """The 22-hex fragment alone (no name beside it) is still passed by every other rule: the name is what tells."""
+    assert redact("x " + _WH_FRAG + " y") == "x " + _WH_FRAG + " y"
+
+
+# Flow a249396b: a bare key with no digit and no "+", "/" or "=" (the residual measured above). Keys are random,
+# built at run time.
+def _digitless_keys(nbytes, count, seed):
+    import base64
+
+    rnd = _random.Random(seed)
+    out = []
+    while len(out) < count:
+        enc = base64.b64encode if rnd.random() < 0.5 else base64.urlsafe_b64encode
+        body = enc(rnd.randbytes(nbytes)).decode().rstrip("=")
+        if any(c.isdigit() for c in body) or _key_has_marker(body):
+            continue
+        if (
+            not (any(c.isupper() for c in body) and any(c.islower() for c in body))
+            or len(set(body)) < 8
+        ):
+            continue
+        out.append(body)
+    return out
+
+
+@pytest.mark.parametrize("nbytes,max_missed", [(24, 30), (36, 12)])
+def test_a_bare_key_with_no_digit_and_no_marker_is_taken(nbytes, max_missed):
+    """Of 2000 random digitless keys, at most 30 of 32 characters (1.5%; measured 0.8% by
+    scripts/measure_letters_kind.py) and 12 of 48 (0.6%; measured 0.2%) stay; a taken key leaves no run of 8+."""
+    missed = 0
+    for body in _digitless_keys(nbytes, 2000, nbytes * 7919):
+        out = redact(f"key {body} end")
+        if body in out:
+            missed += 1
+        else:
+            assert _longest_surviving_run(body, out) == 0, out
+    assert missed <= max_missed
+
+
+_LETTER_KEY = "aBCdEFgHIjKLmNOpQRsTU"  # a fixed digitless key-shaped run the letters kind takes
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        lambda k: f"/tmp/report.{k}.txt",
+        lambda k: f"https://example.{k}.com/",
+        lambda k: f"see {k}.",
+        lambda k: f'"{k}"',
+        lambda k: f"x={k}&y=1",
+    ],
+    ids=["dotted-path", "url-host", "sentence", "quoted", "query"],
+)
+def test_letters_kind_takes_a_key_where_the_token_kind_takes_one(wrap):
+    """Contexts are the token kind's: a key-shaped dotted segment in a path or URL is a key either way (the token
+    kind already takes "report.<key with a digit>.txt"), so the letters kind takes it too, and only the run."""
+    with_digit = _LETTER_KEY[:3] + "3" + _LETTER_KEY[4:]
+    for k in (_LETTER_KEY, with_digit):
+        out = redact(wrap(k))
+        assert k not in out and "[redacted token sha256:" in out, (k, out)
+        assert out.replace(out[out.index("[redacted") : out.index("]") + 1], k) == wrap(k)
+
+
+def test_letters_kind_never_starts_after_a_slash():
+    """A run right after "/" is part of a longer path run: that whole run is the encoded kind's to judge."""
+    out = redact(f"/tmp/{_LETTER_KEY}/x")
+    assert "[redacted token" not in out
+
+
+@pytest.mark.parametrize("nbytes", [18, 24, 36])
+def test_redact_is_idempotent_with_the_letters_kind(nbytes):
+    contexts = [
+        lambda k: f"k {k} k",
+        lambda k: f'"{k}"',
+        lambda k: f"x={k}&y",
+        lambda k: f"path/{k}/z",
+        lambda k: f"\\n{k}\\n",
+        lambda k: f"{k}{k}",
+        lambda k: f"tok ab3dEf9hJkLmNoPq/rStUv2xYz+aB4dEfGh/jK and {k}",
+    ]
+    for body in _digitless_keys(nbytes, 300, nbytes * 31):
+        for c in contexts:
+            once = redact(c(body))
+            assert redact(once) == once, once
+
+
+def test_generated_placeholders_are_not_taken_again():
+    for kind in ("token", "encoded", "hex", "quoted"):
+        ph = f"[redacted {kind} sha256:0a1b2c3d]"
+        assert redact(f"x {ph} y") == f"x {ph} y"
+
+
+def test_skip_shapes_skips_the_letters_kind_and_skip_hex_does_not():
+    """skip_shapes is for metadata values that must stay (the broad shapes off); the letters kind is one of them.
+    skip_hex skips only the hex kind."""
+    text = f"see {_LETTER_KEY} here"
+    assert redact(text, skip_shapes=True) == text
+    assert _LETTER_KEY not in redact(text, skip_hex=True)
+
+
+@pytest.mark.parametrize("name", ["CILinearToSRGBToneCurve", "Py_BEGIN_ALLOW_THREADS"])
+def test_the_accepted_price_acronym_dense_names_are_taken(name):
+    """The measured cost (0.57% of 12,014 source names): acronym-dense and C API names break case like keys."""
+    assert name not in redact(f"see {name} here")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "getUserIdFromSessionToken",
+        "XMLHttpRequestUploadEventTarget",
+        "SecretPatternsUnavailableErrorHandler",
+        "test_a_bare_key_with_no_digit_and_no_marker_is_taken",
+        "-home-jp-Projects-palace-nemotron",
+        "CONSTANT_CASE_NAME_THAT_IS_LONG",
+        "palace-secrets-shard-rotation-notes",
+        "HTTPServerErrorResponseHandler",
+        "parseHTMLDocumentFromString",
+        "TestSSHReusesAMasterOnlyFromAnAnchoredPrivateDir",
+    ],
+)
+def test_identifiers_with_no_digit_stay(name):
+    assert redact(f"see {name} here") == f"see {name} here"
+
+
+# Flow 8a2589a5: a smart-bulb library printed its devices as Python reprs, ``'aesKey': ['<16 characters>']``. A
+# 16-character device key is too short for the shapes, and the assignment rule did not read a list, so a re-mine
+# brought the keys back. Each key is built at run time; the file holds none.
+def _aes(seed):
+    return _rand_seg(_random.Random(seed), 16)
+
+
+def test_a_bulb_aeskey_list_loses_its_key_and_keeps_its_neighbours():
+    k = _aes(1)
+    text = f"{{'name': 'Hall Bulb', 'aesKey': ['{k}'], 'mac': 'AA:BB:CC:DD:EE:FF', 'online': True}}"
+    out = redact(text)
+    assert k not in out
+    assert out == (
+        "{'name': 'Hall Bulb', 'aesKey': ['[redacted assignment]'], 'mac': 'AA:BB:CC:DD:EE:FF', 'online': True}"
+    )
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "fmt, want",
+    [
+        (
+            '"aesKey": ["{a}", "{b}"]',
+            '"aesKey": ["[redacted assignment]", "[redacted assignment]"]',
+        ),
+        (
+            "'aes_key': [\n    '{a}',\n    '{b}',\n]",
+            "'aes_key': [\n    '[redacted assignment]',\n    '[redacted assignment]',\n]",
+        ),
+        (
+            '{{\\"aesKey\\": [\\"{a}\\", \\"{b}\\"]}}',
+            '{{\\"aesKey\\": [\\"[redacted assignment]\\", \\"[redacted assignment]\\"]}}',
+        ),
+        (
+            "aes_key = [{a}, {b}] next",
+            "aes_key = [[redacted assignment], [redacted assignment]] next",
+        ),
+        ('"api_key": ["{a}"]', '"api_key": ["[redacted assignment]"]'),
+        ("'aesKey': ['{a}', '{b}'", "'aesKey': ['[redacted assignment]', '[redacted assignment]'"),
+        ("'aesKey': ['{a}', ", "'aesKey': ['[redacted assignment]', "),
+        (
+            "aes_key = [[redacted assignment], {a}]",
+            "aes_key = [[redacted assignment], [redacted assignment]]",
+        ),
+    ],
+)
+def test_every_item_of_a_flat_list_after_a_secret_name_goes(fmt, want):
+    a, b = _aes(2), _aes(3)
+    out = redact(fmt.format(a=a, b=b))
+    assert a not in out and b not in out
+    assert out == want.format()
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "'aesKey': [...]",
+        "'aesKey': []",
+        "'aesKey': [",
+        "'aesKey': [  ",
+        "'aesKey': ['[redacted assignment]']",
+        '"aesKey": ["$AES_KEY"]',
+        '"api_key": [{"id": 1}]',
+        "'keys': ['alpha', 'beta']",
+    ],
+)
+def test_a_list_with_nothing_to_take_is_left(text):
+    assert redact(text) == text
+
+
+def test_a_list_after_a_tight_equals_keeps_the_old_rule():
+    k = _aes(4)
+    assert redact(f"password=[{k}]tail done") == "password=[redacted assignment] done"
+    assert redact(f"AES_KEY=[{k}] done") == "AES_KEY=[redacted assignment] done"
+
+
+@pytest.mark.parametrize("n, tail", [(255, "]"), (256, "]"), (257, "]"), (300, ", "), (1000, "]")])
+def test_a_long_flat_list_loses_every_item(n, tail):
+    """xreview r1 of #717: a cap on the items read left a longer list whole; the scan is linear, so there is none."""
+    vals = [_aes(1000 + i) for i in range(n)]
+    out = redact("password: [" + ", ".join(f"'{v}'" for v in vals) + tail)
+    assert not any(v in out for v in vals)
+    assert out == "password: [" + ", ".join(["'[redacted assignment]'"] * n) + tail
+    assert redact(out) == out
+
+
+def test_a_kept_item_that_holds_an_assignment_is_still_scanned():
+    """xreview r1 of #717: an item kept as a reference must not hide a secret assignment inside it once a later
+    item is replaced; redact() repeats the assignment pass, which reaches it."""
+    k = _aes(5)
+    out = redact(f"api_key: [<password={k}>, '{_aes(6)}']")
+    assert k not in out and _aes(6) not in out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda n: "password: [<" * n + "x>" + ", [redacted assignment]" * n + "]",
+        lambda n: "password: [${a password: [" * n + "x}" + ", [redacted assignment]" * n + "]",
+        lambda n: (
+            "".join(f"k{i}_password: [<r>, " for i in range(n))
+            + ", ".join(["[redacted assignment]"] * n)
+            + "]" * n
+        ),
+        lambda n: "password: [" + ", ".join(["'password: ['"] * n) + "!",
+        # xreview r4: kept openers over a long malformed suffix of failed reference attempts ("<" and 99 letters).
+        lambda n: (
+            "password: ["
+            + ", ".join(["<password: [>"] * 20)
+            + ", "
+            + ", ".join(["<" + "g" * 99] * n)
+            + ", ["
+        ),
+    ],
+)
+def test_adversarial_list_nesting_stays_fast_and_idempotent(build):
+    """xreview r2 of #717: many secret-list openers inside kept items, sharing one long suffix. Measured linear
+    (8,000 openers in about 0.3 s, as on main); the bound here is loose and only catches quadratic work."""
+    import time
+
+    redact("warm: up")
+    text = build(5000)
+    t0 = time.monotonic()
+    out = redact(text)
+    assert time.monotonic() - t0 < 10.0
+    assert redact(out) == out
+
+
+def test_list_scans_visit_each_turn_start_once_per_pass(monkeypatch):
+    """xreview r3 and r4 of #717: kept inner openers over a long shared suffix (blanks, or failed reference
+    attempts) once made every inner scan read that suffix again. Scans share a memo of turn starts now, so one
+    assignment pass moves past each character of the text a bounded number of times; counted at the blank
+    matcher, which moves past the most."""
+    import mempalace.redact as r
+
+    real = r._LIST_BLANK
+    read = [0]
+
+    class Counting:
+        def match(self, text, pos):
+            m = real.match(text, pos)
+            read[0] += m.end() - pos
+            return m
+
+    monkeypatch.setattr(r, "_LIST_BLANK", Counting())
+    n = 40
+    for text in (
+        "password: ["
+        + ", ".join(["<password: [>"] * n)
+        + ", "
+        + " " * (100 * n * n)
+        + "[redacted assignment]]",
+        "password: ["
+        + ", ".join(["<password: [>"] * n)
+        + ", "
+        + ", ".join(["<" + "g" * 99] * 1000)
+        + ", [",
+    ):
+        read[0] = 0
+        r._redact_assignments(text)
+        assert read[0] <= 2 * len(text)
+        out = redact(text)
+        assert redact(out) == out
+
+
+def test_the_shared_memo_gives_every_key_the_outcome_of_its_own_scan():
+    """The memo only saves work: for every secret key in a text, the spans from a pass-wide memo equal the spans
+    from a fresh one, on lists that end, fail, are cut off, and nest openers in kept items."""
+    import mempalace.redact as r
+
+    rnd = _random.Random(717)
+    items = [
+        "'a1B2c3D4e5F6g7H8'",
+        "<password: [>",
+        "[redacted assignment]",
+        "x",
+        "'",
+        "{",
+        "[",
+        "...",
+        "$K",
+    ]
+    for _ in range(300):
+        body = ", ".join(rnd.choice(items) for _ in range(rnd.randint(0, 8)))
+        text = "api_key: [" + body + rnd.choice(["]", "", ", [", "] tail", ","])
+        memo = {}
+        for k in r._KEY.finditer(text):
+            if r._SECRET_NAME.search(k.group("name")):
+                assert r._list_spans(text, k, memo) == r._list_spans(text, k, {}), text
+
+
+def test_a_later_pass_that_shortens_the_text_keeps_redact_a_fixed_point():
+    """xreview r7 of #717: with a length-scaled budget, a later pass (webhook ids) that shortened the text could let
+    a second redact() read a list the first skipped. The memo does not depend on length."""
+    text = (
+        "password: ["
+        + ", ".join(["<password: [>"] * 6)
+        + ", webhook_id="
+        + "1" * 10000
+        + ", [\npassword: ['short']"
+    )
+    once = redact(text)
+    assert redact(once) == once
+
+
+@pytest.mark.parametrize(
+    "ph", ["[REDACTED-API-KEY]", "[REDACTED-API-KEY]**", "[REDACTED]", "[redacted assignment]"]
+)
+def test_a_bracketed_placeholder_item_does_not_make_the_list_fall_back(ph):
+    """CodeRabbit on #717: a "[REDACTED-...]" item was not a kept reference, so the list fell back to the scalar
+    rules and the secret beside it stayed."""
+    k = _aes(10)
+    out = redact(f"api_key: [{ph}, '{k}']")
+    assert k not in out
+    assert out == f"api_key: [{ph}, '[redacted assignment]']"
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        # xreview r8 of #717: a reference over the 100-character limit, shortened by the hex shape to fit it
+        lambda k: "password: [<your key " + "0123456789abcdef" * 8 + f">, '{k}']",
+        # an encoded run that broke a list item, replaced by the encoded shape
+        lambda k: "password: [abc\\/" + _rand_seg(_random.Random(11), 20) + f", '{k}']",
+        lambda k: (
+            f"api_key: [{_rand_seg(_random.Random(12), 10)}\\/{_rand_seg(_random.Random(13), 20)}, '{k}']"
+        ),
+    ],
+)
+def test_a_list_a_later_pass_makes_readable_is_taken_in_the_same_call(build):
+    """xreview r8 of #717: the later passes (shapes, webhook ids) can turn a rejected list into a readable one; the
+    assignments then run again, so the first redact() takes the list and a second changes nothing."""
+    k = _aes(20)
+    once = redact(build(k))
+    assert k not in once
+    assert redact(once) == once

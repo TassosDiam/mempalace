@@ -1,0 +1,1533 @@
+"""Secrets never reach the palace: every write replaces them with a placeholder first.
+
+A session transcript can print a credential: a shell expansion, an ``env``
+dump, a config file read for debugging. Mined as is, the value lands in a
+drawer that any agent can search. So every write path passes its text through
+:func:`redact` before anything stores, hashes, embeds or forwards it, and every
+backend collection's ``add``, ``upsert`` and ``update`` pass their documents and
+the string values of their metadata through it again (see
+``mempalace.redact_gates``). A secret becomes
+``[redacted <kind> sha256:<first 8 hex>]``. The short hash lets someone who
+already holds a candidate check it against the drawer (a leak report); for a
+provider token, a long random string, it recovers nothing. A match of a
+configured pattern, which may be a guessable value, is ``[redacted custom]``
+with no hash, and so is a one-time code (``[redacted code]``), six digits
+being easy to guess. Existing placeholders are never matched again, so a write
+is redacted the same way however many layers pass it through.
+
+Patterns are regular expressions: :data:`DEFAULT_PATTERNS`, keyed by kind,
+plus any listed under ``secret_patterns`` in the palace config (kind
+``custom``). They match a credential's shape, never a value, so the config
+never holds one. Every write checks the patterns, even one with nothing to
+scan: a config that cannot be read, or a pattern that does not compile,
+raises :class:`SecretPatternsUnavailable` and the write fails rather than
+store text unscanned.
+
+Prefix-free shapes: ``token`` (20+ of [A-Za-z0-9_-] with upper, lower and
+digit), ``hex`` (32+ hex digits EXCEPT exactly 40, which is a git sha: a 40-hex
+secret passes, and sha256 digests are redacted), and ``quoted`` (a quoted 17+
+run from the secret alphabet [A-Za-z0-9+/=_-] with three classes, or two plus
+"+" or "="; not starting "/"; quoted paths, URLs, dotted names and timestamps
+are left, so a quoted secret holding "." or ":" passes this rule). A bare
+lower-case password matches no shape.
+
+Known limits. Vendor shapes catch tokens with a recognisable prefix. A bare
+password or a provider token without one is caught only beside a secret-ish
+name (``NEXTAUTH_SECRET=…``, ``"password": "…"``) or as a URL's password
+(``postgres://user:…@``), by :func:`_redact_assignments`, which keeps the
+name and writes ``[redacted assignment]``; one printed alone passes through.
+A quoted value, or one after a tight ``=``, is replaced whatever it looks
+like; a bare value after ``: `` or `` = `` (YAML, prose, code) only when it is
+8+ characters of two or more kinds, so ``password: hunter2`` stays readable.
+A PIN name takes only a run of 4+ digits (grouped or spelled out). A Bitwarden
+custom field is redacted by a secret-ish sibling ``name`` or a hidden
+``"type": 1`` in its own object, in any key order, and an item's ``notes``
+only near ``"object": "item"`` (proximity: an adjacent ``notes`` may be
+over-redacted). A one-time code is caught only beside the words that say what
+it is ("is your Google verification code", "sign-in code is"), and only its
+digits are replaced. A JWT is caught only with a compact ``eyJ`` header. A short ``sk-`` key (LiteLLM's) is
+caught only when it holds two of upper case, lower case and digits, so a mixed-case name after
+``sk-`` (``sk-ManagementDashboardOverview``) is over-redacted and a key of letters in one case passes.
+A quote that never closes leaves only its first word redacted. A flat list after a secret name and ":" or a
+spaced "=" (``'aesKey': ['…']``) loses each item's value; a nested one, or one holding an unclosed quote, is
+left to the shapes. Embeddings passed in by
+the caller were computed from the text before redaction. Configured patterns
+are trusted like the rest of the config: one with nested quantifiers can
+backtrack badly on long text, so keep them to a prefix and a character class.
+A second ``redact()`` changes nothing under the built-in rules; a configured
+pattern that matches a placeholder breaks that, as it would on any rule's output.
+Metadata keys are not scanned, only values. A configured pattern is scanned
+inside a named group, so it must not use numbered group references, must scope
+any inline flag (``(?i:…)``, not ``(?i)``), and must not name a group
+starting ``_mpr``; one that breaks these fails closed.
+
+A webhook id beside its label is replaced. Its limits:
+
+- An assignment (the label, then ``:`` or ``=``): a quoted value is replaced up to its closing quote, an
+  unquoted one up to the next blank, comma, quote, bracket or brace, together with further comma-separated
+  values that hold a digit. A value that opens a list or an object (``[`` or ``{``), or starts on the next
+  line, is not read by this rule; the long-id shapes above may still catch the ids in it.
+- Inside a JSON string (the quote written ``\\"``), a quoted value ends at its first escaped quote.
+- In prose (the label, then blanks): the next token, and any comma-separated tokens after it, that hold a
+  digit. ``webhook id(s) are not registered`` passes.
+- A YAML ``!secret <name>`` value is left; it names an entry in a secret store.
+
+Ported from techempower-org/mempalace at 37ad9a2 (Jeffrey Hein), MIT licensed
+like this project, without its password-vault lookups. The dated notes in the
+comments below record what each rule was written for in that fork.
+"""
+
+from __future__ import annotations
+
+import bisect
+import hashlib
+import itertools
+import logging
+import os
+import re
+import threading
+from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+# Kind -> pattern. Each matches a credential's shape only.
+# A PEM private key, taken line by line (2026-11-17: four OpenSSH private keys sat in drawers and no
+# rule took them): OpenSSH, RSA, EC, DSA, PKCS#8 (encrypted or not) and a PGP private key block. Line
+# breaks may be raw, CRLF, or JSON-escaped once or twice, with blanks around lines; each line may carry a
+# line-number prefix ("  12\t" or "12→", as a numbered file view prints it). Header lines after
+# BEGIN ("Name: value", e.g. Proc-Type, DEK-Info, Version, Comment) and blank lines go with the key.
+# The body is lines of base64 ending at a line break, a quote, an ellipsis, the END line or the end
+# of the text, at any width (64, 76, 128 columns, or not wrapped). The first holds 16+ characters and
+# may follow the header on its line (so a header alone, as prose, stays). Each later line holds 16+,
+# or is the short last line right before END
+# (or before a PGP checksum line and END): a key cut off before its END line is taken without short
+# prose lines after it.
+# Every blank has one owner, so no input can make the matcher try the ways of splitting a run of
+# blanks between neighbours (2026-11-17 review: an ambiguous split was exponential on blank lines):
+# a separator is a line break only, a line's lead owns the blanks (and line number) before its
+# content, and a body line owns the blanks after it.
+# A line break is LF, CRLF or a lone CR; raw, JSON-escaped (once or twice) or URL-escaped (%0A, %0D%0A,
+# %0D). A CR is a separator of its own only when no LF follows, so "\r\n" has exactly one reading.
+_PEM_SEP = (
+    r"(?:\r\n|\r(?!\n)|\n|\\{1,3}r\\{1,3}n|\\{1,3}r(?!\\{1,3}n)|\\{1,3}n"
+    r"|%0[Dd]%0[Aa]|%0[Dd](?!%0[Aa])|%0[Aa])"
+)
+# A blank is a space or a tab, raw or URL-escaped (%20, %09): one token each, so blanks split one way.
+_PEM_BL = r"(?:[ \t]|%20|%09)"
+# A line number (from a numbered listing) belongs to the lead, never to a short body line.
+_PEM_LINE_NO = r"\d{1,6}(?:\t|→|\\{1,3}t)"
+_PEM_LEAD = rf"{_PEM_BL}*(?:>{_PEM_BL}*){{0,4}}(?:{_PEM_LINE_NO}{_PEM_BL}*)?"
+# The armour may be URL-escaped too: a dash as %2D, a space as %20 or "+".
+_PEM_DASH5 = r"(?:-|%2[Dd]){5}"
+_PEM_SP = r"(?: |%20|\+)"
+_PEM_EOL = rf"(?=[\r\n]|\\{{1,3}}[rn]|%0[AaDd]|{_PEM_DASH5}END|$|[\"'`&]|\.\.\.|…)"
+# One base64 character, or a URL-escaped "+", "/" or "=".
+_PEM_B64 = r"(?:[A-Za-z0-9+/=]|%2[BbFf]|%3[Dd])"
+# A run that reads as base64 with no line end after it: 40+ holding a "+" or "/" (prose words hold neither).
+_PEM_STRONG = rf"(?={_PEM_B64}{{0,200}}(?:[+/]|%2[BbFf])){_PEM_B64}{{40,}}"
+# A body line: 16+ ending at a line end (its trailing blanks with it), or a strong run (prose after it stays).
+_PEM_LINE = rf"(?:{_PEM_B64}{{16,}}{_PEM_BL}*{_PEM_EOL}|{_PEM_STRONG})"
+_PEM_LABEL = rf"(?:[A-Z]|{_PEM_SP}){{0,40}}PRIVATE{_PEM_SP}KEY(?:{_PEM_SP}BLOCK)?{_PEM_DASH5}"
+_PEM_BEGIN = rf"{_PEM_DASH5}BEGIN{_PEM_SP}{_PEM_LABEL}"
+_PEM_END = rf"{_PEM_DASH5}END{_PEM_SP}{_PEM_LABEL}"
+_PEM_GAP = rf"(?:{_PEM_SEP}{_PEM_LEAD})"
+# A short line counts as key only as the last data line: right before END, or before a PGP checksum
+# line ("=" and 4 characters) and END.
+_PEM_LAST = rf"(?={_PEM_GAP}*(?:=[A-Za-z0-9+/]{{4}}{_PEM_BL}*{_PEM_GAP}*)?{_PEM_END})"
+_PEM = (
+    # The BEGIN line owns its trailing blanks. A header line's value is taken whole and never given
+    # back (a lookahead captures it, a backreference consumes it: an atomic group that works on Python
+    # 3.10), so a run of long header lines cannot be retried at every shorter length.
+    # The body starts on the BEGIN line (glued or after blanks): runs of 16+ separated by blanks and
+    # ending at a line end or END (a key flattened onto one line), or one strong run. Or it starts after
+    # header lines and line breaks with a body line. A body wrapped at a short width (lines under 16)
+    # is a key only when its END line closes it. A flattened body's last run may be short when END
+    # closes it, on the same line or a later one: a short word there cannot be told from a key's
+    # tail, so it goes with the key (without END it stays).
+    rf"{_PEM_BEGIN}{_PEM_BL}*"
+    rf"(?:{_PEM_B64}{{16,}}(?:{_PEM_BL}+{_PEM_B64}{{16,}})*"
+    rf"(?:{_PEM_BL}+{_PEM_B64}{{1,15}}(?={_PEM_BL}*{_PEM_LAST}))?{_PEM_BL}*{_PEM_EOL}"
+    rf"|{_PEM_STRONG}"
+    rf"|(?:{_PEM_GAP}+(?!{_PEM_LINE_NO}){_PEM_B64}{{1,76}}{_PEM_BL}*){{2,}}(?={_PEM_GAP}*{_PEM_END})"
+    rf"|(?:{_PEM_GAP}[A-Za-z][A-Za-z0-9-]{{0,40}}:(?=(?P<pemhv>(?:(?!{_PEM_SEP})[^\r\n])*))(?P=pemhv))*"
+    rf"{_PEM_GAP}+{_PEM_LINE})"
+    rf"(?:{_PEM_GAP}+(?:{_PEM_B64}{{16,}}{_PEM_BL}*{_PEM_EOL}|(?!{_PEM_LINE_NO}){_PEM_B64}{{1,15}}{_PEM_BL}*{_PEM_LAST}))*"
+    rf"(?:{_PEM_GAP}*{_PEM_END})?"
+)
+# A PuTTY private key file's private lines: the count line and the base64 lines after it, each of
+# 16+ characters or the short last one right before Private-MAC (prose after it stays). The first
+# line may sit on the count line, and is a body line as in the PEM body.
+_PPK_SHORT = rf"(?!{_PEM_LINE_NO}){_PEM_B64}{{1,15}}{_PEM_BL}*(?={_PEM_GAP}Private-MAC:)"
+# On the count line the body may be flattened: runs of 16+ separated by blanks, ending at a line end
+# or right before Private-MAC (which closes a PuTTY key as END closes a PEM); before Private-MAC, on
+# the same line or the next, the last run may be short, as in the PEM flattened body before END.
+_PPK_FLAT = (
+    rf"{_PEM_B64}{{16,}}(?:{_PEM_BL}+{_PEM_B64}{{16,}})*"
+    rf"(?:{_PEM_BL}+{_PEM_B64}{{1,15}}{_PEM_BL}*(?={_PEM_GAP}Private-MAC:)"
+    rf"|{_PEM_BL}*{_PEM_EOL}|(?:{_PEM_BL}+{_PEM_B64}{{1,15}})?(?={_PEM_BL}+Private-MAC:))"
+)
+_PPK = (
+    rf"Private-Lines:{_PEM_BL}*\d{{1,3}}{_PEM_BL}*"
+    rf"(?:{_PEM_GAP}(?:{_PEM_LINE}|{_PPK_SHORT})|{_PPK_FLAT}|{_PEM_STRONG})"
+    rf"(?:{_PEM_GAP}(?:{_PEM_B64}{{16,}}{_PEM_BL}*{_PEM_EOL}|{_PPK_SHORT}))*"
+)
+
+DEFAULT_PATTERNS: Dict[str, str] = {
+    "anthropic": r"sk-ant-[A-Za-z0-9_-]{30,}",
+    # A bare legacy key: 40+ letters and digits, then the rest of its token whatever follows, so a
+    # key holding "_" or "-" past that point is never redacted only up to it.
+    "openai": r"sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{40,}[A-Za-z0-9_-]*",
+    # A LiteLLM key (2026-11-14: a virtual key was printed into a transcript): "sk-" and
+    # token_urlsafe(16), 22 characters, too short for the openai shape; a master key is any
+    # "sk-" string, caught here only in this shape: an "sk-" run of 20-1000 that starts a token
+    # (or follows a raw JSONL escape), ends one, and holds two of upper case, lower case and
+    # digits, so a lower-case kebab name ("sk-learn-…") and a word holding "sk-" ("task-…") are
+    # left, and so is a key of letters in one case. The two OpenSSH security-key types
+    # ("sk-ecdsa-sha2-nistp256@openssh.com", "sk-ssh-ed25519@openssh.com") are names, not
+    # keys. Kinds above win at a tie.
+    # Each kind is looked for with its complement class, so each scan has one way to match.
+    # A literal "%" is a boundary for the sk- and e[wy] heads here: "%s", "%ew" and "%ey" are never a
+    # "%XX" escape, so no key starts inside one. Kinds whose head can be a hex digit (canvas, token, hex)
+    # keep "%" in their left exclusion class, so an escape's digits are never taken as a key's first character.
+    # A DigitalOcean GenAI / model-access key: "sk-do-" and a token. Its own kind, ahead of litellm, so
+    # it is named for what it is and a body of letters in one case (which litellm leaves) is caught too.
+    "digitalocean": r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))sk-do-[A-Za-z0-9_-]{20,1000}(?![A-Za-z0-9_-])",
+    # A Canvas LMS access token: a numeric id (shard or global id: 1 to 20 decimal digits, enough for a
+    # 64-bit id; the range itself is not checked), "~", exactly 64 alphanumerics, in any mix of letters
+    # and digits (2026-12-11: one was pasted into a session). It also starts after a JSON escape (\n,
+    # \r, \t) or any URL escape (%0A, %20, %3D, %22, and also an encoded letter such as %41: taken as a
+    # boundary on purpose, over-redaction is the safe side), never inside one, so an encoded query or
+    # quoted value is taken. Accepted false positive: an id-~-64-hex shape in a path (a checksum) looks
+    # the same and is taken. The same text is the claude-config guard's VENDOR["canvas"] (a drift test).
+    "canvas": r"(?:(?<![A-Za-z0-9~%])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))[0-9]{1,20}~[A-Za-z0-9]{64}(?![A-Za-z0-9])",
+    "litellm": r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))sk-"
+    r"(?!(?:ecdsa-sha2-nistp256|ssh-ed25519)(?:-cert-v01)?@openssh\.com(?![A-Za-z0-9_.-]))"
+    r"(?:(?=[a-z0-9_-]{0,1000}[A-Z])(?=[A-Z0-9_-]{0,1000}[a-z])"
+    r"|(?=[a-z0-9_-]{0,1000}[A-Z])(?=[A-Za-z_-]{0,1000}[0-9])"
+    r"|(?=[A-Z0-9_-]{0,1000}[a-z])(?=[A-Za-z_-]{0,1000}[0-9]))"
+    r"[A-Za-z0-9_-]{20,1000}(?![A-Za-z0-9_-])",
+    "github": r"(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}",
+    # A "pat_" personal access token with a base64 or base64url body (2026-12-12: one, about 90
+    # characters, was pasted into plan-chat and printed into a lead's transcript). The body may hold
+    # "+", "/" and "=", which end every other run here, so it is its own kind. It starts a token, or
+    # follows a raw JSONL escape or a URL escape, as the sk- kinds do.
+    # The body is unbounded: it is taken whole however long it is. An upper and a lower case letter
+    # must appear in its first 200 units, so a snake_case name ("pat_token_validation_check") is
+    # left. That window is bounded on purpose: unbounded, the two lookaheads rescanned the rest of
+    # the run from every "pat_" start, quadratic on "pat_/pat_/…" (review round 2).
+    # The body's units are the encoded kind's (_ENC_UNIT), so a JSON "\/" or a URL "%2F" does not end it.
+    "pat": r"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))pat_"
+    r"(?=(?:[A-Za-z0-9+/=_-]|\\/|%2[BbFf]|%3[Dd]){0,200}?[A-Z])"
+    r"(?=(?:[A-Za-z0-9+/=_-]|\\/|%2[BbFf]|%3[Dd]){0,200}?[a-z])"
+    r"(?:[A-Za-z0-9+/=_-]|\\/|%2[BbFf]|%3[Dd]){20,}",
+    # Bot, user, app-level, refresh and rotated tokens: xoxb-, xoxp-, xapp-, xoxe-, xoxe.xoxp-.
+    "slack": r"(?:xox[abposre](?:\.xox[abposre])?|xapp)-[0-9]+-[A-Za-z0-9-]{20,}",
+    "aws": r"(?:AKIA|ASIA)[0-9A-Z]{16}",
+    # An API key, and an OAuth client secret (2026-11-07: one read off the GCP console was mined).
+    # The secret's tail is 28 characters today; a 29-character one was leaked too, so any 24+.
+    "google": r"AIza[0-9A-Za-z_-]{35}|GOCSPX-[0-9A-Za-z_-]{24,}",
+    # No word boundary: a raw JSONL line holds a literal "\n" escape right before the token.
+    "notion": r"ntn_[A-Za-z0-9]{40,}|secret_[A-Za-z0-9]{43}(?![A-Za-z0-9])",
+    # A signed JWT (2026-11-09: Home Assistant long-lived tokens, printed bare, were mined). The
+    # header is compact JSON from a library, so it starts "eyJ"; the payload is any base64url JSON
+    # object, so it starts "e" ("eyJ", "e30" for {}, "ewo" for pretty JSON). Each part is bounded,
+    # so a long run of "eyJ-eyJ-…" with no dot is scanned in linear time.
+    "jwt": r"eyJ[A-Za-z0-9_-]{8,400}\.e[A-Za-z0-9_-]{2,16000}\.[A-Za-z0-9_-]{16,1000}",
+    # A long base64 JSON object: ``bw encode`` output passed to ``bw edit`` carries the whole vault
+    # item, password and all (2026-11-07). Compact JSON encodes to "eyJ", pretty JSON to "ewo",
+    # "ew0" or "eyA". It must start a run (or follow a raw JSONL escape), so a long path holding
+    # "…news/…" is not taken from its middle. A short one ("eyJ" + a cursor) is left alone.
+    "blob": r"(?:(?<![A-Za-z0-9+])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))e[wy][A-Za-z0-9+/]{98,}={0,2}",
+    # A TOTP or HOTP provisioning URI: its secret= is the second factor's seed.
+    "otpauth": r"otpauth://[A-Za-z]{4}/[^\s\"'\\<>]+",
+    # A bcrypt password hash. 2026-11-24: Caddy basic_auth lines and an app's admin user row reached 14
+    # drawers; a hash of a person's password can be attacked offline, and no other rule took it. Every
+    # variant ($2$, $2a$, $2b$, $2x$, $2y$), an ASCII cost of 04-31, then 53 characters of salt and digest.
+    # A separator may be spelled "$", "%24" (URL) or "$" (JSON), and a "/" in the body "\/" (JSON) or
+    # "%2F" (URL). The end only refuses a following letter or digit, so a hash closing a sentence
+    # ("…W.") is still taken;
+    # over-redacting a bcrypt-shaped non-hash is the accepted error.
+    "bcrypt": r"(?:\$|%24|\\u0024)2[abxy]?(?:\$|%24|\\u0024)(?:0[4-9]|[12][0-9]|3[01])(?:\$|%24|\\u0024)"
+    r"(?:[./A-Za-z0-9]|\\/|%2[Ff]){53}(?![A-Za-z0-9])",
+    # A PEM private key (OpenSSH, RSA, EC, DSA, PKCS#8, encrypted or not): see _PEM.
+    "pem": _PEM,
+    # A PuTTY (.ppk) key's private lines: see _PPK.
+    "ppk": _PPK,
+}
+
+# Prefix-free shapes. They run as their OWN pass after the assignment rule, so a value beside a
+# secret-ish name keeps "[redacted assignment]" and only a bare one reaches these kinds; and a value
+# with fewer than 8 distinct characters (a mask like "Ab1Ab1Ab1...", a repeated filler) is left,
+# since a random 20+ token or a 32-hex key has far more.
+SHAPE_PATTERNS: Dict[str, str] = {
+    # (2026-11-15: a judge's free-text "why" quoted a bare 32-character key; no vendor prefix).
+    # A token of 20+ from [A-Za-z0-9_-] holding upper case AND lower case AND a digit. It must be a
+    # whole run: not started right after a backslash (so in raw JSONL "\n<token>" the "n" of the
+    # escape is never taken; the second branch starts the match after the escape instead).
+    "token": r"(?:(?<![A-Za-z0-9_\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
+    r"(?![0-9a-fA-F]{40}(?![A-Za-z0-9_-]))"  # a git sha in any case is never a token
+    r"(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*[0-9])"
+    r"[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
+    # A hex run of 32+ (64-hex master keys, 32-hex API keys), EXCEPT exactly 40: a git commit sha,
+    # one of the palace's most-searched strings. Cost, accepted by the lead 2026-11-15: a 40-hex
+    # secret (a legacy GitHub OAuth token) passes, and sha256 digests in logs are redacted.
+    "hex": r"(?:(?<![A-Za-z0-9_\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))(?![0-9a-fA-F]{40}(?![A-Za-z0-9_-]))"
+    r"(?=[0-9]*[a-fA-F])"  # at least one letter: an all-digit run is a number, not hex (32 random hex
+    # digits hold no letter about 3 times in ten million)
+    r"[0-9a-fA-F]{32,}(?![A-Za-z0-9_-])",
+    # A quoted string of 17+ with no spaces, ONLY from the secret alphabet [A-Za-z0-9+/=_-], holding
+    # upper+lower+digit, or two of them plus "+" or "=" (base64), and not starting "/". So quoted
+    # paths, URLs, dotted names, timestamps ("2026-11-15T13:21:02Z") and snake_case names stay:
+    # they hold a character outside the alphabet or a single class. Cost: a quoted secret that
+    # holds "." or ":" passes here (the assignment rule may still take it).
+    "quoted": r"(?<=[\"'`])(?!/)(?![0-9a-fA-F]{40}[\"'`])"
+    r"(?:(?=[A-Za-z0-9+/=_-]*[A-Z])(?=[A-Za-z0-9+/=_-]*[a-z])(?=[A-Za-z0-9+/=_-]*[0-9])"
+    r"|(?=[A-Za-z0-9+/=_-]*[+=])"
+    r"(?:(?=[A-Za-z0-9+/=_-]*[A-Z])(?=[A-Za-z0-9+/=_-]*[a-z])"
+    r"|(?=[A-Za-z0-9+/=_-]*[A-Z])(?=[A-Za-z0-9+/=_-]*[0-9])"
+    r"|(?=[A-Za-z0-9+/=_-]*[a-z])(?=[A-Za-z0-9+/=_-]*[0-9])))"
+    r"[A-Za-z0-9+/=_-]{17,}(?=[\"'`])",
+}
+_SHAPE_MIN_DISTINCT = 8
+
+# Kinds whose value may be short or guessable: an unkeyed hash of one would let any reader test
+# guesses, so the placeholder carries none.
+_UNHASHED = {"custom": "[redacted custom]", "code": "[redacted code]"}
+
+
+class SecretPatternsUnavailable(RuntimeError):
+    """The configured secret patterns could not be read or compiled. Writing without them could
+    store a credential they would have caught, so the write stops instead."""
+
+
+# A placeholder this module wrote. Every pass matches it first and keeps it as it is, so a later
+# pass never rewrites an earlier one's work, and redaction is idempotent even when a configured
+# pattern would match its hex.
+_PLACEHOLDER = r"\[redacted (?:[a-z]+ sha256:[0-9a-f]{8}|custom|code|assignment)\]"
+
+Pass = Tuple[re.Pattern, List[str]]
+
+# "\1".."\99" not itself escaped, or a numbered conditional "(?(1)…)" in any spelling an older
+# Python accepts ("(?(+1)", "(?( 1)", a non-ASCII digit; ``\d`` is Unicode here).
+# "(?i)", "(?ms)" and the like: a flag group closed with ")" rather than scoped with ":".
+_GLOBAL_INLINE_FLAG = re.compile(r"(?<!\\)(?:\\\\)*\(\?[aiLmsux]+\)")
+
+_NUMBERED_GROUP_REF = re.compile(r"(?<!\\)(?:\\\\)*\\[1-9]|\(\?\(\s*[+-]?\d")
+
+
+def _pass(pairs: List[Tuple[str, str]]) -> Pass:
+    body = "|".join(f"(?P<_mpr{i}>{pattern})" for i, (_kind, pattern) in enumerate(pairs))
+    try:
+        return re.compile(f"(?P<_mprkeep>{_PLACEHOLDER})|{body}"), [k for k, _p in pairs]
+    except re.error as exc:
+        # A pattern with a global inline flag ("(?i)…") compiles alone but not inside a group;
+        # scope it instead ("(?i:…)"). Group names starting "_mpr" are reserved.
+        raise SecretPatternsUnavailable(f"secret pattern does not combine: {exc}") from exc
+
+
+def _compile(extra: Tuple[str, ...]) -> List[Pass]:
+    """The passes, in order: every built-in shape in one, then one per configured pattern.
+    Built-ins go first so a configured pattern that overlaps a provider token cannot take only
+    part of it; one pass per configured pattern keeps their group names apart."""
+    for pattern in list(DEFAULT_PATTERNS.values()) + list(extra):
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise SecretPatternsUnavailable(f"invalid secret pattern {pattern!r}: {exc}") from exc
+        if _GLOBAL_INLINE_FLAG.search(pattern):
+            # Python 3.10 only warns about one inside a group; 3.11+ refuses it. Refuse it on all.
+            raise SecretPatternsUnavailable(
+                f"secret pattern {pattern!r} uses a global inline flag; scope it as (?i:...)"
+            )
+        if _NUMBERED_GROUP_REF.search(pattern):
+            # Wrapped in a group, "\2" would point at another group and quietly stop matching.
+            raise SecretPatternsUnavailable(
+                f"secret pattern {pattern!r} uses a numbered group reference; name the group"
+            )
+    return [_pass(list(DEFAULT_PATTERNS.items()))] + [_pass([("custom", p)]) for p in extra]
+
+
+_SHAPE_PASS: Optional[Pass] = None
+
+
+def _shape_pass() -> Pass:
+    global _SHAPE_PASS
+    if _SHAPE_PASS is None:
+        _SHAPE_PASS = _pass(list(SHAPE_PATTERNS.items()))
+    return _SHAPE_PASS
+
+
+# Every prefix-free shape needs a run of 17+ characters of the secret alphabet (quoted 17+, token 20+, hex 32+):
+# one single-class scan decides whether the combined pass can match at all. Text with no such run (most
+# prose, and adversarial runs of short keys) skips it (test_adversarial_runs_of_keys_scan_in_linear_time).
+# A JSON "\/" or URL "%2F"/"%2B"/"%3D" counts as one character of the run, so an escaped key is not
+# skipped here because its escapes break the run into pieces shorter than 17.
+_SHAPE_HINT = re.compile(r"(?:[A-Za-z0-9_+/=-]|\\/|%2[BbFf]|%3[Dd]){17}")
+
+
+# A base64 secret with no vendor prefix (2026-12-12). The token kind's alphabet stops at "+" and "/",
+# so a bare base64 key was cut into pieces there and every piece under 20 characters was stored as it
+# was: 637 of 1600 probes leaked a run of 8+, the longest 72. This kind takes the WHOLE run of the
+# base64 alphabet (both variants: "+/" and "-_", "=" padding), 20 characters or more, holding at least
+# one "+", "/" or "=". A run without any of them is the token kind's, which already takes it whole.
+# A "/" may be spelled "\/" (JSON) and "+", "/", "=" as "%2B", "%2F", "%3D" (URL): they are part of
+# the run, so an escaped key is not cut into pieces either. It starts a run (or follows a raw JSONL or
+# URL escape), so it is never taken from the middle of one. Unbounded, and still linear: a run can
+# start only where the previous character is outside the alphabet, and no unit is ambiguous.
+_ENC_UNIT = r"(?:[A-Za-z0-9_+/=-]|\\/|%2[BbFf]|%3[Dd])"
+_ENCODED = re.compile(
+    r"(?:(?<![A-Za-z0-9_+/=\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
+    r"(?=[A-Za-z0-9_-]*(?:[+/=]|\\/|%2[BbFf]|%3[Dd]))"
+    rf"{_ENC_UNIT}{{20,}}(?!{_ENC_UNIT})"
+)
+_ENC_ESCAPES = (
+    ("\\/", "/"),
+    ("%2B", "+"),
+    ("%2b", "+"),
+    ("%2F", "/"),
+    ("%2f", "/"),
+    ("%3D", "="),
+    ("%3d", "="),
+)
+
+
+def _looks_encoded(s: str) -> bool:
+    """Whether a proposed run is a key rather than a path, a URL or a date.
+
+    A run holding "+", or ending in "=" padding, and both cases is taken: paths, URLs and dates do not
+    hold them in a 20+ run of this alphabet with mixed case. An "=" inside the run is an assignment
+    ("SECRET_FILE=/run/…", "key=REDACTED-…", "line%3D<token>"), not padding, so it is no marker: such a
+    run is judged by its "/" alone, or left to the other kinds. A run whose only marker is "/" has the
+    shape of a path, so it
+    must also be at least 15% upper case and 15% lower case, and the class (upper, lower, digit) must
+    change between adjacent characters at least once per 4 characters. Random base64 averages 41% /
+    41% upper / lower and about two class changes per 3 characters; a path ("-home-jp-Projects-x/
+    2ca17ab7-9efe-…", "src/main/java/…/PlayerScreen2") has almost no upper case, and slash-joined words
+    ("Claude/OpenAI/Gemini") change class at word starts only. The price is measured in the tests.
+    """
+    for esc, ch in _ENC_ESCAPES:
+        s = s.replace(esc, ch)
+    n = len(s)
+    upper = sum(1 for c in s if "A" <= c <= "Z")
+    lower = sum(1 for c in s if "a" <= c <= "z")
+    if not upper or not lower:
+        return False
+    if "+" in s or s.endswith("="):
+        return True
+    if "/" not in s:
+        return False
+    if upper * 100 < 15 * n or lower * 100 < 15 * n:
+        return False
+    return _class_changes(s) * 4 >= n
+
+
+def _char_class(c: str) -> int:
+    if "A" <= c <= "Z":
+        return 1
+    if "a" <= c <= "z":
+        return 2
+    if "0" <= c <= "9":
+        return 3
+    return 0
+
+
+def _class_changes(s: str) -> int:
+    """Adjacent pairs of letters or digits whose class differs (a separator pair counts as neither)."""
+    return sum(1 for a, b in zip(s, s[1:]) if 0 != _char_class(a) != _char_class(b) != 0)
+
+
+_ENC_EQ = re.compile(r"=|%3[Dd]")
+
+
+def _assignment_end(s: str) -> int:
+    """End of the first "=" (or "%3D") before any trailing padding, or -1: the end of a name.
+
+    The padding is stripped once, then one forward search: a lookahead per "=" rescanned the padding
+    from every one of them, quadratic on a long run of "=" (review round 2)."""
+    end = len(s)
+    while end:
+        if s[end - 1] == "=":
+            end -= 1
+        elif end >= 3 and s[end - 3 : end] in ("%3D", "%3d"):
+            end -= 3
+        else:
+            break
+    m = _ENC_EQ.search(s, 0, end)
+    return m.end() if m else -1
+
+
+def _is_encoded(s: str) -> bool:
+    return len(s) >= 20 and len(set(s)) >= _SHAPE_MIN_DISTINCT and _looks_encoded(s)
+
+
+def _shape_spans(s: str, skip_hex: bool) -> List[Tuple[int, int]]:
+    """The spans of ``s`` the combined shape pass (token, hex, quoted) replaces when run on ``s`` alone.
+
+    An approximation of what that pass does in the surrounding text, not a simulation of it: without its
+    context a quoted run loses the quotes the quoted kind needs. It decides only whether a run is cut,
+    so a run it calls cut is taken as "encoded" even where in context the quoted kind would have taken
+    it whole: the label can differ, the bytes taken never fall short."""
+    combined, kinds = _shape_pass()
+    spans = []
+    for m in combined.finditer(s):
+        if m.group("_mprkeep") is not None or len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
+            continue
+        kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
+        if not (skip_hex and kind == "hex"):
+            spans.append(m.span())
+    return spans
+
+
+# One part of an identifier between "_", "." or "-": a word ("token", "sha256"), UPPER ("SESSION",
+# "ID2") or camelCase whose every capital starts a hump of 2+ lower case ("s3Bucket", "oauth2Token");
+# digits only at the end of a word. Each piece starts on a class the one before cannot take, so a
+# failing match cannot backtrack. Measured on random alphanumerics, with _is_name's mix test: 1.5% of
+# 8-character heads pass as a name, 0.06% of 12, 0.015% of 17.
+_NAME_PART = re.compile(r"[A-Za-z][a-z]*[0-9]*(?:[A-Z][a-z]{2,}[0-9]*)*|[A-Z]+[0-9]*")
+_NAME_SEP = re.compile(r"[_.-]")
+
+
+def _is_name(s: str) -> bool:
+    """An assignment's left side ("token", "SECRET_FILE", "apiKey", "x-goog-auth"), as opposed to
+    random text that merely precedes an "=" ("88osxydhKY", "CAHk2abc"): an identifier starts with a
+    letter and has no "+" or "/", and it is not mixed at the rate random base64 is (both cases 15%+,
+    a class change per 4 characters). When in doubt the whole run is taken: a name lost to a
+    placeholder costs readability, a value byte kept in clear is a leak."""
+    if not s[:1].isalpha():
+        return False
+    if not all(not p or _NAME_PART.fullmatch(p) for p in _NAME_SEP.split(s)):
+        return False
+    n = len(s)
+    upper = sum(1 for c in s if "A" <= c <= "Z")
+    lower = sum(1 for c in s if "a" <= c <= "z")
+    return not (upper * 100 >= 15 * n and lower * 100 >= 15 * n and _class_changes(s) * 4 >= n)
+
+
+def _name_of(s: str, eq: int) -> str:
+    """The left side of an assignment that ends at ``eq`` (just past its "=" or "%3D")."""
+    return s[: eq - (3 if s[eq - 3 : eq] in ("%3D", "%3d") else 1)]
+
+
+def _keeps_name(s: str, eq: int) -> bool:
+    """Whether the left side ``s[:eq]`` of an assignment may stay in clear when its value is taken.
+
+    Only a name's shape stays, and only when what stays ("name=", "name%3D"), met alone on the next
+    redact(), is not itself taken as padded base64: a name like "abcdefghijklmnopqRst" goes with its
+    value, so redaction is idempotent (review round 1). Judged from the text alone, never from
+    what follows it: a literal "[redacted " typed after a run must not keep it (review round 2)."""
+    return _is_name(_name_of(s, eq)) and not _is_encoded(s[:eq])
+
+
+def _redact_encoded(text: str, skip_hex: bool = False) -> str:
+    def replace(m: re.Match) -> str:
+        s = m.group(0)
+        # "name=value" ("code=<key>" in a URL query, "token=<key>"): a lower-case name dilutes the
+        # run's mix, so the value is judged alone first, and only it is replaced; the name stays when
+        # it has a name's shape, else it is value bytes too and the whole run goes (review round 1).
+        eq = _assignment_end(s)
+        if eq > 0 and _is_encoded(s[eq:]):
+            if _keeps_name(s, eq):
+                return s[:eq] + _placeholder("encoded", s[eq:])
+            return _placeholder("encoded", s)
+        if _is_encoded(s):
+            return _placeholder("encoded", s)
+        # A run with an inner "=" that the later pass would cut a piece from (2026-12-13): it took
+        # only the tail after the last "=", so "<17 random>=<5>=<27 random>" kept 24 characters of
+        # the value in clear, and that kept head, ending in "=", read as padded base64 on the next
+        # redact() (not idempotent; CHECK palace-secret-drawers failed on it). Take the whole value
+        # span: after the name when the left side is a name, else the whole run. A value the later
+        # pass takes whole ("line%3D<hex>") is left to it, so its kind stays.
+        if eq > 0:
+            spans = _shape_spans(s, skip_hex)
+            if spans:
+                start = eq if _keeps_name(s, eq) else 0
+                if spans != [(start, len(s))]:
+                    return s[:start] + _placeholder("encoded", s[start:])
+        return s
+
+    return _ENCODED.sub(replace, text)
+
+
+# A bare key with no digit and no "+", "/" or "=" (Flow a249396b): the token kind
+# needs a digit and the encoded kind a marker, so such a key stayed in clear: (54/64)^n of random
+# base64 keys, 3.4% at 20 characters, 0.4% at 32. This kind takes a whole run of 20+ letters, "_"
+# and "-" (no digit, no marker; ended like the encoded kind's run, and started like it or right
+# after "="), holding both cases, 8+ distinct characters, and "breaks" of identifier case at least 3
+# times and at least once per 12 characters: an upper-case run of 2+ letters ("HTTPRequest" has
+# one), or one lower-case letter between two capitals ("IdFrom" has one). Random letters break that
+# way about once per 4 characters; a long PascalCase name with a few acronyms or one-letter words
+# ("TestSSHReusesAMasterOnlyFromAnAnchoredPrivateDir": 3 in 47) does not. Measured (2026-12-13, the
+# a249396b harness, scripts/measure_letters_kind.py: 3000 random digitless keys per length against
+# 12,014 distinct such runs from five repos' source): it misses 14% of 20-character keys, 6% of 24,
+# 0.8% of 32, 0.4% of 43 and 0.2% of 48, and takes 0.57% of the source runs (69: most base64 data
+# such as font and protobuf blobs, the rest acronym-dense names such as "CILinearToSRGBToneCurve"
+# and C API names such as "Py_BEGIN_ALLOW_THREADS").
+_LETTERS = re.compile(
+    # it may start after "=" (a value: "key=<run>", "?code=<run>&"), as the token kind's run may
+    r"(?:(?<![A-Za-z0-9_+/\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
+    r"(?=[A-Za-z_-]*[A-Z])(?=[A-Za-z_-]*[a-z])"
+    r"[A-Za-z_-]{20,}(?![A-Za-z0-9_+/=\\%-])"
+)
+_LETTERS_MIN_BREAKS = 3
+_LETTERS_PER_BREAK = 12
+
+
+def _case_breaks(s: str) -> int:
+    """Upper-case runs of 2+ letters, plus single lower-case letters between two capitals."""
+    runs = [(c, len(list(g))) for c, g in itertools.groupby(s, key=_char_class)]
+    n = 0
+    for i, (c, k) in enumerate(runs):
+        if c == 1 and k >= 2:
+            n += 1
+        elif (
+            c == 2
+            and k == 1
+            and 0 < i < len(runs) - 1
+            and runs[i - 1][0] == 1
+            and runs[i + 1][0] == 1
+        ):
+            n += 1
+    return n
+
+
+def _redact_letters(text: str) -> str:
+    def replace(m: re.Match) -> str:
+        s = m.group(0)
+        b = _case_breaks(s)
+        if (
+            len(set(s)) < _SHAPE_MIN_DISTINCT
+            or b < _LETTERS_MIN_BREAKS
+            or b * _LETTERS_PER_BREAK < len(s)
+        ):
+            return s
+        return _placeholder("token", s)
+
+    return _LETTERS.sub(replace, text)
+
+
+def _redact_shapes(text: str, skip_hex: bool = False) -> str:
+    if not _SHAPE_HINT.search(text):
+        return text
+    text = _redact_encoded(text, skip_hex)
+    combined, kinds = _shape_pass()
+
+    def replace(m: re.Match) -> str:
+        if m.group("_mprkeep") is not None:
+            return m.group(0)
+        if len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
+            return m.group(0)
+        kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
+        if skip_hex and kind == "hex":
+            return m.group(0)
+        return _placeholder(kind, m.group(0))
+
+    return _redact_letters(combined.sub(replace, text))
+
+
+_lock = threading.Lock()
+_cache: Dict[str, Any] = {"key": None, "patterns": None}
+
+
+def _stat_sig(path: str) -> Optional[Tuple[int, ...]]:
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return (-1,)
+    # ctime moves on a chmod or a rename over the file, which mtime and size do not.
+    return (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+
+
+def _config_signature() -> Tuple[str, Optional[Tuple[int, ...]]]:
+    from .config import _default_config_dir
+
+    path = os.path.join(str(_default_config_dir()), "config.json")
+    return path, _stat_sig(path)
+
+
+def _load() -> List[Pass]:
+    from .config import MempalaceConfig
+
+    config = MempalaceConfig()
+    if getattr(config, "_file_config_state", "read") in ("unread", "unparsed"):
+        raise SecretPatternsUnavailable("palace config unreadable; secret_patterns unknown")
+    raw = config._file_config.get("secret_patterns", [])
+    if not isinstance(raw, list) or not all(isinstance(p, str) and p for p in raw):
+        raise SecretPatternsUnavailable("secret_patterns must be a list of non-empty strings")
+    return _compile(tuple(raw))
+
+
+def patterns() -> List[Pass]:
+    """The compiled patterns, re-read when the config file changes. A config that cannot be read,
+    or a pattern that does not compile, fails closed: every call raises until it is fixed."""
+    key = _config_signature()
+    with _lock:
+        if _cache["key"] != key:
+            _cache["key"] = None  # a failed reload leaves no compiled patterns
+            _cache["patterns"] = _load()
+            _cache["key"] = key
+        return _cache["patterns"]
+
+
+def _placeholder(kind: str, value: str) -> str:
+    if kind in _UNHASHED:
+        # A configured pattern may catch a guessable value (a password), and a one-time code is
+        # six digits; an unkeyed hash of either would let any reader test guesses.
+        return _UNHASHED[kind]
+    return f"[redacted {kind} sha256:{hashlib.sha256(value.encode()).hexdigest()[:8]}]"
+
+
+def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
+    """``text`` with every secret-shaped run replaced by its placeholder. ``skip_hex=True`` skips
+    only the prefix-free ``hex`` shape, and is used only for a whole-hex value under a metadata key that
+    names a digest or an id (a content hash for dedup); every other rule still applies.
+    ``skip_shapes=True`` skips the broad prefix-free shapes (token, hex, quoted) and nothing else; it is
+    used only for one identifier in an identity metadata field (``_redact_metadata``)."""
+    passes = patterns()
+    if not text:
+        return text
+    clean = text
+    for combined, kinds in passes:
+
+        def replace(m: re.Match, kinds=kinds) -> str:
+            if m.group("_mprkeep") is not None:
+                return m.group(0)
+            kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
+            return _placeholder(kind, m.group(0))
+
+        clean = combined.sub(replace, clean)
+    clean = _redact_codes(clean)
+    # Named values are judged partly by distance (a field's braces, a vault item's marker), and
+    # replacing one value moves its neighbours closer. Each pass only adds placeholders (one is
+    # never replaced), so passes repeat until nothing changes. A cascade that has not settled by
+    # the cap fails closed: one wide pass judges by presence anywhere in the text, not distance,
+    # which redacts a superset and is itself a fixed point. Either way a second redact() changes
+    # nothing.
+    # The passes after the assignments (bare key values, webhook ids, shapes) can make a list the assignments
+    # rejected readable: a long reference shortened to a placeholder fits the reference form, an encoded run that
+    # broke a list item becomes a placeholder item (review round 8). So when one of them changes the text, the
+    # assignments run again on the result, until a round in which the later passes change nothing: then the
+    # assignments are settled and so are they. Their placeholders hold no long run, no digit after a webhook label
+    # and no 28-character id, so a later round finds nothing new for them; two rounds settle it, and the cap is a
+    # backstop: were it reached, every rule has still run on the text, but a second redact() could take more.
+    # The fixed point is for the built-in rules. A configured pattern is matched first, once, and one written to
+    # match a placeholder (``password=\[redacted assignment\]``) takes it on a second call; that holds on the scalar
+    # rule as much as on lists (review round 9), and is why configured patterns are kept to a credential's shape.
+    for _ in range(_LATE_ROUNDS):
+        for _ in range(_ASSIGNMENT_PASSES):
+            again = _redact_assignments(clean)
+            if again == clean:
+                break
+            clean = again
+        else:
+            clean = _redact_assignments(clean, wide=True)
+        settled = clean
+        clean = _redact_bare_key_values(clean)
+        clean = _redact_webhook_ids(clean)
+        if not skip_shapes:
+            clean = _redact_shapes(clean, skip_hex)
+        if clean == settled:
+            break
+    return text if clean == text else clean
+
+
+_ASSIGNMENT_PASSES = 8
+_LATE_ROUNDS = 4
+
+# A bare ``key`` or ``access`` name is too common to be a secret name (``sort(key=…)``, ``key: value``
+# in prose), so _SECRET_NAME leaves it; but a long random-looking value right after one is a
+# credential: ``spire key=<word-slug-and-digits>``, a share link's ``?access=<uuid>`` (W9, 2026-12-03:
+# three such values in a live transcript were redacted by PATCH and re-filed by the next mine). Only
+# a whole run of 28-40 from [A-Za-z0-9-] holding a letter AND a digit, with 8+ distinct characters,
+# and not a 40-hex git sha, is taken; the name must stand alone (not "monkey", "api.key", "my-key").
+_BARE_KEY_VALUE = re.compile(
+    r"(?<![A-Za-z0-9_.\-])(?i:key|access)(?:\\?[\"'])?[ \t]*[=:][ \t]*(?:\\?[\"'])?"
+    r"(?P<v>(?![0-9a-fA-F]{40}(?![A-Za-z0-9_-]))"
+    r"(?=[A-Za-z0-9-]*[A-Za-z])(?=[A-Za-z0-9-]*[0-9])[A-Za-z0-9-]{28,40})(?![A-Za-z0-9_\-])"
+)
+
+
+def _redact_bare_key_values(text: str) -> str:
+    if "=" not in text and ":" not in text:
+        return text
+
+    def replace(m: re.Match) -> str:
+        v = m.group("v")
+        if len(set(v)) < _SHAPE_MIN_DISTINCT:
+            return m.group(0)
+        return m.group(0)[: m.start("v") - m.start()] + ASSIGNMENT_PLACEHOLDER
+
+    return _BARE_KEY_VALUE.sub(replace, text)
+
+
+# A webhook id beside the words that name it (2026-12-13: Home Assistant's "Device(s) with webhook id(s) <id>"
+# error reached a transcript cut to a 22-hex fragment by a probe's `cut -c`; the whole 64-hex id is caught by the
+# hex shape, the fragment was not, and a webhook id is a bearer credential: whoever holds it can call the hook).
+# Two rules (narrowed after nine review rounds; values nested in lists, objects or escaped JSON are
+# design work on branch feat/redact-webhook-json-scan, Flow d9e1df03):
+# (A) An assignment: the label (quoted or not), then ":" or "=". A quoted value goes up to its closing quote; a
+#     backslash-escaped quote inside it does not close it, a newline does. An unquoted scalar goes up to the next
+#     blank, comma, semicolon, quote, backslash, bracket or brace, and so does each further scalar after ", " that
+#     holds a digit. A quoted key with an unquoted value gets the placeholder in its own quotes, so JSON stays valid.
+#     A value that opens "[" or "{" is not read here; a YAML "!secret <name>" reference is left.
+# (B) Prose: the label, then blanks only. The next blank-delimited token goes if it holds a digit, and so does each
+#     further token after one that ends in "," (HA lists several ids that way); "webhook id(s) are not registered"
+#     passes through.
+_WEBHOOK_LABEL = re.compile(
+    # the left boundary also refuses "-" and ".", so "not-webhook_id" and "x.webhook_id" are not labels (r10)
+    r"(?<![A-Za-z0-9_.-])(?i:webhook[ _-]?ids?(?:\(s\))?|local[ \t]+webhook)(?![A-Za-z0-9_])"
+    # one separator that cannot split a run of blanks two ways (review round 1: "[ \t]*[=:]?[ \t]*" backtracked
+    # quadratically, 6 s on "webhook id" + 10,000 spaces + "!")
+    r"(?P<q1>\\?[\"'])?(?:(?P<asg>[ \t]*[=:][ \t]*)|[ \t]+)(?P<q2>\\?[\"'])?"
+)
+# A quoted value's body: no alternative can match the same text two ways, so the scan is linear. Inside a JSON string
+# (the quote written \"), the body ends at the next \" or at a bare " (the outer string's end).
+_WEBHOOK_QUOTED_BODY = {
+    '"': re.compile(r'(?:[^"\\\n]|\\[^\n])*'),
+    "'": re.compile(r"(?:[^'\\\n]|\\[^\n])*"),
+    '\\"': re.compile(r'(?:[^"\\\n]|\\[^"\n])*'),
+    "\\'": re.compile(r"(?:[^'\\\n]|\\[^'\n])*"),
+}
+_WEBHOOK_SCALAR = re.compile(r"[^\s,;\"'\\\[\]{}]+")
+_WEBHOOK_LIST_SEP = re.compile(r",[ \t]*")
+# A prose id token: id and base64 characters only, so it stops at a quote, backslash, bracket, brace, comma, semicolon
+# or paren and leaves the structure around it (review round 10: {"message":"webhook id 4217"} lost its quote).
+_WEBHOOK_TOKEN = re.compile(r"[A-Za-z0-9_+/=.-]+")
+
+
+def _webhook_scalar_end(text: str, i: int) -> int:
+    """End of an unquoted assigned value at i (rule A); == i when there is none to redact."""
+    if text.startswith("!secret", i):
+        return i
+    m = _WEBHOOK_SCALAR.match(text, i)
+    if m is None:
+        return i
+    end = m.end()
+    while (sep := _WEBHOOK_LIST_SEP.match(text, end)) is not None:
+        nxt = _WEBHOOK_SCALAR.match(text, sep.end())
+        if nxt is None or not any(c.isdigit() for c in nxt.group(0)):
+            break
+        end = nxt.end()
+    return end
+
+
+def _webhook_prose_end(text: str, i: int) -> int:
+    """End of the id token(s) starting at i (rule B); == i when the next token holds no digit."""
+    end, j = i, i
+    while (tok := _WEBHOOK_TOKEN.match(text, j)) is not None and any(
+        c.isdigit() for c in tok.group(0)
+    ):
+        end = tok.end()
+        sep = _WEBHOOK_LIST_SEP.match(text, end)
+        if sep is None:
+            break
+        j = sep.end()
+    while end > i and text[end - 1] == ".":
+        end -= 1  # a full stop after the last id stays; , ; ! ? ) never enter a token
+    return end
+
+
+def _redact_webhook_ids(text: str) -> str:
+    if "webhook" not in text.lower():
+        return text
+    out, pos = [], 0
+    while (m := _WEBHOOK_LABEL.search(text, pos)) is not None:
+        q1, q2, i = m.group("q1"), m.group("q2"), m.end()
+        if q2:
+            end = _WEBHOOK_QUOTED_BODY[q2].match(text, i).end()
+            if m.group("asg") is None and not any(c.isdigit() for c in text[i:end]):
+                end = i  # prose quotes a word: the digit rule holds there too ('webhook id "disabled"', r10)
+        elif m.group("asg") is not None:
+            end = _webhook_scalar_end(text, i)
+        else:
+            end = _webhook_prose_end(text, i)
+        if end <= i:
+            out.append(text[pos:i])
+            pos = i
+            continue
+        value = q1 + ASSIGNMENT_PLACEHOLDER + q1 if (q1 and not q2) else ASSIGNMENT_PLACEHOLDER
+        out.append(text[pos:i] + value)
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
+
+
+# A one-time code beside the words that say what it is, either way round: "G-482913 is your Google
+# verification code", "Your sign-in code is 482913", "Security code: 4829" (2026-11-08: a Google
+# sign-in code was mined). Only the digits are replaced, with no hash: six digits are easy to
+# guess. A code in other prose passes through.
+_CODE_WORD = r"(?:verification|sign-?in|log-?in|security|confirmation|one-time|access|auth|2fa|otp)"
+_CODE = re.compile(
+    r"(?i:(?:(?<=G-)|(?<![0-9\-]))(?P<a>[0-9]{4,8})[ \t]+is[ \t]+your[ \t]+(?:[a-z0-9]+[ \t]+){0,3}"
+    + _CODE_WORD
+    + r"[ \t]+code"
+    + r"|"
+    + _CODE_WORD
+    + r"[ \t]+code(?:[ \t]+is)?[ \t]*(?:[:=][ \t]*)?(?:G-)?(?P<b>[0-9]{4,8})(?![0-9]))"
+)
+CODE_PLACEHOLDER = "[redacted code]"
+
+
+def _redact_codes(text: str) -> str:
+    if "code" not in text.lower():
+        return text
+    out, pos = [], 0
+    for m in _CODE.finditer(text):
+        start, end = m.span("a") if m.group("a") is not None else m.span("b")
+        out.append(text[pos:start])
+        out.append(CODE_PLACEHOLDER)
+        pos = end
+    if not out:
+        return text
+    out.append(text[pos:])
+    return "".join(out)
+
+
+# --- Values named as secrets -------------------------------------------------------------------
+# A bare password or a random key has no shape to match, but it is usually printed beside its
+# name: an ``env`` dump, a ``.env`` file, a JS or JSON config, a connection URL (2026-11-07: a
+# session printed an attacker's dump of a calcom env, a database URL password and NEXTAUTH_SECRET,
+# and no shape above matched either). This pass keeps the name and replaces only the value with
+# ``[redacted assignment]``, with no hash because a password may be guessable.
+
+# The key's last word names a secret: PASSWORD, NEXTAUTH_SECRET, apiKey, client_secret, DB_PASS,
+# GOOGLE_API_CREDENTIALS, CALENDSO_ENCRYPTION_KEY. The word starts the key, follows "_", "." or
+# "-", or starts a camelCase hump (case-sensitive), and ends it; so "bypass", "max_tokens" and
+# "SECRET_FILE" are not secret names. An ``aesKey`` (2026-12-14: a smart-bulb library printed its
+# devices with ``'aesKey': ['<16 characters>']``, a local device key too short for the shapes; Flow
+# 8a2589a5) is one too.
+_SECRET_NAME = re.compile(
+    r"(?:^|(?<=[_.\-])|(?<=[a-z0-9])(?=[A-Z]))"
+    r"(?i:pass(?:word|wd|phrase)?|pwd|secret|token|credentials?|t?otp|"
+    r"(?:api|access|private|secret|encryption|signing|auth|master|client|aes)[_\-]?key)$"
+)
+
+# A key and its "=" or ":": KEY=, KEY: , "key": , key=', a JSON-escaped \"key\": in a raw JSONL
+# line, --password=. Only the key is matched here, never its value, so a key that names no secret
+# cannot swallow one that follows it ("user: password=...").
+_KEY = re.compile(
+    r"(?<![A-Za-z0-9_.])(?P<name>[A-Za-z_][A-Za-z0-9_.\-]{0,80})(?:\\?[\"'])?(?P<sep>[ \t]*[=:][ \t]*)"
+)
+# Bare after a tight "=" (KEY=value: env files, CLI flags, kwargs): everything to whitespace.
+# A quote mid-value is part of it ("ab''cd", "ab'\\xcd"); one followed by whitespace, , ; ) } ],
+# the end or a raw JSONL escape closes an enclosing string. A backslash is part of it too, except
+# one starting a raw JSONL escape (\n, \r, \t, \"), which ends the line or the string; \\ is a
+# literal backslash.
+_BARE_TIGHT = re.compile(r"(?:[^\s\"'\\]|\\\\|\\(?![nrt\"\\])|[\"'](?![\s,;)}\]]|$|\\[nrt\"]))+")
+# Bare after ": " or " = " (YAML, prose, code): stops at punctuation that ends an expression.
+_BARE_LOOSE = re.compile(r"(?P<v>[^\s\"'\\,;)}\]\[<>(]+)(?P<after>[(\[]?)")
+# YAML block scalar: "password: |" then lines indented deeper than the key.
+_BLOCK = re.compile(r"[|>][-+]?[ \t]*(?=\n|$)")
+
+# The start of scheme://user: , where the password follows. The scheme is bounded and may not start
+# mid-word; the user may hold "@" and "'" (smtp://jp@example.org:…). The password itself runs to the
+# LAST "@" in its whitespace-delimited run, so one holding "@" or "/" is replaced whole. A path or
+# query holding "@" is replaced with it: over-redaction, never a leak (see _redact_url_passwords).
+# A backslash is part of the user and the run, as in _BARE_TIGHT ("pa\ss", "DOMAIN\user", "\\" in a
+# raw JSONL line), unless it starts a raw JSONL escape. The two backslash forms are disjoint, so a
+# long run of them cannot backtrack exponentially.
+_URL_BACKSLASH = r"\\\\|\\(?![nrt\"\\])"
+_URL_HEAD = re.compile(
+    r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]{0,30}://(?:[^\s:/\"\\]|" + _URL_BACKSLASH + r")+:", re.I
+)
+_URL_RUN = re.compile(r"(?:[^\s\"\\]|" + _URL_BACKSLASH + r")*")
+# A URL password kept as written: a reference or a placeholder, never a word.
+_URL_REFERENCE = re.compile(
+    r"\$\{[^{}\n]{1,200}\}|\$[A-Z_][A-Z0-9_]{0,80}|\{\{[^{}\n]{1,200}\}\}|"
+    + _PLACEHOLDER
+    + r"|\[(?:REDACTED|redacted)\]"
+)
+
+# A whole value that is a reference or a mask, not a secret: $VAR (upper case: "$ecr3t" is a
+# value), ${VAR}, $(cmd), %(name)s, {{ x }}, <your key>, a placeholder this module wrote or a bare
+# [REDACTED], ***, xxxx, ..., and a few words. Every part is bounded, so checking stays linear.
+_NOT_A_VALUE = re.compile(
+    r"(?:\$[A-Z_][A-Z0-9_]{0,80}|\$\{[^{}\n]{1,200}\}|\$\([^()\n]{1,200}\)"
+    r"|%\([A-Za-z_][A-Za-z0-9_]{0,80}\)s|\{\{[^{}\n]{1,200}\}\}|<[^<>\n]{1,100}>"
+    r"|" + _PLACEHOLDER + r"|\[(?:REDACTED|redacted)\]|\[REDACTED-[A-Z0-9\-]{1,40}\]\**"
+    r"|\*{1,64}|[xX]{3,64}|\.{3,8}|\u2026"
+    r"|(?i:changeme|example|redacted|none|null|nil|true|false|undefined|placeholder|dummy"
+    r"|your[_\-](?:api[_\-]?key|key|token|secret|password)))"
+)
+# The same, at the start of a tight bare value, for a reference that holds spaces
+# ("$(bw get password db)", "<your key>", "{{ vault_db }}", "[redacted github sha256:…]"). It is
+# kept only when the value ends right after it; "${VAR}secret" is redacted, reference and all.
+_LEADING_REFERENCE = re.compile(
+    r"\$\{[^{}\n]{1,200}\}|\$\([^()\n]{1,200}\)|\{\{[^{}\n]{1,200}\}\}|<[^<>\n]{1,100}>"
+    r"|" + _PLACEHOLDER + r"|\[(?:REDACTED|redacted)\]"
+)
+_DOTTED_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
+
+ASSIGNMENT_PLACEHOLDER = "[redacted assignment]"
+
+
+def _placeholder_value(value: str) -> bool:
+    return _NOT_A_VALUE.fullmatch(value) is not None
+
+
+def _mixed(value: str) -> bool:
+    """For a bare value after ": " or " = ", where prose and code live: at least 8 characters of
+    at least two kinds (lower, upper, digit, symbol), so "rotated", "compromised",
+    "authenticationrequired" and "default_credentials_provider" stay readable."""
+    kinds = (
+        any(c.islower() for c in value),
+        any(c.isupper() for c in value),
+        any(c.isdigit() for c in value),
+        any(not c.isalnum() and c not in "_.-" for c in value),
+    )
+    return len(value) >= 8 and sum(kinds) >= 2
+
+
+def _plain_quote_end(text: str, i: int, quote: str):
+    """Index of the quote closing a value that starts at ``i``, honouring backslash escapes and
+    spanning lines; None when the text ends first."""
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+        elif c == quote:
+            return i
+        else:
+            i += 1
+    return None
+
+
+def _escaped_quote_end(text: str, i: int):
+    """For a value inside a JSON string that is itself inside a JSON string (a raw JSONL line:
+    {\"password\":\"…\"}), the index of the \" closing it. Each raw escape is decoded first, then
+    the inner string's own escapes are honoured, so \\\" inside the value does not close it."""
+    n, inner_escaped = len(text), False
+    while i < n:
+        c = text[i]
+        if c == '"':
+            return None  # the outer string ended: not the shape we thought
+        if c != "\\":
+            inner_escaped, i = False, i + 1
+            continue
+        if i + 1 >= n:
+            return None
+        u = text[i + 1]
+        if inner_escaped:
+            inner_escaped = False
+        elif u == "\\":
+            inner_escaped = True
+        elif u == '"':
+            return i
+        i += 2
+    return None
+
+
+def _block_span(text: str, key_start: int, at: int):
+    """The lines of a YAML block scalar after "key: |": those indented deeper than the key."""
+    line_start = text.rfind("\n", 0, key_start) + 1
+    indent = len(text[line_start:key_start]) - len(text[line_start:key_start].lstrip(" "))
+    end = text.find("\n", at)
+    if end == -1:
+        return None
+    first = pos = end + 1
+    last = None
+    while pos < len(text):
+        nl = text.find("\n", pos)
+        line = text[pos : nl if nl != -1 else len(text)]
+        if line.strip() and len(line) - len(line.lstrip(" ")) <= indent:
+            break
+        if line.strip():
+            last = pos + len(line)
+        if nl == -1:
+            break
+        pos = nl + 1
+    return (first, last) if last else None
+
+
+def _quoted(text: str, at: int):
+    """(start, end) of a quoted value at ``at``; None when no quote opens there; False when one
+    opens and never closes. A failed search is not repeated for a later key: that key's own
+    opening quote would have closed it, so at most one search per quote kind runs to the end."""
+    if text.startswith('\\"', at):
+        start = at + 2
+        end = _escaped_quote_end(text, start)
+    elif at < len(text) and text[at] in "\"'":
+        start = at + 1
+        end = _plain_quote_end(text, start, text[at])
+    else:
+        return None
+    if end is None:
+        return False
+    return (start, end) if end > start else None
+
+
+def _value_span(text: str, key: re.Match):
+    """Where the secret value after a secret-named key sits, or None to leave it."""
+    at = key.end()
+    q = _quoted(text, at)
+    if q:
+        return None if _placeholder_value(text[q[0] : q[1]]) else q
+    if q is False:
+        at += 2 if text.startswith('\\"', at) else 1  # an unclosed quote: the rest is bare
+    if key.group("sep") == "=" or q is False:
+        lead = _LEADING_REFERENCE.match(text, at)
+        if lead:
+            if not _BARE_TIGHT.match(text, lead.end()):
+                return None  # the value ends with the reference: same terminators as below
+            rest = _BARE_TIGHT.match(text, lead.end())
+            return (at, rest.end() if rest else lead.end())
+        v = _BARE_TIGHT.match(text, at)
+        if v is None or _placeholder_value(v.group(0)):
+            return None
+        return v.span()
+    if ":" in key.group("sep") and _BLOCK.match(text, at):
+        return _block_span(text, key.start(), at)
+    v = _BARE_LOOSE.match(text, at)
+    if v is None:
+        return None
+    value = v.group("v")
+    # "password = getpass()", "token = os.environ[...]", "secret = self.secret": code, not a value.
+    if v.group("after") or _DOTTED_IDENTIFIER.match(value) or _placeholder_value(value):
+        return None
+    return v.span("v") if _mixed(value) else None
+
+
+# A flat list after a secret-named key and ":" or a spaced "=": ``'aesKey': ['…', '…']``,
+# ``"api_key": ["…"]``, ``aes_key = [a, b]`` (Flow 8a2589a5). Each item is a quoted string (plain or
+# JSON-escaped once) or a bare scalar, separated by commas and blanks (line breaks included). Each item's value
+# goes, a quoted one inside its own quotes; a placeholder, a reference or an ellipsis stays. The list is read
+# only when it is flat and well formed: an item that opens a list or an object, a quote that never closes, or
+# anything else where a comma or the closing bracket belongs, leaves the value to the scalar rules (which leave
+# a list after ":"; the long-id shapes may still catch its items). A list cut off by the end of the text is
+# taken as far as it goes. After a tight "=" (``KEY=[…]``) the old rule stands: everything to the next blank.
+# One scan moves forward every turn, so it is linear in its list. Scans of different keys can overlap where a key
+# sits inside a kept item of an earlier list (review rounds 2-4): they then meet the same turn starts (a turn
+# starts after a comma and its blanks, wherever the scan began). What a scan does from a turn start depends only on
+# the text, so every scan in one assignment pass shares a memo of each turn start's outcome (its spans to the end
+# of the list, or None), and a scan that reaches a known start stops there. Every turn start is then scanned once
+# per pass, and each turn reads its own stretch plus a bounded look-ahead (a failed reference attempt, about 200
+# characters), so all the list scans of a pass are linear in the text. The outcome is the one an unshared scan
+# gets: unlike a budget (rounds 2-6), it does not depend on the text's length, so a later pass that shortens the
+# text cannot change a list's outcome on a second redact() (review round 7).
+_LIST_BLANK = re.compile(r"(?:[ \t\r\n]|\\[nrt])*")
+_LIST_SCALAR = re.compile(r"[^\s,\"'\\\[\]{}]+")
+# A bare item kept as is: a reference or placeholder, including the bracketed forms _NOT_A_VALUE knows that
+# _LEADING_REFERENCE does not ("[REDACTED-API-KEY]", with optional stars), so such an item does not make the list
+# fall back and leave its neighbours (found in review).
+_LIST_REFERENCE = re.compile(_LEADING_REFERENCE.pattern + r"|\[REDACTED-[A-Z0-9\-]{1,40}\]\**")
+
+
+def _list_spans(
+    text: str, key: re.Match, memo: Dict[int, Tuple[Optional[List[Tuple[int, int]]], int]]
+):
+    """Spans of the items of a flat list right after ``key``; None when no flat list starts there. ``memo`` is
+    shared by every key of one assignment pass over ``text``: turn start -> (the outcome of the scan that passed
+    it, how many of its spans came before that start)."""
+    at = key.end()
+    if key.group("sep") == "=" or not text.startswith("[", at):
+        return None
+    i = _LIST_BLANK.match(text, at + 1).end()
+    if text.startswith("]", i):
+        return []
+    spans: List[Tuple[int, int]] = []
+    path: List[Tuple[int, int]] = []
+    while True:  # each turn moves i forward, so one scan is linear in its list
+        known = memo.get(i)
+        if known is not None:
+            tail, before = known
+            result = None if tail is None else spans + tail[before:]
+            break
+        path.append((i, len(spans)))
+        if i >= len(text):
+            result = spans  # cut off by the end of the text
+            break
+        q = _quoted(text, i)
+        if q is False:
+            result = None
+            break
+        if q is not None:
+            s, e = q
+            close = e + (2 if text.startswith('\\"', e) else 1)
+        elif text[i] in "\"'" or text.startswith('\\"', i):
+            s = e = close = i + (2 if text[i] == "\\" else 1)  # an empty string: nothing to take
+            close += 2 if text[i] == "\\" else 1
+        else:
+            # A bare placeholder or reference ("[redacted …]") is an item, kept.
+            ref = _LIST_REFERENCE.match(text, i)
+            v = ref or _LIST_SCALAR.match(text, i)
+            if v is None:
+                result = None
+                break
+            s, e = v.span()
+            close = e
+        if e > s and not _placeholder_value(text[s:e]):
+            spans.append((s, e))
+        i = _LIST_BLANK.match(text, close).end()
+        comma = text.startswith(",", i)
+        if comma:
+            i = _LIST_BLANK.match(text, i + 1).end()
+        if i >= len(text):
+            result = spans
+            break
+        if comma and text[i] != "]":
+            continue  # a trailing comma closes the list like the last item
+        result = spans if text[i] == "]" else None
+        break
+    for pos, before in path:
+        memo[pos] = (result, before)
+    return result
+
+
+def _redact_url_passwords(text: str) -> str:
+    """Every scheme://user:password@ password, read to the last "@" of its run. A run is scanned for
+    its last "@" once, however many URLs it holds, so a long run of heads stays linear."""
+    out, pos, run_end, last_at = [], 0, -1, -1
+    for h in _URL_HEAD.finditer(text):
+        start = h.end()
+        if h.start() < pos:
+            continue
+        if start > run_end:
+            run_end = _URL_RUN.match(text, start).end()
+            last_at = text.rfind("@", start, run_end)
+        if last_at <= start:
+            continue
+        pw = text[start:last_at]
+        if _URL_REFERENCE.fullmatch(pw):
+            continue
+        out.append(text[pos:start])
+        out.append(ASSIGNMENT_PLACEHOLDER)
+        pos = last_at
+    if not out:
+        return text
+    out.append(text[pos:])
+    return "".join(out)
+
+
+# A PIN is short and all digits, which the prose rule above would leave ("PIN: 4821", 2026-11-08: a
+# registrar's support PIN was mined). So a PIN name takes a value of 4-12 digits, in any form, and
+# nothing else: "pin: true" and "pin=numpy" are left.
+_PIN_NAME = re.compile(
+    r"(?:^|(?<=[_.\-])|(?<=[a-z0-9])(?=[A-Z]))(?i:pin(?:[_\-]?(?:code|number))?|passcode)$"
+)
+# 4 or more digits, each optionally after one space or "-" ("4821", "1234 5678", "4 8 2 1"),
+# taken whole: a longer run after a PIN name (a card number?) is replaced too, never cut short.
+_PIN_DIGITS = re.compile(r"[0-9](?:[ \-]?[0-9]){3,}(?![0-9A-Za-z])")
+
+# A Bitwarden custom field, {"name": "…", "value": "…", "type": N}: the value's own key says
+# nothing, its sibling "name" does ("API Key", "Recovery PIN"), and type 1 is a hidden field, a
+# secret by the vault's own account. The siblings are looked for in the object around each "value",
+# in any order, compact or pretty-printed (`bw get item --pretty`, jq), and inside a raw JSONL line,
+# where every quote is \". Whitespace runs are two disjoint forms, so they cannot backtrack.
+_WS = r"(?:[ \t\r\n]|\\[nrt])*"
+_VALUE_KEY = re.compile(r'(?P<q>\\?)"value(?P=q)"' + _WS + ":" + _WS)
+_FIELD_NAME = re.compile(
+    r'(?P<q>\\?)"name(?P=q)"'
+    + _WS
+    + ":"
+    + _WS
+    + r'(?P=q)"(?P<fname>(?:[^"\\\n]|\\[^\n]){1,200}?)(?P=q)"'
+)
+_FIELD_HIDDEN = re.compile(r'\\?"type\\?"' + _WS + ":" + _WS + r"1(?![0-9])")
+# How far from a "value" its object's braces are looked for: a field object is small.
+_FIELD_REACH = 1000
+_FIELD_FALLBACK = 300
+_FIELD_NAME_SEP = re.compile(r"[^A-Za-z0-9]+")
+# A vault item's free-text notes often hold what its other fields do not (recovery codes, a PIN,
+# a second password). "notes" is redacted only near "object": "item", before it as `bw get item`
+# prints it or after it as `jq -S` sorts it. Proximity, not containment: a "notes" just after a
+# closed item is redacted too, which over-redacts and never leaks.
+_BW_ITEM = re.compile(r'\\?"object\\?"' + _WS + ":" + _WS + r'\\?"item\\?"')
+_BW_ITEM_WINDOW = 4000
+
+
+def _pin_span(text: str, key: re.Match):
+    at = key.end()
+    q = _quoted(text, at)
+    if q:
+        return q if _PIN_DIGITS.fullmatch(text, q[0], q[1]) else None
+    v = _PIN_DIGITS.match(text, at)
+    return v.span() if v else None
+
+
+def _secret_field(name: str) -> bool:
+    words = _FIELD_NAME_SEP.sub("_", name).strip("_")
+    return bool(_SECRET_NAME.search(words) or _PIN_NAME.search(words))
+
+
+def _structural_quote(text: str, i: int, escaped: bool) -> bool:
+    """Whether the quote at ``i`` opens or closes a string. In JSON a quote after an even run of
+    backslashes does. In a raw JSONL line the object is itself inside a string, so its quotes are
+    written \" and its escaped backslashes \\\\: one there sits after a run of 1, 5, 9 … backslashes
+    (an escaped quote inside it after 3, 7 …, the outer string's own quotes after none)."""
+    j = i
+    while j > 0 and text[j - 1] == "\\":
+        j -= 1
+    run = i - j
+    return run % 4 == 1 if escaped else run % 2 == 0
+
+
+_STRUCTURE = re.compile(r'["{}]')
+
+
+def _plain_quotes(text: str, lo: int, hi: int, escaped: bool):
+    """The structural quotes in text[lo:hi] counted in C, or None when a backslash run there could
+    hide one. Without a doubled backslash every run is 0 or 1 long, so in plain JSON a structural
+    quote is one with no backslash before it, and in a raw JSONL line one with exactly one."""
+    if escaped:
+        if "\\\\" in text[lo:hi]:
+            return None
+        return text.count('\\"', lo, hi)
+    if "\\" in text[lo:hi]:
+        return None
+    return text.count('"', lo, hi)
+
+
+def _brace_left(text: str, at: int, floor: int, escaped: bool) -> int:
+    """The nearest "{" before ``at`` that is outside every string; -1 if none within ``floor``.
+    The usual window is counted in C between brace candidates; one with long backslash runs is
+    walked quote by quote, each run read once. Either way linear in the reach."""
+    # A quote or backslash at the very edge may belong to a run that starts outside the window; it
+    # lies before every brace candidate, so it never counts, and stepping past it keeps C counting
+    # exact.
+    while floor < at and text[floor] in '"\\':
+        floor += 1
+    if _plain_quotes(text, floor, at, escaped) is not None:
+        quotes, end = 0, at
+        lo = text.rfind("{", floor, end)
+        while lo != -1:
+            quotes += _plain_quotes(text, lo, end, escaped)
+            if quotes % 2 == 0:
+                return lo
+            end, lo = lo, text.rfind("{", floor, lo)
+        return -1
+    quotes = 0
+    for i in reversed([m.start() for m in _STRUCTURE.finditer(text, floor, at)]):
+        c = text[i]
+        if c == '"':
+            quotes += _structural_quote(text, i, escaped)
+        elif c == "{" and quotes % 2 == 0:
+            return i
+    return -1
+
+
+def _brace_right(text: str, at: int, ceiling: int, escaped: bool) -> int:
+    if _plain_quotes(text, at, ceiling, escaped) is not None:
+        quotes, start = 0, at
+        hi = text.find("}", start, ceiling)
+        while hi != -1:
+            quotes += _plain_quotes(text, start, hi, escaped)
+            if quotes % 2 == 0:
+                return hi
+            start, hi = hi, text.find("}", hi + 1, ceiling)
+        return -1
+    quotes = 0
+    for m in _STRUCTURE.finditer(text, at, ceiling):
+        i, c = m.start(), m.group()
+        if c == '"':
+            quotes += _structural_quote(text, i, escaped)
+        elif c == "}" and quotes % 2 == 0:
+            return i
+    return -1
+
+
+def _field_siblings(text: str, key_start: int, value_end: int, escaped: bool):
+    """The text of the object around a "value", less the value itself. A brace inside a string is
+    skipped. When no brace closes it within reach, the text within reach on each side stands in:
+    a neighbour's name may then count, which over-redacts and never leaks."""
+    lo = _brace_left(text, key_start, max(0, key_start - _FIELD_REACH), escaped)
+    hi = _brace_right(text, value_end, value_end + _FIELD_REACH, escaped)
+    if lo == -1:
+        lo = max(0, key_start - _FIELD_FALLBACK)
+    if hi == -1:
+        hi = value_end + _FIELD_FALLBACK
+    return text[lo:key_start] + text[value_end:hi]
+
+
+def _secret_names(siblings: str):
+    """None when no "name" sits among the siblings (not a field), else whether any is secret-ish."""
+    names = [m.group("fname") for m in _FIELD_NAME.finditer(siblings)]
+    if not names:
+        return None
+    return any(_secret_field(n) for n in names)
+
+
+def _redact_fields(text: str, wide: bool = False) -> str:
+    if '"value' not in text and 'value\\"' not in text:
+        return text
+    if wide:
+        # Distance aside: any secret-ish name or hidden field anywhere makes every field secret.
+        anywhere = _secret_names(text) or bool(_FIELD_HIDDEN.search(text))
+        if not anywhere:
+            return text
+    # Where a secret-ish name or a hidden type sits, found once: a value with neither within reach
+    # is skipped before any brace walk, so text full of ordinary {"value": …} stays cheap.
+    marks = sorted(
+        [m.start() for m in _FIELD_NAME.finditer(text) if _secret_field(m.group("fname"))]
+        + [m.start() for m in _FIELD_HIDDEN.finditer(text)]
+    )
+    if not marks:
+        return text
+    out, pos = [], 0
+    for m in _VALUE_KEY.finditer(text):
+        if m.start() < pos:
+            continue
+        span = _quoted(text, m.end())
+        if not span:
+            continue  # null, a number, or an unclosed string
+        if not wide:
+            near = bisect.bisect_left(marks, m.start() - _FIELD_REACH)
+            if near == len(marks) or marks[near] > span[1] + _FIELD_REACH:
+                continue
+            close = span[1] + (2 if m.group("q") else 1)
+            siblings = _field_siblings(text, m.start(), close, bool(m.group("q")))
+            secret = _secret_names(siblings)
+            if secret is None:
+                continue  # not a field: {"value": …} alone says nothing
+            if not (secret or _FIELD_HIDDEN.search(siblings)):
+                continue
+        if _placeholder_value(text[span[0] : span[1]]):
+            continue
+        out.append(text[pos : span[0]])
+        out.append(ASSIGNMENT_PLACEHOLDER)
+        pos = span[1]
+    if not out:
+        return text
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _bw_notes(text: str, key: re.Match, items: List[int], wide: bool) -> bool:
+    """Whether a quoted "notes" key sits in a vault item: an "object": "item" marker (``items``,
+    their offsets, found once per pass) near it, or, in the wide pass, anywhere."""
+    after = key.end("name")
+    quoted = text.startswith('"', after) or text.startswith('\\"', after)
+    if key.group("name") != "notes" or not quoted or not items:
+        return False
+    if wide:
+        return True
+    near = bisect.bisect_left(items, key.start() - _BW_ITEM_WINDOW)
+    return near < len(items) and items[near] <= key.end() + _BW_ITEM_WINDOW
+
+
+def _redact_assignments(text: str, wide: bool = False) -> str:
+    if "=" not in text and ":" not in text:
+        return text
+    text = _redact_url_passwords(text)
+    text = _redact_fields(text, wide)
+    items = (
+        [m.start() for m in _BW_ITEM.finditer(text)]
+        if '"notes' in text or 'notes\\"' in text
+        else []
+    )
+    out, pos = [], 0
+    memo: Dict[int, Tuple[Optional[List[Tuple[int, int]]], int]] = {}
+    for k in _KEY.finditer(text):
+        if k.start() < pos:
+            continue
+        name = k.group("name")
+        secret = _SECRET_NAME.search(name) is not None
+        if secret or _bw_notes(text, k, items, wide):
+            spans = _list_spans(text, k, memo) if secret else None
+            if spans is None:
+                span = _value_span(text, k)
+                spans = [span] if span else []
+        elif _PIN_NAME.search(name):
+            span = _pin_span(text, k)
+            spans = [span] if span else []
+        else:
+            continue
+        for start, end in spans:
+            out.append(text[pos:start])
+            out.append(ASSIGNMENT_PLACEHOLDER)
+            pos = end
+    if not out:
+        return text
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def redact_documents(documents):
+    """Documents as a write passes them (a list, a single string, or None), redacted."""
+    patterns()  # a write with nothing to scan still fails on a broken config
+    if documents is None:
+        return None
+    if isinstance(documents, str):
+        return redact(documents)
+    return [redact(d) if isinstance(d, str) else d for d in documents]
+
+
+# A metadata field named for a digest or an id holds one by design (a content hash for dedup): the
+# prefix-free hex shape would replace it and break lookups (test_convo_miner dedup). Only that: a direct value
+# that is ENTIRELY hex, under a key whose whole "_"-suffix names a digest or an id, skips the hex shape.
+# A token-shaped value there (mixed case: no digest is) is still redacted, and so is anything nested.
+_WHOLE_HEX = re.compile(
+    r"[0-9a-fA-F]+(?:[,;][0-9a-fA-F]+)*"
+)  # one digest, or a "," / ";" list of them
+# (a bundle's content_hash joins its conversations' digests with ",": convo_miner)
+_ID_FIELD = re.compile(
+    r"(?i)(?:^|_)(?:hash|sha\d*|digest|ids?|ino|checksum|etag|fingerprint|recipe)\Z"
+)  # \Z, not $: "$" also matches before a final newline ("content_hash\n" is not this key)
+
+
+def _redact_value(value, skip_hex: bool = False):
+    """``value`` with its strings redacted, at any depth; the same object when nothing changed."""
+    if isinstance(value, str):
+        clean = redact(value, skip_hex=skip_hex)
+        return value if clean == value else clean
+    if isinstance(value, dict):
+        out = {
+            k: _redact_value(
+                v,
+                isinstance(k, str)
+                and bool(_ID_FIELD.search(k))
+                and isinstance(v, str)
+                and bool(_WHOLE_HEX.fullmatch(v)),
+            )
+            for k, v in value.items()
+        }
+        return value if all(out[k] is value[k] for k in value) else out
+    if isinstance(value, (list, tuple)):
+        out = [_redact_value(v) for v in value]
+        if all(a is b for a, b in zip(out, value)):
+            return value
+        # A changed tuple comes back as a plain one: a subclass (a namedtuple) may not rebuild
+        # from a single iterable.
+        return tuple(out) if isinstance(value, tuple) else out
+    return value
+
+
+# Identity fields (2026-11-17): a drawer is found again by its source file and its ids. The broad
+# token shape rewrote a project directory segment ("-home-<user>-Projects-<name>") inside source_file,
+# so a re-mine looked for the real path, saw none of the file's stored drawers, and its failed write
+# deleted them. A top-level identity field holding one identifier (no whitespace) skips only the
+# broad shapes: provider keys, configured patterns, codes and named assignments are
+# still replaced (a real secret there is a leak, and identity loses to it). Free text under an
+# id-named key is redacted in full, and so is any other key (an explicit list, never a suffix rule).
+# CHECK palace-secrets scans every value.
+_IDENTITY_FIELD = re.compile(r"source_file|source_path|drawer_id|ids?")
+_ONE_IDENTIFIER = re.compile(r"\S+")
+
+
+def _redact_metadata(meta):
+    if not isinstance(meta, dict):
+        return meta
+    out = {}
+    for k, v in meta.items():
+        if (
+            isinstance(k, str)
+            and _IDENTITY_FIELD.fullmatch(k)
+            and isinstance(v, str)
+            and _ONE_IDENTIFIER.fullmatch(v)
+        ):
+            out[k] = redact(v, skip_shapes=True)
+        else:
+            out[k] = _redact_value({k: v})[k]
+    return meta if all(out[k] is meta[k] for k in meta) else out
+
+
+def redact_metadatas(metadatas):
+    """Metadata as a write passes it (a list of dicts, one dict, or None), its string values
+    redacted. The caller's dicts are never changed in place."""
+    patterns()
+    if metadatas is None:
+        return None
+    if isinstance(metadatas, dict):
+        return _redact_metadata(metadatas)
+    return [_redact_metadata(m) for m in metadatas]
