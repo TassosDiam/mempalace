@@ -550,3 +550,79 @@ def test_a_bearer_token_is_hidden_in_any_case(scheme):
 )
 def test_text_that_only_talks_about_keys_stays(text):
     assert redact(text) == text
+
+
+# ── Values of the environment ────────────────────────────────────────────
+
+
+@pytest.fixture
+def clean_env(monkeypatch):
+    """No secret-named variable of the host's own environment, so the cases set their own."""
+    import os
+
+    from mempalace import redact as module
+
+    for name in list(os.environ):
+        if module._env_secret_name(name):
+            monkeypatch.delenv(name)
+    return monkeypatch
+
+
+@pytest.mark.parametrize(
+    "name", ["GH_TOKEN", "DB_PASSWORD", "STRIPE_SECRET", "OPENAI_API_KEY", "db_pwd", "SENTRY_DSN"]
+)
+def test_an_exported_secret_is_hidden_wherever_it_appears(clean_env, name):
+    value = _rand(12, LOW)
+    clean_env.setenv(name, value)
+    text = f"connected with {value}; the url was https://x.invalid/?k={value}&q=1"
+    out = _settled(text, skip_shapes=True)
+    assert value not in out and out.count(f"[redacted env {name}]") == 2
+
+
+def test_a_value_escaped_in_json_is_hidden_too(clean_env):
+    import json
+
+    value = 'p"ss\\w0rd-' + _rand(6, LOW)
+    clean_env.setenv("APP_PASSWORD", value)
+    out = _settled(json.dumps({"stdout": f"pw is {value}"}))
+    assert json.dumps(value)[1:-1] not in out and "[redacted env APP_PASSWORD]" in out
+
+
+def test_a_variable_set_later_counts_too(clean_env):
+    value = _rand(12, LOW)
+    assert redact(f"x {value}") == f"x {value}"
+    clean_env.setenv("LATE_TOKEN", value)
+    assert redact(f"x {value}") == "x [redacted env LATE_TOKEN]"
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("SHORT_TOKEN", "a1b2c3d"),
+        ("DULL_TOKEN", "aaaabbbbaaaabbbb"),
+        ("SSH_AUTH_SOCK", "/run/user/1000/keyring/ssh"),
+        ("XAUTHORITY", "/run/user/1000/xauth_Ab12Cd"),
+        ("SIGNING_KEY_FILE", "/home/user/keys/signing.pem"),
+        ("XDG_SECRET_HOME", "/home/user/.secrets"),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+        ("KEYBOARD_LAYOUT", "us-intl-alt"),
+        ("PWD", "/home/user/project"),
+    ],
+)
+def test_a_variable_that_is_not_a_secret_is_left_alone(clean_env, name, value):
+    clean_env.setenv(name, value)
+    text = f"value: {value} end"
+    assert redact(text) == text
+
+
+def test_an_env_placeholder_with_a_long_name_survives_every_later_pass(clean_env):
+    value = _rand(14, LOW)
+    clean_env.setenv("ANTHROPIC_API_KEY_PROD2026", value)
+    out = _settled(f"key={value} and '{value}'")
+    assert out.count("[redacted env ANTHROPIC_API_KEY_PROD2026]") == 2
+
+
+def test_env_values_scale_linearly(clean_env):
+    for i in range(40):
+        clean_env.setenv(f"SVC{i}_TOKEN", _rand(16, LOW))
+    _scales_linearly(lambda n: "plain words and numbers 12345 " * n, 400)

@@ -63,6 +63,8 @@ def _make_canaries() -> dict[str, Canary]:
     password = _random(24)
     # Lower case and digits only: no shape rule takes it, only its name does.
     loose = _random(24, string.ascii_lowercase + string.digits)
+    # Exported to the process: no shape and no name beside it, so only its value is known.
+    exported = _random(24, string.ascii_lowercase + string.digits)
     pem_lines = [_random(64) for _ in range(4)] + [_random(24)]
     pem = (
         "-----BEGIN OPENSSH "
@@ -77,6 +79,7 @@ def _make_canaries() -> dict[str, Canary]:
         "assignment": Canary("assignment", "DB_PASSWORD=" + password, (password,)),
         "loose": Canary("loose", "password: " + loose, (loose,)),
         "pem": Canary("pem", pem, tuple(pem_lines)),
+        "env": Canary("env", "the deploy ran with " + exported, (exported,)),
     }
 
 
@@ -170,7 +173,9 @@ def _make_env(tmp_path: Path, monkeypatch, *, redact: bool) -> SweepEnv:
 
     invalidate_graph_cache()
 
-    env = SweepEnv(tmp_path, home, inputs, config_dir, palace, _make_canaries())
+    canaries = _make_canaries()
+    monkeypatch.setenv("CANARY_DEPLOY_TOKEN", canaries["env"].runs[0])
+    env = SweepEnv(tmp_path, home, inputs, config_dir, palace, canaries)
     env._kg = kg  # closed by the fixture
     return env
 
@@ -484,3 +489,10 @@ def test_the_sweep_finds_the_secrets_with_redaction_off(path, make_sweep_env):
     PATHS[path](env)
     leaks = env.sweep() + getattr(env, "payload_leaks", [])
     assert leaks, f"{path}: nothing found with redaction off, so the sweep proves nothing"
+
+
+def test_the_exported_value_reaches_disk_with_redaction_off(make_sweep_env):
+    # Only the environment gives this canary away, so the sweep must see it when nothing redacts.
+    env = make_sweep_env(redact=False)
+    PATHS["mcp_diary"](env)
+    assert any(name == "env" for _file, name in env.sweep())

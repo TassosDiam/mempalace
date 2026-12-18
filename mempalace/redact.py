@@ -80,8 +80,10 @@ comments below record what each rule was written for in that fork.
 from __future__ import annotations
 
 import bisect
+import functools
 import hashlib
 import itertools
+import json
 import logging
 import os
 import re
@@ -372,7 +374,7 @@ class SecretPatternsUnavailable(RuntimeError):
 # A placeholder this module wrote. Every pass matches it first and keeps it as it is, so a later
 # pass never rewrites an earlier one's work, and redaction is idempotent even when a configured
 # pattern would match its hex.
-_PLACEHOLDER = r"\[redacted (?:[a-z]+ sha256:[0-9a-f]{8}|custom|code|assignment)\]"
+_PLACEHOLDER = r"\[redacted (?:[a-z]+ sha256:[0-9a-f]{8}|custom|code|assignment|env [A-Za-z_][A-Za-z0-9_]{0,80})\]"
 
 Pass = Tuple[re.Pattern, List[str]]
 
@@ -756,7 +758,7 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     passes = patterns()
     if not text:
         return text
-    clean = text
+    clean = _redact_env(text)
     for combined, kinds in passes:
 
         def replace(m: re.Match, kinds=kinds) -> str:
@@ -957,6 +959,89 @@ def _redact_codes(text: str) -> str:
         return text
     out.append(text[pos:])
     return "".join(out)
+
+
+# --- Values of this process's environment ------------------------------------------------------
+# A secret exported to the session (GH_TOKEN, an API key, a database password) has its exact value
+# known here, whatever its shape: wherever that value appears, it becomes [redacted env NAME]. The
+# name stays, so the text still says which secret stood there, and no hash of the value is given,
+# since it may be guessable. Only variables whose name says secret are read (KEY, TOKEN, SECRET,
+# PASSWORD, PWD, DSN and the like, as a word of the name), and only values of 8+ characters with
+# 5+ different ones, so a short or repetitive value cannot take unrelated text. Names that only
+# look like it (SSH_AUTH_SOCK, XAUTHORITY, PWD itself, *_PATH, *_DIR, *_FILE, XDG_*, DBUS_*) are
+# skipped. The secret names are found again whenever the set of names changes, and their values
+# are read on every call, so a variable set or changed later counts too. Only exported values are
+# seen: one that sits only in a .env file is left to the named-value pass. A JSON-escaped copy of a
+# value is taken too.
+_ENV_SECRET_WORD = re.compile(
+    r"(?:^|_)(?:API_?KEY|KEY|TOKEN|SECRET|PASS|PASSWD|PASSWORD|PASSPHRASE|PWD|CREDENTIALS?|AUTH|PAT"
+    r"|DSN)(?:_|$)|PASSWORD|SECRET|TOKEN",
+    re.IGNORECASE,
+)
+_ENV_NOT_SECRET = re.compile(
+    r"PWD|OLDPWD|SSH_AUTH_SOCK|XAUTHORITY|SESSION_MANAGER|(?:XDG|DBUS)_\w*|\w*_(?:PATH|DIR|FILE|SOCK)",
+    re.IGNORECASE,
+)
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,80}")
+_ENV_MIN_LENGTH, _ENV_MIN_DISTINCT = 8, 5
+_env_lock = threading.Lock()
+_env_cache: Dict[str, Any] = {"all": None, "names": (), "items": None, "pass": None}
+
+
+@functools.lru_cache(maxsize=4096)
+def _env_secret_name(name: str) -> bool:
+    return (
+        _ENV_NAME.fullmatch(name) is not None
+        and _ENV_NOT_SECRET.fullmatch(name) is None
+        and _ENV_SECRET_WORD.search(name) is not None
+    )
+
+
+def _env_pass() -> Optional[Tuple[re.Pattern, Dict[str, str]]]:
+    """The exported secrets' values as one pattern, and each value's variable name."""
+    every_name = tuple(os.environ)
+    with _env_lock:
+        known = _env_cache["all"] == every_name
+        secret_names = _env_cache["names"]
+    if not known:
+        secret_names = tuple(sorted(name for name in every_name if _env_secret_name(name)))
+        with _env_lock:
+            _env_cache["all"], _env_cache["names"] = every_name, secret_names
+    items = []
+    for name in secret_names:
+        value = os.environ.get(name)
+        if value and len(value) >= _ENV_MIN_LENGTH and len(set(value)) >= _ENV_MIN_DISTINCT:
+            items.append((name, value))
+    items = tuple(items)
+    with _env_lock:
+        if _env_cache["items"] == items:
+            return _env_cache["pass"]
+    names: Dict[str, str] = {}
+    for name, value in items:
+        for form in (value, json.dumps(value)[1:-1]):
+            names.setdefault(form, name)
+    built = None
+    if names:
+        # Longest first, so a value that holds another is taken whole.
+        values = "|".join(re.escape(v) for v in sorted(names, key=len, reverse=True))
+        built = re.compile(f"(?P<keep>{_PLACEHOLDER})|{values}"), names
+    with _env_lock:
+        _env_cache["items"], _env_cache["pass"] = items, built
+    return built
+
+
+def _redact_env(text: str) -> str:
+    built = _env_pass()
+    if built is None:
+        return text
+    combined, names = built
+
+    def replace(m: re.Match) -> str:
+        if m.group("keep") is not None:
+            return m.group(0)
+        return f"[redacted env {names[m.group(0)]}]"
+
+    return combined.sub(replace, text)
 
 
 # --- HTTP credentials ---------------------------------------------------------------------------
