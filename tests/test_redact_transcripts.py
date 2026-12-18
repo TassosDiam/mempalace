@@ -104,17 +104,7 @@ def test_the_tail_of_a_key_whose_begin_line_was_cut_is_redacted():
         assert not _leaks(line, out, window=8), line[:6]
 
 
-@pytest.mark.parametrize(
-    "keep",
-    [
-        pytest.param(
-            12, marks=pytest.mark.xfail(strict=True, reason="rule for a cut token comes later")
-        ),
-        16,
-        24,
-        30,
-    ],
-)
+@pytest.mark.parametrize("keep", [12, 16, 24, 30])
 def test_a_token_cut_short_by_the_command_limit_leaves_little(keep):
     # The command is cut at 200 characters, keeping "ghp_" and ``keep`` characters of the body.
     prefix = "x" * (200 - len("ghp_") - keep - 1) + " "

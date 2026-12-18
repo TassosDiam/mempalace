@@ -288,6 +288,13 @@ DEFAULT_PATTERNS: Dict[str, str] = {
     "google": r"AIza[0-9A-Za-z_-]{35}|GOCSPX-[0-9A-Za-z_-]{24,}",
     # No word boundary: a raw JSONL line holds a literal "\n" escape right before the token.
     "notion": r"ntn_[A-Za-z0-9]{40,}|secret_[A-Za-z0-9]{43}(?![A-Za-z0-9])",
+    # A token a length limit cut short: a mined transcript cuts a Bash command at 200 characters and
+    # adds "...", and an unknown tool's output at 2048 bytes. The rest of the token is gone, so no
+    # rule above matches, and what is left still narrows the key down: a provider prefix, 4 or more
+    # characters of its alphabet, and the ellipsis right after them. The prefix alone stays.
+    "cut": r"(?<![A-Za-z0-9_-])(?:sk-ant-|sk-(?:proj|svcacct|admin|do)-|sk-(?!(?:ant|proj|svcacct|admin|do)-)"
+    r"|gh[pousr]_|github_pat_"
+    r"|xox[abposre]-|xapp-|AKIA|ASIA|AIza|GOCSPX-|ntn_)[A-Za-z0-9_-]{4,}(?=\.\.\.|…)",
     # A signed JWT (2026-11-09: Home Assistant long-lived tokens, printed bare, were mined). The
     # header is compact JSON from a library, so it starts "eyJ"; the payload is any base64url JSON
     # object, so it starts "e" ("eyJ", "e30" for {}, "ewo" for pretty JSON). Each part is bounded,

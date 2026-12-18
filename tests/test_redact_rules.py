@@ -211,3 +211,51 @@ def test_pem_tails_scale_linearly():
     _scales_linearly(lambda n: f"-----END {_LABEL}-----\n" * n, 500)
     _scales_linearly(lambda n: ("A" * 64 + "\n") * n + "x y\n" + f"-----END {_LABEL}-----", 500)
     _scales_linearly(lambda n: ("A" * 64 + "\n" + f"-----END {_LABEL}-----\n") * n, 300)
+
+
+# ── Tokens cut short by a length limit ───────────────────────────────────
+
+_PREFIXES = [
+    "sk-" + "ant-api03-",
+    "sk-" + "proj-",
+    "sk-",
+    "gh" + "p_",
+    "gh" + "s_",
+    "github" + "_pat_",
+    "xo" + "xb-",
+    "xa" + "pp-",
+    "AK" + "IA",
+    "AI" + "za",
+    "GOC" + "SPX-",
+    "nt" + "n_",
+]
+
+
+@pytest.mark.parametrize("prefix", _PREFIXES)
+@pytest.mark.parametrize("kept", [4, 12, 30])
+@pytest.mark.parametrize("cut", ["...", "…", "... [truncated, 5120 chars]"])
+def test_a_token_cut_by_a_length_limit_is_hidden(prefix, kept, cut):
+    alphabet = string.ascii_uppercase + string.digits if prefix.startswith("AK") else None
+    partial = _rand(kept, alphabet) if alphabet else _rand(kept)
+    text = f"[Bash] git push https://{'x' * 120} {prefix}{partial}{cut}"
+    out = _settled(text, skip_shapes=True)
+    assert partial not in out and f"{prefix}{partial[:4]}" not in out
+    assert out.endswith(cut) and "[redacted" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A classic token starts with ghp_... and a fine-grained one with github_pat_...",
+        "Keys look like sk-... or sk-ant-...",
+        "AKIA... is an access key id; ASIA... a temporary one.",
+        "the task-list... and risk-free... stay",
+    ],
+)
+def test_a_prefix_with_nothing_after_it_stays(text):
+    assert redact(text) == text
+
+
+def test_cut_tokens_scale_linearly():
+    _scales_linearly(lambda n: "ghp_abcd " * n, 2000)
+    _scales_linearly(lambda n: ("sk-" + "a" * 50 + " ") * n, 400)
