@@ -93,13 +93,17 @@ def _wal_log(operation: str, params: dict, result: dict = None):
             safe_params[k] = f"[REDACTED {len(v)} chars]" if isinstance(v, str) else "[REDACTED]"
         else:
             safe_params[k] = v
-    entry = {
-        "timestamp": utc_now_iso(),
-        "operation": operation,
-        "params": safe_params,
-        "result": result,
-    }
     try:
+        # Secrets in any other value (a KG subject, a metadata dict, an error) are replaced too.
+        # A detector that cannot load leaves the line unwritten, never written unscanned.
+        from .redact_gates import redact_value
+
+        entry = {
+            "timestamp": utc_now_iso(),
+            "operation": operation,
+            "params": redact_value(safe_params),
+            "result": redact_value(result),
+        }
         # Dir setup shares the append's exception handler below: any WAL
         # failure is logged and non-fatal, never crashing the tool call.
         _ensure_wal()
@@ -126,12 +130,14 @@ def _wal_result(operation: str, result: dict):
     append-only discipline, same redaction of sensitive keys, same non-fatal
     error contract.
     """
-    entry = {
-        "timestamp": utc_now_iso(),
-        "operation": operation,
-        "result": result,
-    }
     try:
+        from .redact_gates import redact_value
+
+        entry = {
+            "timestamp": utc_now_iso(),
+            "operation": operation,
+            "result": redact_value(result),
+        }
         _ensure_wal()
         fd = os.open(str(_WAL_FILE), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as f:

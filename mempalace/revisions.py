@@ -63,7 +63,12 @@ def append_drawer_revisions(palace_path: str, revisions) -> list[str]:
     revision_ids = []
     lines = []
     recorded_at = utc_now_iso()
+    from .redact_gates import redact_metadatas, redact_text
+
     for drawer_id, content, metadata in revisions:
+        # A drawer stored before secrets were redacted keeps them in its old text; the journal
+        # does not copy them.
+        content, metadata = redact_text(content), redact_metadatas(metadata or {})
         revision_id = uuid4().hex
         revision_ids.append(revision_id)
         record = {

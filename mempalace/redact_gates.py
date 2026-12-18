@@ -81,14 +81,6 @@ def redact_text(text):
     return _redact.redact(text)
 
 
-def redact_value(value):
-    """``value`` with its strings redacted at any depth; the same object when nothing changed."""
-    if not enabled():
-        return value
-    _redact.patterns()
-    return _redact._redact_value(value)
-
-
 # ── Metadata keys ────────────────────────────────────────────────────────
 
 # Keys a lookup filters on or an identity is read from. A value under one of them that is a
@@ -104,6 +96,7 @@ LOOKUP_KEYS = frozenset(
         "agent",
         "agent_name",
         "drawer_id",
+        "drawer_ids",
         "entry_id",
         "hall",
         "id",
@@ -123,21 +116,46 @@ LOOKUP_KEYS = frozenset(
 _ONE_IDENTIFIER = re.compile(r"\S+")
 
 
+def _lookup_string(value: str) -> str:
+    if _ONE_IDENTIFIER.fullmatch(value):
+        return _redact.redact(value, skip_shapes=True)
+    return _redact.redact(value)
+
+
+def _keyed(key, value):
+    """``value`` found under ``key``, redacted by that key's rule, at any depth."""
+    if isinstance(value, str):
+        if key in LOOKUP_KEYS:
+            return _lookup_string(value)
+        # A digest or an id by name keeps its hex (a content hash for dedup).
+        skip_hex = bool(_redact._ID_FIELD.search(key) and _redact._WHOLE_HEX.fullmatch(value))
+        return _redact.redact(value, skip_hex=skip_hex)
+    if isinstance(value, dict):
+        out = {k: _keyed(k if isinstance(k, str) else "", v) for k, v in value.items()}
+        return value if all(out[k] is value[k] for k in value) else out
+    if isinstance(value, (list, tuple)):
+        # Items of a list keep the key they sit under ("ids": [...] is a list of identifiers).
+        out = [_keyed(key, v) for v in value]
+        if all(a is b for a, b in zip(out, value)):
+            return value
+        # A changed tuple comes back as a plain one: a subclass may not rebuild from one iterable.
+        return tuple(out) if isinstance(value, tuple) else out
+    return value
+
+
+def redact_value(value):
+    """``value`` with its strings redacted at any depth, each by the rule of the key it sits
+    under (``LOOKUP_KEYS``); the same object when nothing changed."""
+    if not enabled():
+        return value
+    _redact.patterns()
+    return _keyed("", value)
+
+
 def _redact_metadata(meta):
     if not isinstance(meta, dict):
         return meta
-    out = {}
-    for key, value in meta.items():
-        if (
-            isinstance(key, str)
-            and key in LOOKUP_KEYS
-            and isinstance(value, str)
-            and _ONE_IDENTIFIER.fullmatch(value)
-        ):
-            out[key] = _redact.redact(value, skip_shapes=True)
-        else:
-            out[key] = _redact._redact_value({key: value})[key]
-    return meta if all(out[k] is meta[k] for k in meta) else out
+    return _keyed("", meta)
 
 
 def redact_documents(documents):

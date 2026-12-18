@@ -57,6 +57,14 @@ from .timeutil import utc_now_iso, utc_now_z
 
 logger = logging.getLogger(__name__)
 
+
+def _redact_kg(kg, *values):
+    """Each string value with ``<private>`` spans and secrets redacted, as ``add_triple`` stores
+    it. An entity's id is its name, so a fact is found again only by the same redacted text."""
+    cfg = getattr(kg, "_config", None)
+    return tuple(redact_private_text(v, config=cfg) if isinstance(v, str) else v for v in values)
+
+
 DEFAULT_KG_PATH = paths.legacy_knowledge_graph_path()
 _MIN_ENTITY_CANDIDATE_LEN = 3
 
@@ -702,6 +710,7 @@ class KnowledgeGraph:
         obj = redact_private_text(obj, config=cfg)
         if isinstance(source_closet, str):
             source_closet = redact_private_text(source_closet, config=cfg)
+        (predicate,) = _redact_kg(self, predicate)
 
         valid_from = sanitize_iso_temporal(valid_from, "valid_from")
         valid_to = sanitize_iso_temporal(valid_to, "valid_to")
@@ -831,6 +840,7 @@ class KnowledgeGraph:
         Returns the number of active triples that were ended. ``0`` means no
         active fact matched, so nothing changed.
         """
+        subject, predicate, obj = _redact_kg(self, subject, predicate, obj)
         pred = predicate.lower().replace(" ", "_")
         ended = sanitize_iso_temporal(ended or date.today().isoformat(), "ended")
 
@@ -904,6 +914,9 @@ class KnowledgeGraph:
             boundary = at
         boundary = sanitize_iso_temporal(boundary, "at")
 
+        subject, predicate, old_obj, new_obj, source_closet = _redact_kg(
+            self, subject, predicate, old_obj, new_obj, source_closet
+        )
         pred = predicate.lower().replace(" ", "_")
 
         with self._lock, self._write_txn() as conn:
@@ -1012,6 +1025,7 @@ class KnowledgeGraph:
         else:
             boundary = at
         boundary = sanitize_iso_temporal(boundary, "at")
+        predicate, obj = _redact_kg(self, predicate, obj)
         pred = str(predicate).lower().replace(" ", "_")
 
         with self._lock, self._write_txn() as conn:

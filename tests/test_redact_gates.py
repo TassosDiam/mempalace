@@ -401,3 +401,82 @@ def test_a_broken_config_fails_a_gate_even_with_nothing_to_scan(_config):
         redact_text("")
     with pytest.raises(SecretPatternsUnavailable):
         redact_documents(None)
+
+
+# ── Store gates outside the collections ───────────────────────────────────
+
+
+def test_the_knowledge_graph_stores_no_secret_and_finds_its_facts_again(tmp_path):
+    import sqlite3
+
+    from mempalace.knowledge_graph import KnowledgeGraph
+
+    db = tmp_path / "kg.sqlite3"
+    kg = KnowledgeGraph(db_path=str(db))
+    try:
+        kg.add_triple("staging deploy", f"uses {FAKE['aws']}", FAKE["github"])
+        kg.supersede("staging deploy", f"uses {FAKE['aws']}", FAKE["github"], FAKE["slack"])
+        # The raw values reach the facts the redacted ones were stored as.
+        assert kg.invalidate("staging deploy", f"uses {FAKE['aws']}", FAKE["slack"]) == 1
+        triple = kg.add_triple("ops", "holds", "nothing yet")
+        assert kg.rewrite(triple, "holds", FAKE["google"]) is not None
+    finally:
+        kg.close()
+    conn = sqlite3.connect(str(db))
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        dump = "\n".join(conn.iterdump())
+    finally:
+        conn.close()
+    for value in (FAKE["aws"], FAKE["github"], FAKE["slack"], FAKE["google"]):
+        assert value not in dump
+
+
+def test_the_wal_line_holds_no_secret_and_keeps_its_lookup_keys(tmp_path, monkeypatch):
+    import json
+
+    from mempalace import wal
+
+    wal_file = tmp_path / "wal" / "write_log.jsonl"
+    monkeypatch.setattr(wal, "_WAL_FILE", wal_file)
+    monkeypatch.setattr(wal, "_WAL_INITIALIZED_DIR", None)
+    source = "/home/user/.claude/projects/-home-user-Work-MyProject2026/9f1c2Ab7Kq3x.jsonl"
+    wal._wal_log(
+        "kg_add",
+        {
+            "subject": FAKE["github"],
+            "metadata": {"source_file": source, "note": f"key {FAKE['aws']}"},
+            "drawer_ids": ["Ab12Cd34Ef56Gh78Ij90Kl"],
+        },
+    )
+    wal._wal_result("kg_add", {"success": False, "error": f"rejected {FAKE['slack']}"})
+    text = wal_file.read_text()
+    for value in (FAKE["github"], FAKE["aws"], FAKE["slack"]):
+        assert value not in text
+    first = json.loads(text.splitlines()[0])
+    assert first["params"]["metadata"]["source_file"] == source
+    assert first["params"]["drawer_ids"] == ["Ab12Cd34Ef56Gh78Ij90Kl"]
+
+
+def test_the_wal_writes_nothing_when_the_detector_cannot_load(tmp_path, monkeypatch, _config):
+    from mempalace import wal
+
+    wal_file = tmp_path / "wal" / "write_log.jsonl"
+    monkeypatch.setattr(wal, "_WAL_FILE", wal_file)
+    monkeypatch.setattr(wal, "_WAL_INITIALIZED_DIR", None)
+    (_config / "config.json").write_text('{"secret_patterns": ["("]}')
+    wal._wal_log("kg_add", {"subject": FAKE["github"]})
+    assert not wal_file.exists() or FAKE["github"] not in wal_file.read_text()
+
+
+def test_the_revision_journal_holds_no_secret(tmp_path):
+    from mempalace.revisions import append_drawer_revisions, revisions_path
+
+    palace = tmp_path / "palace"
+    palace.mkdir()
+    append_drawer_revisions(
+        str(palace), [("d1", f"old text with {FAKE['github']}", {"note": FAKE["aws"]})]
+    )
+    text = revisions_path(str(palace)).read_text()
+    assert FAKE["github"] not in text and FAKE["aws"] not in text
+    assert "[redacted github sha256:" in text
