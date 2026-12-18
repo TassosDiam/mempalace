@@ -715,3 +715,41 @@ def test_env_names_and_ignores_are_read_from_the_config(clean_env, _config):
     )
     out = redact(f"{a} {b} {c}")
     assert out == f"[redacted env APP_CONFIG_BLOB] [redacted env ACME_UPLINK] {c}"
+
+
+# ── Cost on mixed text ───────────────────────────────────────────────────
+
+
+def _mixed(size: int) -> str:
+    import json
+
+    rng = random.Random(9)
+    words = (
+        "the deploy failed so we fixed the loader and reran the tests after the migration".split()
+    )
+
+    def prose():
+        return " ".join(rng.choice(words) for _ in range(60)) + ".\n"
+
+    def record():
+        sha = "".join(rng.choices(HEX, k=64))
+        return json.dumps({"type": "tool_result", "content": prose(), "sha256": sha}) + "\n"
+
+    def bash():
+        lines = [f"→ ok src/module_{i}.py ({rng.randint(1, 999)} ms)" for i in range(20)]
+        return "\n".join(lines) + "\n→ ... [40 lines omitted] ...\n"
+
+    def blob():
+        return "".join(rng.choices(B64, k=400)) + "\n"
+
+    parts, total = [], 0
+    while total < size:
+        part = rng.choice((prose, record, bash, blob))()
+        parts.append(part)
+        total += len(part)
+    return "".join(parts)[:size]
+
+
+def test_mixed_text_scales_linearly():
+    # Prose, JSON records with hashes, Bash output and base64 blobs: every pass gets work.
+    _scales_linearly(_mixed, 16_000)
