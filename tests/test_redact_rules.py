@@ -470,3 +470,83 @@ def test_a_second_pass_takes_no_hash_beside_a_redacted_key():
     text = f"--private-key 0x{key} {'x' * 40} 0x{tx}\ntx 0x{tx} done"
     out = _settled(text)
     assert key not in out and out.endswith(f"\ntx 0x{tx} done")
+
+
+# ── Cases from an earlier upstream detector ──────────────────────────────
+# A closed upstream proposal redacted private keys and tokens in mined chunks. Its cases, rebuilt
+# from its description: each is a shape that real transcripts hold.
+
+_PKCS8 = "PRIVATE" + " KEY"
+
+
+def _pkcs8(lines: int = 12):
+    body = [_rand(64, B64) for _ in range(lines)] + [_rand(20, B64) + "=="]
+    return f"-----BEGIN {_PKCS8}-----\n" + "\n".join(body) + f"\n-----END {_PKCS8}-----\n", body
+
+
+def test_a_pkcs8_key_with_no_label_is_one_placeholder():
+    pem, body = _pkcs8()
+    out = _settled(pem, skip_shapes=True)
+    assert out.startswith("[redacted pem sha256:") and out.count("[redacted") == 1
+    assert all(_hidden(line, out) for line in body)
+
+
+def test_a_pem_key_cut_before_its_end_line_is_redacted():
+    pem, body = _pkcs8()
+    cut = "\n".join(pem.split("\n")[:6])
+    out = _settled(cut, skip_shapes=True)
+    assert all(_hidden(line, out) for line in body[:5])
+
+
+@pytest.mark.parametrize("nesting", [1, 2])
+def test_a_service_account_key_in_json_is_redacted_and_its_siblings_stay(nesting):
+    import json
+
+    pem, body = _pkcs8()
+    account = {
+        "type": "service_account",
+        "project_id": "demo-project-123",
+        "private_key_id": _rand(40, HEX),
+        "private_key": pem,
+        "client_email": "bot@demo-project-123.iam.gserviceaccount.com",
+    }
+    text = json.dumps(account)
+    for _ in range(nesting - 1):
+        text = json.dumps({"type": "tool_result", "content": text})
+    out = _settled(text, skip_shapes=True)
+    assert all(_hidden(line, out) for line in body)
+    assert "bot@demo-project-123.iam.gserviceaccount.com" in out
+    assert "demo-project-123" in out and "service_account" in out
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "xo" + "xb-" + "1234567890-" + "0987654321-" + "Ab1" * 8,
+        "xo" + "xp-" + "1234567890-" + "Ab1" * 9,
+        "xa" + "pp-" + "1-" + "A0123BCDE-" + "4567890123-" + "ab12" * 8,
+    ],
+)
+def test_slack_tokens_are_hidden(token):
+    out = _settled(f"SLACK_TOKEN is {token} for the bot", skip_shapes=True)
+    assert token not in out and "[redacted slack sha256:" in out
+
+
+@pytest.mark.parametrize("scheme", ["Bearer", "BEARER", "bearer"])
+def test_a_bearer_token_is_hidden_in_any_case(scheme):
+    token = _rand(32)
+    out = _settled(f"curl -H 'Authorization: {scheme} {token}' https://x.invalid", skip_shapes=True)
+    assert token not in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"-----BEGIN {_PKCS8}----- is the first line of a PKCS#8 file.",
+        "Use your private key to sign; never paste the private_key field into a chat.",
+        "A Slack bot token starts with xoxb- and an app token with xapp-.",
+        "The service account JSON has type, project_id, private_key and client_email fields.",
+    ],
+)
+def test_text_that_only_talks_about_keys_stays(text):
+    assert redact(text) == text
