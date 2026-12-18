@@ -2123,4 +2123,13 @@ def run_hook(hook_name: str, harness: str):
         print(f"Unknown hook: {hook_name}", file=sys.stderr)
         sys.exit(1)
 
-    handler(data, harness)
+    from .redact import SecretPatternsUnavailable
+
+    try:
+        handler(data, harness)
+    except SecretPatternsUnavailable:
+        # The secret detector could not load, and every write needs it, so nothing was saved.
+        # Say so once, with no content, and let the session go on: no output is "continue".
+        _log(
+            f"WARNING: {hook_name}: secret redaction is unavailable; nothing saved. Fix config.json"
+        )

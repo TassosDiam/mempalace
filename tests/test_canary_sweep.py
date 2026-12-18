@@ -496,3 +496,47 @@ def test_the_exported_value_reaches_disk_with_redaction_off(make_sweep_env):
     env = make_sweep_env(redact=False)
     PATHS["mcp_diary"](env)
     assert any(name == "env" for _file, name in env.sweep())
+
+
+# ── Fail closed ───────────────────────────────────────────────────────────
+
+
+def _break_the_detector(env: SweepEnv) -> None:
+    settings = json.loads((env.config_dir / "config.json").read_text())
+    settings["secret_patterns"] = ["("]  # does not compile
+    (env.config_dir / "config.json").write_text(json.dumps(settings))
+
+
+@pytest.mark.parametrize("path", list(PATHS))
+def test_nothing_reaches_disk_when_the_detector_cannot_load(path, make_sweep_env):
+    env = make_sweep_env()
+    _break_the_detector(env)
+    try:
+        PATHS[path](env)
+    except Exception:
+        pass  # the write was refused; what matters is what reached the disk
+    assert env.sweep() + getattr(env, "payload_leaks", []) == []
+
+
+def test_the_hook_ends_normally_when_the_detector_cannot_load(make_sweep_env, monkeypatch, capsys):
+    import io
+
+    from mempalace import hooks_cli
+
+    env = make_sweep_env()
+    _break_the_detector(env)
+    transcript = env.write_input(
+        "hook/broken.jsonl",
+        json.dumps({"message": {"role": "user", "content": f"deploy: {env.all_secrets()}"}}) + "\n",
+    )
+    stdin = json.dumps({"session_id": "broken", "transcript_path": str(transcript)})
+    monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+    with (
+        patch("mempalace.hooks_cli._ingest_transcript"),
+        patch("mempalace.hooks_cli._maybe_auto_ingest"),
+    ):
+        hooks_cli.run_hook("session-end", "claude-code")
+    log = (env.config_dir / "hook_state" / "hook.log").read_text()
+    assert "secret redaction is unavailable" in log
+    assert env.sweep() == []
+    assert "secret redaction" not in capsys.readouterr().out

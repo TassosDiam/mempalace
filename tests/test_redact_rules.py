@@ -626,3 +626,92 @@ def test_env_values_scale_linearly(clean_env):
     for i in range(40):
         clean_env.setenv(f"SVC{i}_TOKEN", _rand(16, LOW))
     _scales_linearly(lambda n: "plain words and numbers 12345 " * n, 400)
+
+
+# ── Settings ─────────────────────────────────────────────────────────────
+
+
+def _settings(config_dir, **values):
+    import json
+
+    (config_dir / "config.json").write_text(json.dumps(values))
+
+
+GITHUB = "gh" + "p_" + "Q7" * 18
+TOKEN_SHAPED = "Zq8xW2vT7" * 3
+MD5 = "9e107d9d372bb6826bd81d3542a419d6"
+
+
+def test_every_rule_is_on_by_default():
+    out = redact(f"{GITHUB} {TOKEN_SHAPED} {MD5}")
+    assert GITHUB not in out and TOKEN_SHAPED not in out and MD5 not in out
+
+
+def test_a_shape_rule_turned_off_leaves_its_shape_and_the_rest_redacts(_config):
+    _settings(_config, secret_rules_off=["token", "hex"])
+    out = redact(f"{GITHUB} {TOKEN_SHAPED} {MD5}")
+    assert GITHUB not in out and TOKEN_SHAPED in out and MD5 in out
+
+
+def test_the_named_value_rule_can_be_turned_off_alone(_config):
+    value = _rand(12, LOW)
+    _settings(_config, secret_rules_off=["assignment"])
+    out = redact(f"DB_PASSWORD={value}\nAuthorization: Bearer {value}")
+    assert f"DB_PASSWORD={value}" in out and "Bearer [redacted" in out
+
+
+def test_every_rule_name_can_be_turned_off(_config):
+    from mempalace.redact import rule_names
+
+    _settings(_config, secret_rules_off=sorted(rule_names()))
+    text = f"export TOKEN={GITHUB}"
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"secret_rules_off": ["tokens"]},
+        {"secret_rules_off": "token"},
+        {"secret_rules_off": [""]},
+        {"secret_env_names": "MY_VAR"},
+        {"secret_env_ignore": [1]},
+        {"secret_patterns": ["("]},
+    ],
+)
+def test_a_setting_that_cannot_be_used_stops_every_redaction(_config, settings):
+    from mempalace.redact import SecretPatternsUnavailable
+
+    _settings(_config, **settings)
+    value = _rand(20)
+    with pytest.raises(SecretPatternsUnavailable) as raised:
+        redact(f"text holding {value}")
+    assert value not in str(raised.value)
+
+
+def test_a_setting_change_is_read_without_a_restart(_config):
+    _settings(_config, secret_rules_off=["hex"])
+    assert redact(MD5) == MD5
+    _settings(_config, secret_rules_off=[], note="changed")
+    assert redact(MD5) != MD5
+
+
+def test_env_values_can_be_turned_off(clean_env, _config):
+    value = _rand(12, LOW)
+    clean_env.setenv("GH_TOKEN", value)
+    _settings(_config, secret_env=False)
+    assert redact(f"x {value}") == f"x {value}"
+    _settings(_config, secret_env="maybe")
+    assert redact(f"x {value}") == "x [redacted env GH_TOKEN]"
+
+
+def test_env_names_and_ignores_are_read_from_the_config(clean_env, _config):
+    a, b, c = _rand(12, LOW), _rand(12, LOW), _rand(12, LOW)
+    clean_env.setenv("APP_CONFIG_BLOB", a)
+    clean_env.setenv("ACME_UPLINK", b)
+    clean_env.setenv("PUBLIC_KEY", c)
+    _settings(
+        _config, secret_env_names=["APP_CONFIG_BLOB", "ACME_*"], secret_env_ignore=["PUBLIC_KEY"]
+    )
+    out = redact(f"{a} {b} {c}")
+    assert out == f"[redacted env APP_CONFIG_BLOB] [redacted env ACME_UPLINK] {c}"

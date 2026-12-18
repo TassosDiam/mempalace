@@ -80,6 +80,7 @@ comments below record what each rule was written for in that fork.
 from __future__ import annotations
 
 import bisect
+import fnmatch
 import functools
 import hashlib
 import itertools
@@ -88,7 +89,7 @@ import logging
 import os
 import re
 import threading
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Tuple
 
 from .bip39_words import BIP39_ENGLISH
 
@@ -396,7 +397,7 @@ def _pass(pairs: List[Tuple[str, str]]) -> Pass:
         raise SecretPatternsUnavailable(f"secret pattern does not combine: {exc}") from exc
 
 
-def _compile(extra: Tuple[str, ...]) -> List[Pass]:
+def _compile(extra: Tuple[str, ...], off: FrozenSet[str] = frozenset()) -> List[Pass]:
     """The passes, in order: every built-in shape in one, then one per configured pattern.
     Built-ins go first so a configured pattern that overlaps a provider token cannot take only
     part of it; one pass per configured pattern keeps their group names apart."""
@@ -415,17 +416,19 @@ def _compile(extra: Tuple[str, ...]) -> List[Pass]:
             raise SecretPatternsUnavailable(
                 f"secret pattern {pattern!r} uses a numbered group reference; name the group"
             )
-    return [_pass(list(DEFAULT_PATTERNS.items()))] + [_pass([("custom", p)]) for p in extra]
+    defaults = [(kind, p) for kind, p in DEFAULT_PATTERNS.items() if kind not in off]
+    return ([_pass(defaults)] if defaults else []) + [_pass([("custom", p)]) for p in extra]
 
 
-_SHAPE_PASS: Optional[Pass] = None
+_SHAPE_PASSES: Dict[FrozenSet[str], Optional[Pass]] = {}
 
 
-def _shape_pass() -> Pass:
-    global _SHAPE_PASS
-    if _SHAPE_PASS is None:
-        _SHAPE_PASS = _pass(list(SHAPE_PATTERNS.items()))
-    return _SHAPE_PASS
+def _shape_pass(off: FrozenSet[str] = frozenset()) -> Optional[Pass]:
+    """The shape kinds that are on, as one pass; None when every one is off."""
+    if off not in _SHAPE_PASSES:
+        kinds = [(kind, p) for kind, p in SHAPE_PATTERNS.items() if kind not in off]
+        _SHAPE_PASSES[off] = _pass(kinds) if kinds else None
+    return _SHAPE_PASSES[off]
 
 
 # Every prefix-free shape needs a run of 17+ characters of the secret alphabet (quoted 17+, token 20+, hex 32+):
@@ -676,11 +679,15 @@ def _redact_letters(text: str) -> str:
     return _LETTERS.sub(replace, text)
 
 
-def _redact_shapes(text: str, skip_hex: bool = False) -> str:
+def _redact_shapes(text: str, skip_hex: bool = False, off: FrozenSet[str] = frozenset()) -> str:
     if not _SHAPE_HINT.search(text):
         return text
-    text = _redact_encoded(text, skip_hex)
-    combined, kinds = _shape_pass()
+    if "encoded" not in off:
+        text = _redact_encoded(text, skip_hex)
+    shapes = _shape_pass(off)
+    if shapes is None:
+        return text if "token" in off else _redact_letters(text)
+    combined, kinds = shapes
 
     def replace(m: re.Match) -> str:
         if m.group("_mprkeep") is not None:
@@ -692,11 +699,53 @@ def _redact_shapes(text: str, skip_hex: bool = False) -> str:
             return m.group(0)
         return _placeholder(kind, m.group(0))
 
-    return _redact_letters(combined.sub(replace, text))
+    text = combined.sub(replace, text)
+    # The letters rule writes token placeholders, so "token" turns it off too.
+    return text if "token" in off else _redact_letters(text)
 
 
 _lock = threading.Lock()
-_cache: Dict[str, Any] = {"key": None, "patterns": None}
+_cache: Dict[str, Any] = {"key": None, "patterns": None, "settings": None}
+
+# The passes that write [redacted assignment] or [redacted code] go by their own names here, so one can
+# be turned off without the others; "assignment" is the named-value pass (NAME=value, URL passwords,
+# "key value" pairs). Every placeholder kind is a rule name too ("token" also turns off the letters
+# rule, which writes token placeholders).
+_PASS_RULES = frozenset(
+    {
+        "assignment",
+        "code",
+        "encoded",
+        "env",
+        "ethkey",
+        "http",
+        "k8s",
+        "mnemonic",
+        "netrc",
+        "webhook",
+    }
+)
+
+
+def rule_names() -> FrozenSet[str]:
+    """Every name ``secret_rules_off`` accepts."""
+    return frozenset(DEFAULT_PATTERNS) | frozenset(SHAPE_PATTERNS) | _PASS_RULES
+
+
+class _Settings(NamedTuple):
+    """What config.json says beside secret_patterns (see ``_load``)."""
+
+    off: FrozenSet[str] = frozenset()
+    env: bool = True
+    env_names: Tuple[str, ...] = ()
+    env_ignore: Tuple[str, ...] = ()
+
+
+def _string_list(config: Dict[str, Any], key: str) -> Tuple[str, ...]:
+    raw = config.get(key, [])
+    if not isinstance(raw, list) or not all(isinstance(v, str) and v for v in raw):
+        raise SecretPatternsUnavailable(f"{key} must be a list of non-empty strings")
+    return tuple(raw)
 
 
 def _stat_sig(path: str) -> Optional[Tuple[int, ...]]:
@@ -717,28 +766,48 @@ def _config_signature() -> Tuple[str, Optional[Tuple[int, ...]]]:
     return path, _stat_sig(path)
 
 
-def _load() -> List[Pass]:
+def _load() -> Tuple[List[Pass], _Settings]:
     from .config import MempalaceConfig
 
     config = MempalaceConfig()
     if getattr(config, "_file_config_state", "read") in ("unread", "unparsed"):
         raise SecretPatternsUnavailable("palace config unreadable; secret_patterns unknown")
-    raw = config._file_config.get("secret_patterns", [])
-    if not isinstance(raw, list) or not all(isinstance(p, str) and p for p in raw):
-        raise SecretPatternsUnavailable("secret_patterns must be a list of non-empty strings")
-    return _compile(tuple(raw))
+    file_config = config._file_config
+    extra = _string_list(file_config, "secret_patterns")
+    off = frozenset(_string_list(file_config, "secret_rules_off"))
+    unknown = sorted(off - rule_names())
+    if unknown:
+        raise SecretPatternsUnavailable(
+            f"secret_rules_off names unknown rules {unknown}; known: {sorted(rule_names())}"
+        )
+    from .config import parse_bool
+
+    env = parse_bool(file_config.get("secret_env"))
+    settings = _Settings(
+        off=off,
+        # A value that is not a boolean leaves it on, as redact_secrets does.
+        env=True if env is None else env,
+        env_names=_string_list(file_config, "secret_env_names"),
+        env_ignore=_string_list(file_config, "secret_env_ignore"),
+    )
+    return _compile(extra, off), settings
 
 
-def patterns() -> List[Pass]:
-    """The compiled patterns, re-read when the config file changes. A config that cannot be read,
-    or a pattern that does not compile, fails closed: every call raises until it is fixed."""
+def _state() -> Tuple[List[Pass], _Settings]:
     key = _config_signature()
     with _lock:
         if _cache["key"] != key:
             _cache["key"] = None  # a failed reload leaves no compiled patterns
-            _cache["patterns"] = _load()
+            _cache["patterns"], _cache["settings"] = _load()
             _cache["key"] = key
-        return _cache["patterns"]
+        return _cache["patterns"], _cache["settings"]
+
+
+def patterns() -> List[Pass]:
+    """The compiled patterns, re-read when the config file changes. A config that cannot be read,
+    a pattern that does not compile, or a setting of the wrong type fails closed: every call
+    raises until it is fixed."""
+    return _state()[0]
 
 
 def _placeholder(kind: str, value: str) -> str:
@@ -755,10 +824,13 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     names a digest or an id (a content hash for dedup); every other rule still applies.
     ``skip_shapes=True`` skips the broad prefix-free shapes (token, hex, quoted) and nothing else; it is
     used only for one identifier in an identity metadata field (``_redact_metadata``)."""
-    passes = patterns()
+    passes, settings = _state()
     if not text:
         return text
-    clean = _redact_env(text)
+    off = settings.off
+    clean = text
+    if settings.env and "env" not in off:
+        clean = _redact_env(clean, settings.env_names, settings.env_ignore)
     for combined, kinds in passes:
 
         def replace(m: re.Match, kinds=kinds) -> str:
@@ -768,13 +840,17 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
             return _placeholder(kind, m.group(0))
 
         clean = combined.sub(replace, clean)
-    clean = _redact_pem_tails(clean)
-    clean = _redact_codes(clean)
-    clean = _redact_http_credentials(clean)
-    clean = _redact_k8s_secrets(clean)
-    clean = _redact_netrc(clean)
-    clean = _redact_mnemonics(clean)
-    clean = _redact_hex_keys(clean)
+    for rule, rewrite in (
+        ("pem", _redact_pem_tails),
+        ("code", _redact_codes),
+        ("http", _redact_http_credentials),
+        ("k8s", _redact_k8s_secrets),
+        ("netrc", _redact_netrc),
+        ("mnemonic", _redact_mnemonics),
+        ("ethkey", _redact_hex_keys),
+    ):
+        if rule not in off:
+            clean = rewrite(clean)
     # Named values are judged partly by distance (a field's braces, a vault item's marker), and
     # replacing one value moves its neighbours closer. Each pass only adds placeholders (one is
     # never replaced), so passes repeat until nothing changes. A cascade that has not settled by
@@ -792,18 +868,21 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     # match a placeholder (``password=\[redacted assignment\]``) takes it on a second call; that holds on the scalar
     # rule as much as on lists (review round 9), and is why configured patterns are kept to a credential's shape.
     for _ in range(_LATE_ROUNDS):
-        for _ in range(_ASSIGNMENT_PASSES):
-            again = _redact_assignments(clean)
-            if again == clean:
-                break
-            clean = again
-        else:
-            clean = _redact_assignments(clean, wide=True)
+        if "assignment" not in off:
+            for _ in range(_ASSIGNMENT_PASSES):
+                again = _redact_assignments(clean)
+                if again == clean:
+                    break
+                clean = again
+            else:
+                clean = _redact_assignments(clean, wide=True)
         settled = clean
-        clean = _redact_bare_key_values(clean)
-        clean = _redact_webhook_ids(clean)
+        if "assignment" not in off:
+            clean = _redact_bare_key_values(clean)
+        if "webhook" not in off:
+            clean = _redact_webhook_ids(clean)
         if not skip_shapes:
-            clean = _redact_shapes(clean, skip_hex)
+            clean = _redact_shapes(clean, skip_hex, off)
         if clean == settled:
             break
     return text if clean == text else clean
@@ -989,22 +1068,30 @@ _env_cache: Dict[str, Any] = {"all": None, "names": (), "items": None, "pass": N
 
 
 @functools.lru_cache(maxsize=4096)
-def _env_secret_name(name: str) -> bool:
-    return (
-        _ENV_NAME.fullmatch(name) is not None
-        and _ENV_NOT_SECRET.fullmatch(name) is None
-        and _ENV_SECRET_WORD.search(name) is not None
-    )
+def _env_secret_name(name: str, extra: Tuple[str, ...] = (), ignore: Tuple[str, ...] = ()) -> bool:
+    """Whether ``name`` holds a secret: by its words, or because ``secret_env_names`` lists it
+    (a name or a glob); ``secret_env_ignore`` wins over both."""
+    if _ENV_NAME.fullmatch(name) is None:
+        return False  # it could not be named in a placeholder
+    if any(fnmatch.fnmatchcase(name, glob) for glob in ignore):
+        return False
+    if any(fnmatch.fnmatchcase(name, glob) for glob in extra):
+        return True
+    return _ENV_NOT_SECRET.fullmatch(name) is None and _ENV_SECRET_WORD.search(name) is not None
 
 
-def _env_pass() -> Optional[Tuple[re.Pattern, Dict[str, str]]]:
+def _env_pass(
+    extra: Tuple[str, ...] = (), ignore: Tuple[str, ...] = ()
+) -> Optional[Tuple[re.Pattern, Dict[str, str]]]:
     """The exported secrets' values as one pattern, and each value's variable name."""
-    every_name = tuple(os.environ)
+    every_name = (tuple(os.environ), extra, ignore)
     with _env_lock:
         known = _env_cache["all"] == every_name
         secret_names = _env_cache["names"]
     if not known:
-        secret_names = tuple(sorted(name for name in every_name if _env_secret_name(name)))
+        secret_names = tuple(
+            sorted(name for name in every_name[0] if _env_secret_name(name, extra, ignore))
+        )
         with _env_lock:
             _env_cache["all"], _env_cache["names"] = every_name, secret_names
     items = []
@@ -1030,8 +1117,8 @@ def _env_pass() -> Optional[Tuple[re.Pattern, Dict[str, str]]]:
     return built
 
 
-def _redact_env(text: str) -> str:
-    built = _env_pass()
+def _redact_env(text: str, extra: Tuple[str, ...] = (), ignore: Tuple[str, ...] = ()) -> str:
+    built = _env_pass(extra, ignore)
     if built is None:
         return text
     combined, names = built
