@@ -616,3 +616,118 @@ def test_nothing_is_sent_to_a_hub_when_the_detector_cannot_load(monkeypatch, _co
         hub.call_tool("mempalace_add_drawer", {"content": FAKE["slack"]})
     assert sent == []
     assert sent_nothing(raised.value)
+
+
+# ── Store gates: logstream, the daemon's queue, tunnels ───────────────────
+
+
+def _sqlite_dump(path) -> str:
+    import sqlite3
+
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return "\n".join(conn.iterdump())
+    finally:
+        conn.close()
+
+
+def test_the_logstream_stores_no_secret_and_keeps_its_routing(tmp_path):
+    import hashlib
+
+    from mempalace.logstream import Logstream
+
+    db = tmp_path / "logstream.sqlite3"
+    ls = Logstream(db_path=str(db))
+    artifact = ls.put_artifact(
+        "note", f"export AWS_ACCESS_KEY_ID={FAKE['aws']}\n", "Ab12Cd34Ef56Gh78Ij90"
+    )
+    event = ls.append_event(
+        "status",
+        "project/MyProjectRepo2026Final",
+        "general",
+        "Ab12Cd34Ef56Gh78Ij90",
+        topic="deploy-Zq8xW2vT7xW2vT7xW2",
+        body=f"pushed with {FAKE['github']}",
+        metadata={"note": FAKE["slack"], "source_file": "/srv/My Work/Ab12Cd34Ef56Gh78Ij90.txt"},
+        artifact_ids=[artifact["id"]],
+    )
+    stored = ls.get_artifact(artifact["id"])
+    assert "[redacted aws sha256:" in stored["content"]
+    assert stored["sha256"] == hashlib.sha256(stored["content"].encode("utf-8")).hexdigest()
+    (listed,) = ls.list_events(topic="deploy-Zq8xW2vT7xW2vT7xW2")
+    assert listed["id"] == event["id"]
+    assert listed["stream"] == "project/MyProjectRepo2026Final"
+    assert listed["from_agent"] == "Ab12Cd34Ef56Gh78Ij90"
+    dump = _sqlite_dump(db)
+    for value in (FAKE["aws"], FAKE["github"], FAKE["slack"]):
+        assert value not in dump
+    assert "/srv/My Work/Ab12Cd34Ef56Gh78Ij90.txt" in dump
+
+
+def test_the_daemon_queue_stores_no_secret_and_keeps_the_paths_it_runs(tmp_path):
+    from mempalace import daemon
+
+    palace = tmp_path / "palace"
+    palace.mkdir()
+    store = daemon.QueueStore(daemon.queue_path(str(palace)))
+    folder = "/home/user/My Work/Ab12Cd34Ef56Gh78Ij90Kl"
+    job = store.enqueue(
+        "mcp_tool",
+        {
+            "name": "mempalace_diary_write",
+            "arguments": {"agent_name": "claude", "entry": f"key {FAKE['github']}"},
+            "dir": folder,
+            "files": [folder + "/notes.md"],
+        },
+    )
+    claimed = store.claim_next()
+    assert claimed.id == job.id
+    assert claimed.payload["dir"] == folder
+    assert claimed.payload["files"] == [folder + "/notes.md"]
+    assert FAKE["github"] not in repr(claimed.payload)
+    store.finish(
+        job.id,
+        state="failed",
+        result={"echo": FAKE["aws"]},
+        error={"message": f"refused {FAKE['slack']}"},
+    )
+    dump = _sqlite_dump(daemon.queue_path(str(palace)))
+    for value in (FAKE["github"], FAKE["aws"], FAKE["slack"]):
+        assert value not in dump
+
+
+def test_a_finished_job_is_recorded_even_when_the_detector_cannot_load(tmp_path, _config):
+    from mempalace import daemon
+
+    palace = tmp_path / "palace"
+    palace.mkdir()
+    store = daemon.QueueStore(daemon.queue_path(str(palace)))
+    job = store.enqueue("sweep", {"target": "/srv/x"})
+    store.claim_next()
+    (_config / "config.json").write_text('{"secret_patterns": ["("]}')
+    finished = store.finish(job.id, state="succeeded", result={"echo": FAKE["aws"]})
+    assert finished.state == "succeeded"
+    assert FAKE["aws"] not in _sqlite_dump(daemon.queue_path(str(palace)))
+
+
+def test_a_tunnel_label_holds_no_secret(tmp_path, monkeypatch):
+    from mempalace import palace_graph
+
+    tunnel_file = tmp_path / "tunnels.json"
+    monkeypatch.setattr(palace_graph, "_get_tunnel_file", lambda *a, **kw: str(tunnel_file))
+    monkeypatch.setattr(palace_graph, "_legacy_tunnel_file", lambda: str(tmp_path / "legacy.json"))
+    palace_graph.create_tunnel("wa", "r1", "wb", "r1", label=f"uses {FAKE['github']}", kind="topic")
+    text = tunnel_file.read_text()
+    assert FAKE["github"] not in text and "[redacted github sha256:" in text
+
+
+def test_a_path_key_keeps_a_token_shaped_folder_even_with_spaces():
+    from mempalace.redact_gates import LOOKUP_KEYS, PATH_KEYS, redact_value
+
+    assert PATH_KEYS <= LOOKUP_KEYS
+    folder = "/home/user/My Work/Ab12Cd34Ef56Gh78Ij90Kl"
+    value = {"source": folder, "files": [folder + "/a b.md"]}
+    assert redact_value(value) is value
+    leaked = {"dir": f"/tmp/{FAKE['github']}/x y"}
+    assert FAKE["github"] not in repr(redact_value(leaked))

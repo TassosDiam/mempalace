@@ -221,6 +221,21 @@ class Job:
     attempts: int
 
 
+def _redacted_outcome(value):
+    """A job's result or error with its secrets redacted, as the queue stores it.
+
+    A job that already ran must still be recorded as finished, or the next start would run it
+    again: when the detector cannot load, the outcome is withheld instead of raising.
+    """
+    from .redact import SecretPatternsUnavailable
+    from .redact_gates import redact_value
+
+    try:
+        return redact_value(value)
+    except SecretPatternsUnavailable:
+        return {"withheld": "secret redaction is unavailable"} if value else value
+
+
 class QueueStore:
     def __init__(self, path: Path):
         self.path = path
@@ -359,7 +374,11 @@ class QueueStore:
         dedupe_key: str | None = None,
         priority: int = 0,
     ) -> Job:
-        payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        from .redact_gates import redact_value
+
+        # The queue keeps a job for days and the worker runs it as stored, so secrets are
+        # redacted here; paths and ids keep their shape (mempalace.redact_gates.PATH_KEYS).
+        payload_json = json.dumps(redact_value(payload), ensure_ascii=False, sort_keys=True)
         with self._lock, self._connect() as conn:
             if dedupe_key:
                 row = conn.execute(
@@ -493,6 +512,7 @@ class QueueStore:
         # not re-run). The conditional UPDATE makes the worker's finish a no-op in
         # that window instead of relying on process-exit timing.
         where = "WHERE id = ?" + (" AND state = 'running'" if only_if_running else "")
+        result, error = _redacted_outcome(result), _redacted_outcome(error)
         with self._lock, self._connect() as conn:
             conn.execute(
                 f"""
@@ -552,7 +572,7 @@ class QueueStore:
                   AND (? IS NULL OR started_at = ?)
                 """,
                 (
-                    json.dumps(error or {}, ensure_ascii=False) if error else None,
+                    json.dumps(_redacted_outcome(error), ensure_ascii=False) if error else None,
                     job_id,
                     claimed_started_at,
                     claimed_started_at,

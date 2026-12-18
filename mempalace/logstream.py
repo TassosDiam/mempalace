@@ -750,6 +750,30 @@ class Logstream:
         ``artifact_ids`` must reference already-stored artifacts; unknown
         ids are rejected so readers never see a dangling reference.
         """
+        from .redact_gates import redact_value
+
+        # Secrets are redacted before the limits are checked, so they bound what is stored.
+        # Routing fields go by the key table, so a filter redacted the same way still matches.
+        routing = redact_value(
+            {
+                "stream": stream,
+                "room": room,
+                "topic": topic,
+                "from_agent": from_agent,
+                "to_agent": to_agent,
+                "correlation_id": correlation_id,
+                "branch": branch,
+                "base_commit": base_commit,
+                "status": status,
+                "body": body,
+                "metadata": metadata,
+            }
+        )
+        stream, room, topic = routing["stream"], routing["room"], routing["topic"]
+        from_agent, to_agent = routing["from_agent"], routing["to_agent"]
+        correlation_id, branch = routing["correlation_id"], routing["branch"]
+        base_commit, status = routing["base_commit"], routing["status"]
+        body, metadata = routing["body"], routing["metadata"]
         type = _sanitize_event_type(type)
         stream = _sanitize_routing(stream, "stream")
         room = _sanitize_routing(room, "room")
@@ -869,6 +893,14 @@ class Logstream:
         if not isinstance(kind, str) or kind not in ARTIFACT_KINDS:
             allowed = ", ".join(sorted(ARTIFACT_KINDS))
             raise ValueError(f"kind={kind!r} is not one of: {allowed}")
+        from .redact_gates import redact_value
+
+        # Redacted before the size check and the digest: both describe what is stored.
+        redacted = redact_value(
+            {"created_by": created_by, "content": content, "metadata": metadata}
+        )
+        created_by, content = redacted["created_by"], redacted["content"]
+        metadata = redacted["metadata"]
         created_by = _sanitize_routing(created_by, "created_by")
         if not isinstance(content, str) or not content:
             raise ValueError("content must be a non-empty string")

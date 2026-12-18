@@ -83,8 +83,8 @@ def redact_text(text):
 
 # ── The key table ────────────────────────────────────────────────────────
 
-# One table for drawer metadata, MCP tool arguments, WAL lines and the daemon's queue: a value
-# is judged by the name of the key it sits under.
+# One table for drawer metadata, MCP tool arguments, WAL lines, logstream metadata and the
+# daemon's queue: a value is judged by the name of the key it sits under.
 #
 # Keys a lookup filters on or an identity is read from. A value under one of them that is a
 # single identifier (no whitespace) skips only the prefix-free shapes (token, hex, quoted,
@@ -92,7 +92,7 @@ def redact_text(text):
 # and rewriting it breaks every later lookup by it. Provider keys, PEM blocks, URL passwords,
 # named assignments and configured patterns are still replaced there: a real secret in an
 # identity field is a leak, and the identity loses to it. A value with whitespace in it gets
-# every rule. Any key not listed gets every rule. Values that are a digest or an id by name
+# every rule, except under ``PATH_KEYS``. Any key not listed gets every rule. Values that are a digest or an id by name
 # keep their hex (see ``mempalace.redact``).
 LOOKUP_KEYS = frozenset(
     {
@@ -115,7 +115,22 @@ LOOKUP_KEYS = frozenset(
         "source_dir",
         "source_file",
         "source_path",
+        "topic",
         "wing",
+        # logstream metadata it writes itself
+        "ack_of",
+        # daemon jobs (the worker runs them as stored)
+        "backend",
+        "dir",
+        "explicit_palace",
+        "files",
+        "idempotency_key",
+        "name",
+        "palace_path",
+        "related_drawer_id",
+        "root",
+        "source_adapter",
+        "target",
         # tool arguments that name or address something
         "artifact_id",
         "artifact_ids",
@@ -166,6 +181,25 @@ LOOKUP_KEYS = frozenset(
     }
 )
 
+# Lookup keys whose value is a file system path: it skips the prefix-free shapes even with
+# whitespace in it, which is part of a directory name, not free text. Mining, sweeping and
+# syncing open these paths, so a rewritten one would point at nothing.
+PATH_KEYS = frozenset(
+    {
+        "dir",
+        "explicit_palace",
+        "files",
+        "palace_path",
+        "project_dir",
+        "root",
+        "source",
+        "source_dir",
+        "source_file",
+        "source_path",
+        "target",
+    }
+)
+
 # Tool arguments that carry content or free text: every rule, at any depth. Listed so that a
 # test can prove every argument of every tool was decided; an argument missing from all three
 # sets is treated as content.
@@ -189,7 +223,6 @@ CONTENT_ARGUMENTS = frozenset(
         "query",
         "source_closet",
         "subject",
-        "topic",
     }
 )
 
@@ -219,8 +252,8 @@ SCALAR_ARGUMENTS = frozenset(
 _ONE_IDENTIFIER = re.compile(r"\S+")
 
 
-def _lookup_string(value: str) -> str:
-    if _ONE_IDENTIFIER.fullmatch(value):
+def _lookup_string(key: str, value: str) -> str:
+    if key in PATH_KEYS or _ONE_IDENTIFIER.fullmatch(value):
         return _redact.redact(value, skip_shapes=True)
     return _redact.redact(value)
 
@@ -229,7 +262,7 @@ def _keyed(key, value):
     """``value`` found under ``key``, redacted by that key's rule, at any depth."""
     if isinstance(value, str):
         if key in LOOKUP_KEYS:
-            return _lookup_string(value)
+            return _lookup_string(key, value)
         # A digest or an id by name keeps its hex (a content hash for dedup).
         skip_hex = bool(_redact._ID_FIELD.search(key) and _redact._WHOLE_HEX.fullmatch(value))
         return _redact.redact(value, skip_hex=skip_hex)

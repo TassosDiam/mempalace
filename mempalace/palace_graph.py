@@ -822,12 +822,13 @@ def create_tunnel(
             raise ValueError(f"Target room '{target_room}' does not exist in wing '{target_wing}'")
 
     tunnel_id = _canonical_tunnel_id(source_wing, source_room, target_wing, target_room)
+    from .redact_gates import redact_text
 
     tunnel = {
         "id": tunnel_id,
         "source": {"wing": source_wing, "room": source_room},
         "target": {"wing": target_wing, "room": target_room},
-        "label": label,
+        "label": redact_text(label),
         "kind": kind,
         "created_at": utc_now_iso(),
     }
