@@ -480,6 +480,14 @@ class BaseCollection(ABC):
     # Chroma retains omitted metadata fields on upsert; replacing backends do not.
     upsert_merges_metadata = False
 
+    def __init_subclass__(cls, **kwargs):
+        # Every backend's writes redact secrets before they run, so no caller can skip them
+        # (mempalace.redact_gates).
+        super().__init_subclass__(**kwargs)
+        from ..redact_gates import wrap_collection_writes
+
+        wrap_collection_writes(cls)
+
     @abstractmethod
     def add(
         self,

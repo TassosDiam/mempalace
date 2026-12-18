@@ -99,6 +99,7 @@ def _split_unchanged(collection, batch: list, prior: Optional[dict] = None) -> t
     every drawer of the batch already stored, as read before any write.
     """
     from ..backends.embedding_wrapper import _metadata_title
+    from ..redact_gates import redact_row
 
     existing = collection.get(
         ids=[drawer_id for drawer_id, _, _ in batch],
@@ -115,6 +116,10 @@ def _split_unchanged(collection, batch: list, prior: Optional[dict] = None) -> t
     merges = getattr(collection, "upsert_merges_metadata", False) is True
     rows, unchanged = [], []
     for drawer_id, doc, meta in batch:
+        # Compared as the collection will store it: a stored row had its secrets
+        # redacted, so the raw text would never match and every re-mine would
+        # re-embed it and journal a revision.
+        doc, meta = redact_row(doc, meta)
         old_doc, old_meta = stored.get(drawer_id, (None, {}))
         if merges:
             meta = {**dict.fromkeys(set(old_meta) - set(meta)), **meta}

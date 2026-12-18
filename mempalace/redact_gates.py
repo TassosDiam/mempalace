@@ -1,0 +1,232 @@
+"""Where the secret detector runs: every door content comes in by, and every store it lands in.
+
+:mod:`mempalace.redact` decides what a secret looks like; this module decides where it is
+applied. Two layers use the same detector:
+
+* Entry gates run on whole text before anything cuts it into chunks, hashes it, embeds it,
+  derives entities or closet lines from it, or forwards it to another process. A chunk
+  boundary can split a key in two, and a piece of a key matches no rule.
+* Store gates run inside each store, so a caller added later cannot skip them. Every
+  backend collection's ``add``, ``upsert`` and ``update`` redact their documents and the
+  string values of their metadata before the backend sees them
+  (:func:`wrap_collection_writes`).
+
+A placeholder is never matched again, so text that passes both layers is redacted once.
+
+``redact_secrets`` in ``config.json``, or ``MEMPALACE_REDACT_SECRETS`` in the environment,
+turns every gate off when false. It is on by default, and a value that is not a boolean
+leaves it on. When it is on and the patterns cannot be loaded (an unreadable config, a
+configured pattern that does not compile), the write raises
+:class:`~mempalace.redact.SecretPatternsUnavailable` rather than store text unscanned.
+"""
+
+from __future__ import annotations
+
+import functools
+import inspect
+import os
+import re
+import threading
+from typing import Any, Optional, Tuple
+
+from . import redact as _redact
+
+# ── On or off ────────────────────────────────────────────────────────────
+
+_ENV_TOGGLE = "MEMPALACE_REDACT_SECRETS"
+_toggle_lock = threading.Lock()
+_toggle_cache: dict = {"key": None, "on": True}
+
+
+def _parse_toggle(value: Any) -> Optional[bool]:
+    from .config import parse_bool
+
+    return parse_bool(value)
+
+
+def enabled() -> bool:
+    """Whether the gates redact. Read again whenever the config file or the variable changes."""
+    env = os.environ.get(_ENV_TOGGLE)
+    if env is not None and env.strip():
+        parsed = _parse_toggle(env)
+        return True if parsed is None else parsed
+    key = _redact._config_signature()
+    with _toggle_lock:
+        if _toggle_cache["key"] == key:
+            return _toggle_cache["on"]
+    from .config import MempalaceConfig
+
+    config = MempalaceConfig()
+    parsed = _parse_toggle(config._file_config.get("redact_secrets"))
+    on = True if parsed is None else parsed
+    with _toggle_lock:
+        _toggle_cache["key"] = key
+        _toggle_cache["on"] = on
+    return on
+
+
+# ── Text ─────────────────────────────────────────────────────────────────
+
+
+def redact_text(text):
+    """``text`` with every secret replaced; anything that is not a string comes back as it is.
+
+    When the gates are on, the patterns load even for an empty or non-string value, so a
+    broken config fails every write, not only the ones with something to scan."""
+    if not enabled():
+        return text
+    _redact.patterns()
+    if not isinstance(text, str) or not text:
+        return text
+    return _redact.redact(text)
+
+
+def redact_value(value):
+    """``value`` with its strings redacted at any depth; the same object when nothing changed."""
+    if not enabled():
+        return value
+    _redact.patterns()
+    return _redact._redact_value(value)
+
+
+# ── Metadata keys ────────────────────────────────────────────────────────
+
+# Keys a lookup filters on or an identity is read from. A value under one of them that is a
+# single identifier (no whitespace) skips only the prefix-free shapes (token, hex, quoted,
+# encoded, letters): a directory segment, a session id or a wing slug can look like a token,
+# and rewriting it breaks every later lookup by it. Provider keys, PEM blocks, URL passwords,
+# named assignments and configured patterns are still replaced there: a real secret in an
+# identity field is a leak, and the identity loses to it. Any key not listed gets every rule.
+# Values that are a digest or an id by name keep their hex (see ``mempalace.redact``).
+LOOKUP_KEYS = frozenset(
+    {
+        "added_by",
+        "agent",
+        "agent_name",
+        "drawer_id",
+        "entry_id",
+        "hall",
+        "id",
+        "ids",
+        "ingest_mode",
+        "extract_mode",
+        "parent_drawer_id",
+        "parent_entry_id",
+        "room",
+        "session_id",
+        "source_dir",
+        "source_file",
+        "source_path",
+        "wing",
+    }
+)
+_ONE_IDENTIFIER = re.compile(r"\S+")
+
+
+def _redact_metadata(meta):
+    if not isinstance(meta, dict):
+        return meta
+    out = {}
+    for key, value in meta.items():
+        if (
+            isinstance(key, str)
+            and key in LOOKUP_KEYS
+            and isinstance(value, str)
+            and _ONE_IDENTIFIER.fullmatch(value)
+        ):
+            out[key] = _redact.redact(value, skip_shapes=True)
+        else:
+            out[key] = _redact._redact_value({key: value})[key]
+    return meta if all(out[k] is meta[k] for k in meta) else out
+
+
+def redact_documents(documents):
+    """Documents as a write passes them (a list, one string, or None), redacted."""
+    if not enabled():
+        return documents
+    _redact.patterns()
+    if documents is None:
+        return None
+    if isinstance(documents, str):
+        return _redact.redact(documents)
+    return [_redact.redact(d) if isinstance(d, str) and d else d for d in documents]
+
+
+def redact_metadatas(metadatas):
+    """Metadata as a write passes it (a list of dicts, one dict, or None), its string values
+    redacted. The caller's dicts are never changed in place."""
+    if not enabled():
+        return metadatas
+    _redact.patterns()
+    if metadatas is None:
+        return None
+    if isinstance(metadatas, dict):
+        return _redact_metadata(metadatas)
+    return [_redact_metadata(m) for m in metadatas]
+
+
+def redact_row(document, metadata) -> Tuple[Any, Any]:
+    """One drawer row as the store gate will write it, for comparing with what is stored."""
+    return redact_documents(document), redact_metadatas(metadata)
+
+
+# ── Store gate: collections ──────────────────────────────────────────────
+
+# The writes every collection redacts. The two guarded writes are Chroma's: the embedding
+# wrapper hands them the batch directly when it has to compare metadata before publishing.
+COLLECTION_WRITES = (
+    "add",
+    "upsert",
+    "update",
+    "_upsert_with_metadata_guard",
+    "_update_with_metadata_guard",
+)
+
+
+def _redacting_write(fn):
+    """Wrap a collection write so its documents and metadata strings are redacted first."""
+    if getattr(fn, "__redacts_secrets__", False):
+        return fn
+
+    signature = inspect.signature(fn)
+    var_keyword = next(
+        (p.name for p in signature.parameters.values() if p.kind is p.VAR_KEYWORD), None
+    )
+    # Named parameters only: a "**documents" catch-all is not the documents argument.
+    explicit = {
+        p.name
+        for p in signature.parameters.values()
+        if p.kind not in (p.VAR_KEYWORD, p.VAR_POSITIONAL)
+    }
+
+    @functools.wraps(fn)
+    def write(self, *args, **kwargs):
+        # Bound against the real signature, so a positional document is redacted too. Both
+        # calls load the patterns even with nothing to scan: a broken config fails every write.
+        bound = signature.bind(self, *args, **kwargs)
+        bound.apply_defaults()  # a default argument is written too
+        for name, scrub in (("documents", redact_documents), ("metadatas", redact_metadatas)):
+            if name in explicit:
+                bound.arguments[name] = scrub(bound.arguments[name])
+            elif var_keyword and name in bound.arguments.get(var_keyword, {}):
+                # Passed through the method's **kwargs rather than a named parameter.
+                bound.arguments[var_keyword] = {
+                    **bound.arguments[var_keyword],
+                    name: scrub(bound.arguments[var_keyword][name]),
+                }
+            else:
+                scrub(None)
+        return fn(*bound.args, **bound.kwargs)
+
+    write.__redacts_secrets__ = True
+    return write
+
+
+def wrap_collection_writes(cls) -> None:
+    """Make every write of a collection class redact first. Called for each subclass of
+    ``BaseCollection``; resolved through the MRO, so a write a mixin or the base supplies is
+    wrapped too. A wrapping collection redacts again, which leaves its placeholders alone."""
+    for name in COLLECTION_WRITES:
+        fn = getattr(cls, name, None)
+        if callable(fn) and not getattr(fn, "__isabstractmethod__", False):
+            setattr(cls, name, _redacting_write(fn))

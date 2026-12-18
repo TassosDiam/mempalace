@@ -61,6 +61,8 @@ def _make_canaries() -> dict[str, Canary]:
     github = _random(36)
     aws = _random(16, _UPPER_DIGITS)
     password = _random(24)
+    # Lower case and digits only: no shape rule takes it, only its name does.
+    loose = _random(24, string.ascii_lowercase + string.digits)
     pem_lines = [_random(64) for _ in range(4)] + [_random(24)]
     pem = (
         "-----BEGIN OPENSSH "
@@ -73,6 +75,7 @@ def _make_canaries() -> dict[str, Canary]:
         "github": Canary("github", "gh" + "p_" + github, (github,)),
         "aws": Canary("aws", "AK" + "IA" + aws, (aws,)),
         "assignment": Canary("assignment", "DB_PASSWORD=" + password, (password,)),
+        "loose": Canary("loose", "password: " + loose, (loose,)),
         "pem": Canary("pem", pem, tuple(pem_lines)),
     }
 
@@ -237,6 +240,29 @@ def _run_convo_mine(env: SweepEnv) -> None:
 
     env.write_input("convos/session.jsonl", _claude_code_transcript(env))
     mine_convos(str(env.inputs / "convos"), str(env.palace), wing="canary")
+
+
+def _run_convo_mine_cut(env: SweepEnv) -> None:
+    """A chat whose chunk boundary falls between a secret's name and its value."""
+    from mempalace.config import MempalaceConfig
+    from mempalace.convo_miner import mine_convos
+
+    size = MempalaceConfig().chunk_size
+    user = "> Where does the staging service read its database settings from?"
+    name = " password:"
+    # The splitter cuts after the last blank in the back half of a window. A run with no blank
+    # up to the name puts that cut right after "password: ", ten characters before the limit.
+    filler = "a1-" * size
+    filler = filler[: size - 10 - len(user) - 1 - len(name)]
+    value = env.canaries["loose"].runs[0]
+    answer = f"{filler}{name} {value} and the rest of the answer explains the settings file."
+    turns = [
+        f"{user}\n{answer}\n",
+        "> And who rotates it?\nThe platform team rotates it every quarter.\n",
+        "> Anything else?\nNothing else needs to change for staging this week.\n",
+    ]
+    env.write_input("chats/chat.txt", "\n".join(turns))
+    mine_convos(str(env.inputs / "chats"), str(env.palace), wing="canary")
 
 
 def _run_project_mine(env: SweepEnv) -> None:
@@ -427,6 +453,7 @@ def _run_session_end_hook(env: SweepEnv) -> None:
 
 PATHS = {
     "convo_mine": _run_convo_mine,
+    "convo_mine_cut": _run_convo_mine_cut,
     "project_mine": _run_project_mine,
     "mcp_drawers": _run_mcp_drawers,
     "mcp_diary": _run_mcp_diary,
@@ -438,7 +465,14 @@ PATHS = {
 
 # Paths whose gates are not in place yet. Each entry goes when its gate lands.
 _PENDING = {
-    name: pytest.mark.xfail(strict=True, reason="redaction gate not in place yet") for name in PATHS
+    name: pytest.mark.xfail(strict=True, reason="redaction gate not in place yet")
+    for name in (
+        "convo_mine_cut",
+        "mcp_kg",
+        "mcp_tunnels",
+        "mcp_logstream",
+        "session_end_hook",
+    )
 }
 
 

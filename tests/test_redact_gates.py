@@ -1,0 +1,403 @@
+"""The gates that run the secret detector: collection writes, re-mine compares, the toggle.
+
+The collection-wrapper and backend tests are ported from techempower-org/mempalace at 37ad9a2
+(Jeffrey Hein), where they sat in tests/test_redact.py.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+
+import pytest
+
+from mempalace.redact import SecretPatternsUnavailable, redact
+
+# Built at run time so the file itself holds no credential-shaped literal.
+FAKE = {
+    "anthropic": "sk-" + "ant-api03-" + "A1b2" * 10,
+    "github": "gh" + "p_" + "Q" * 36,
+    "slack": "xo" + "xp-1234-5678-" + "abcd" * 6,
+    "aws": "AK" + "IA" + "Q7" * 8,
+    "google": "AI" + "za" + "x" * 35,
+}
+BARE = "Q" + "w3rTy9Zx" * 3 + "Ab1Cd2Ef"
+A = "[redacted assignment]"
+_SLUG = "bright" + "-otter-river" + "-a1234" + "5678901"
+_UUID = "4f2a9c1e" + "-7b3d-4e8f" + "-9a1b-2c3d4e5f6a7b"
+_ASSIGN = "[redacted assignment]"
+
+
+def _placeholder(kind, value):
+    return f"[redacted {kind} sha256:{hashlib.sha256(value.encode()).hexdigest()[:8]}]"
+
+
+@pytest.fixture(autouse=True)
+def _config(tmp_path, monkeypatch):
+    cfg = tmp_path / "config"
+    cfg.mkdir()
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(cfg))
+    monkeypatch.delenv("MEMPALACE_REDACT_SECRETS", raising=False)
+    return cfg
+
+
+def _mine_and_read(tmp_path, body: str) -> list:
+    from mempalace.convo_miner import mine_convos
+    from mempalace.palace import get_collection
+
+    src = tmp_path / "convos"
+    src.mkdir(exist_ok=True)
+    (src / "chat.txt").write_text(body)
+    palace_path = str(tmp_path / "palace")
+    mine_convos(str(src), palace_path, wing="w9")
+    col = get_collection(palace_path, create=False)
+    return col.get(include=["documents"])["documents"]
+
+
+def _w9_chat(value_text: str) -> str:
+    turns = [
+        "> Which key does the spire use for the realm.watch handoff?\n"
+        f"The spire was started with this line: realm.watch spire  key={value_text}\n"
+        "Then it answered.\n\n",
+        "> And the shared link?\n"
+        "The link was https://share.example.invalid/view?access="
+        f"{value_text if len(value_text) == 36 else _UUID}\n"
+        "and it opened the board for the whole lane.\n\n",
+        "> Anything else to record?\nOnly that the handoff landed at 16:02 and the gate stayed"
+        " green.\n\n",
+    ]
+    return "".join(turns)
+
+
+# ── The collection wrapper (ported) ──────────────────────────────────────
+
+
+def test_every_backend_write_redacts_before_the_backend_runs():
+    from mempalace.backends.base import BaseCollection
+
+    seen = []
+
+    class _Store(BaseCollection):
+        def add(self, *, documents, ids, metadatas=None, embeddings=None):
+            seen.append(("add", documents, metadatas))
+
+        def upsert(self, *, documents, ids, metadatas=None, embeddings=None):
+            seen.append(("upsert", documents, metadatas))
+
+        def update(self, *, ids, documents=None, metadatas=None, embeddings=None):
+            seen.append(("update", documents, metadatas))
+
+        query = get = delete = count = lambda self, **kw: None
+
+    class _Subclass(_Store):
+        def upsert(self, *, documents, ids, metadatas=None, embeddings=None):
+            seen.append(("sub-upsert", documents, metadatas))
+
+    secret = FAKE["github"]
+    s = _Store()
+    s.add(documents=[f"a {secret}"], ids=["1"], metadatas=[{"m": secret}])
+    s.upsert(documents=[f"b {secret}"], ids=["1"])
+    s.update(ids=["1"], metadatas=[{"m": secret}])
+    _Subclass().upsert(documents=f"c {secret}", ids=["1"])
+    assert len(seen) == 4
+    assert secret not in repr(seen)
+    assert seen[0][1] == [f"a {_placeholder('github', secret)}"]
+
+
+def test_a_write_with_nothing_to_scan_still_fails_on_a_broken_config(_config):
+    from mempalace.backends.base import BaseCollection
+
+    class _Store(BaseCollection):
+        def update(self, *, ids, documents=None, metadatas=None, embeddings=None):
+            pass
+
+        add = upsert = query = get = delete = count = lambda self, **kw: None
+
+    (_config / "config.json").write_text('{"secret_patterns": ["("]}')
+    with pytest.raises(SecretPatternsUnavailable):
+        _Store().update(ids=["1"], embeddings=[[0.0]])
+
+
+def test_positional_arguments_and_mixin_writes_are_redacted():
+    from mempalace.backends.base import BaseCollection
+
+    seen = []
+
+    class _Mixin:
+        def add(self, documents, ids, metadatas=None, embeddings=None):
+            seen.append(documents)
+
+    class _Store(_Mixin, BaseCollection):
+        upsert = query = get = delete = count = lambda self, **kw: None
+
+    _Store().add([FAKE["slack"]], ["1"])
+    assert seen and FAKE["slack"] not in repr(seen)
+
+
+def test_every_backend_class_wraps_its_writes():
+    import importlib
+    import pkgutil
+
+    import mempalace.backends as backends
+    from mempalace.backends.base import BaseCollection
+
+    for info in pkgutil.iter_modules(backends.__path__):
+        try:
+            importlib.import_module(f"mempalace.backends.{info.name}")
+        except ImportError:
+            continue  # an optional client library is not installed
+
+    def subclasses(cls):
+        for sub in cls.__subclasses__():
+            yield sub
+            yield from subclasses(sub)
+
+    found = [c for c in subclasses(BaseCollection) if c.__module__.startswith("mempalace.")]
+    assert len(found) >= 3
+    for cls in found:
+        for name in ("add", "upsert", "update"):
+            fn = getattr(cls, name)
+            if not getattr(fn, "__isabstractmethod__", False):
+                assert getattr(fn, "__redacts_secrets__", False), f"{cls.__name__}.{name}"
+
+
+def test_writes_through_var_keyword_arguments_are_redacted():
+    from mempalace.backends.base import BaseCollection
+
+    seen = []
+
+    class _Store(BaseCollection):
+        def add(self, ids, **kwargs):
+            seen.append(kwargs)
+
+        upsert = query = get = delete = count = lambda self, **kw: None
+
+    _Store().add(["1"], documents=[FAKE["aws"]], metadatas=[{"k": FAKE["aws"]}])
+    assert seen and FAKE["aws"] not in repr(seen)
+
+
+def test_a_default_argument_is_redacted():
+    from mempalace.backends.base import BaseCollection
+
+    seen = []
+    secret = FAKE["google"]
+
+    class _Store(BaseCollection):
+        def add(self, documents=(secret,), ids=("1",), metadatas=None, embeddings=None):
+            seen.append(documents)
+
+        upsert = query = get = delete = count = lambda self, **kw: None
+
+    _Store().add()
+    assert seen and secret not in repr(seen)
+
+
+def test_a_catch_all_named_documents_is_not_taken_for_the_documents_argument():
+    from mempalace.backends.base import BaseCollection
+
+    seen = []
+
+    class _Store(BaseCollection):
+        def add(self, **documents):
+            seen.append(documents)
+
+        upsert = query = get = delete = count = lambda self, **kw: None
+
+    _Store().add(ids=["1"], documents=[FAKE["slack"]])
+    assert seen[0]["ids"] == ["1"] and FAKE["slack"] not in repr(seen)
+
+
+# ── Real backends and mines (ported) ─────────────────────────────────────
+
+
+def test_a_real_backend_stores_the_placeholder(tmp_path):
+    from mempalace.palace import get_collection
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    value = FAKE["anthropic"]
+    col.upsert(
+        documents=[f"the key was {value} yesterday"],
+        ids=["d1"],
+        metadatas=[{"wing": "w", "room": "r", "aaak_source": value}],
+    )
+    got = col.get(ids=["d1"], include=["documents", "metadatas"])
+    assert got["documents"] == [f"the key was {_placeholder('anthropic', value)} yesterday"]
+    assert value not in repr(got["metadatas"])
+
+
+def test_a_real_backend_stores_an_assignment_placeholder(tmp_path):
+    from mempalace.palace import get_collection
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    col.upsert(
+        documents=[f"env dump:\nNEXTAUTH_SECRET={BARE}\nNODE_ENV=production"],
+        ids=["d1"],
+        metadatas=[{"wing": "w", "room": "r", "note": f"DATABASE_URL=postgres://u:{BARE}@h/db"}],
+    )
+    got = col.get(ids=["d1"], include=["documents", "metadatas"])
+    assert got["documents"] == [f"env dump:\nNEXTAUTH_SECRET={A}\nNODE_ENV=production"]
+    assert BARE not in repr(got["metadatas"])
+
+
+def test_mining_an_unscrubbed_source_stores_the_marker_never_the_value(tmp_path):
+    docs = _mine_and_read(tmp_path, _w9_chat(_SLUG))
+    joined = "\n".join(docs)
+    assert docs, "precondition: the mine filed drawers"
+    assert _SLUG not in joined and _UUID not in joined
+    assert _ASSIGN in joined
+
+
+def test_re_mining_a_grown_unscrubbed_source_still_stores_no_value(tmp_path):
+    # The W9 regression: an incremental mine re-filed drawers whose value a PATCH had removed.
+    _mine_and_read(tmp_path, _w9_chat(_SLUG))
+    grown = (
+        _w9_chat(_SLUG) + "> One more?\nThe spire key=" + _SLUG + " came up again in the recap.\n\n"
+    )
+    os.utime(tmp_path / "convos", None)
+    docs = _mine_and_read(tmp_path, grown)
+    joined = "\n".join(docs)
+    assert _SLUG not in joined and _UUID not in joined
+    assert _ASSIGN in joined
+
+
+def test_chromas_guarded_writes_are_wrapped_too():
+    from mempalace.backends.chroma import ChromaCollection
+
+    for name in ("_upsert_with_metadata_guard", "_update_with_metadata_guard"):
+        assert getattr(getattr(ChromaCollection, name), "__redacts_secrets__", False), name
+
+
+def test_every_registered_backend_opens_a_collection_whose_writes_redact(tmp_path):
+    from mempalace.palace import get_collection
+
+    col = get_collection(str(tmp_path / "palace"), create=True)
+    layers = [col]
+    inner = getattr(col, "_inner", None)
+    if inner is not None:
+        layers.append(inner)
+    for layer in layers:
+        for name in ("add", "upsert", "update"):
+            fn = getattr(type(layer), name)
+            assert getattr(fn, "__redacts_secrets__", False), f"{type(layer).__name__}.{name}"
+
+
+# ── Lookup keys ──────────────────────────────────────────────────────────
+
+
+def test_a_lookup_key_keeps_an_identifier_that_looks_like_a_token():
+    from mempalace.redact_gates import redact_metadatas
+
+    path = "/home/user/.claude/projects/-home-user-Work-MyProject2026/9f1c2Ab7Kq3x.jsonl"
+    meta = {
+        "source_file": path,
+        "wing": "MyProjectRepo2026Final",
+        "session_id": "Ab12Cd34Ef56Gh78Ij90",
+    }
+    assert redact_metadatas(meta) is meta
+
+
+def test_a_lookup_key_still_loses_a_provider_token():
+    from mempalace.redact_gates import redact_metadatas
+
+    meta = {"source_file": "/tmp/" + FAKE["github"] + ".txt"}
+    assert FAKE["github"] not in repr(redact_metadatas(meta))
+
+
+def test_free_text_under_a_lookup_key_gets_every_rule():
+    from mempalace.redact_gates import redact_metadatas
+
+    token = "Zq8" + "xW2vT7" * 4
+    meta = {"room": f"notes about {token}"}
+    assert token not in repr(redact_metadatas(meta))
+
+
+def test_an_unlisted_key_gets_every_rule():
+    from mempalace.redact_gates import redact_metadatas
+
+    token = "Zq8" + "xW2vT7" * 4
+    assert token not in repr(redact_metadatas({"entities": token}))
+
+
+# ── Re-mine ──────────────────────────────────────────────────────────────
+
+
+def test_redaction_is_idempotent_on_every_fake():
+    for value in list(FAKE.values()) + [f"NEXTAUTH_SECRET={BARE}"]:
+        once = redact(f"x {value} y")
+        assert redact(once) == once
+
+
+def test_a_second_mine_of_a_secret_bearing_transcript_embeds_and_journals_nothing(
+    tmp_path, monkeypatch
+):
+    import mempalace.backends.embedding_wrapper as embedding_wrapper
+    from mempalace.palace import NORMALIZE_VERSION, get_collection
+    from mempalace.revisions import revisions_path
+
+    embedded = []
+    real = embedding_wrapper._embed_texts
+
+    def counting(batch, **kwargs):
+        if not kwargs.get("query"):
+            embedded.extend(batch)
+        return real(batch, **kwargs)
+
+    monkeypatch.setattr(embedding_wrapper, "_embed_texts", counting)
+    docs = _mine_and_read(tmp_path, _w9_chat(_SLUG))
+    assert docs and _SLUG not in "\n".join(docs)
+    palace = str(tmp_path / "palace")
+    # Every drawer reads as filed by an older normalizer, so the next mine re-files them all.
+    col = get_collection(palace)
+    got = col.get(include=["metadatas"])
+    col.update(
+        ids=got["ids"],
+        metadatas=[{**m, "normalize_version": NORMALIZE_VERSION - 1} for m in got["metadatas"]],
+    )
+    revisions = revisions_path(palace)
+    before = revisions.read_text() if revisions.exists() else ""
+    embedded.clear()
+    os.utime(tmp_path / "convos", None)
+    _mine_and_read(tmp_path, _w9_chat(_SLUG))
+    assert embedded == []
+    assert (revisions.read_text() if revisions.exists() else "") == before
+
+
+# ── The toggle ───────────────────────────────────────────────────────────
+
+
+def test_the_config_toggle_turns_every_gate_off(_config):
+    from mempalace.redact_gates import redact_documents, redact_metadatas, redact_text
+
+    (_config / "config.json").write_text('{"redact_secrets": false}')
+    value = FAKE["github"]
+    assert redact_text(value) == value
+    assert redact_documents([value]) == [value]
+    assert redact_metadatas({"k": value}) == {"k": value}
+
+
+def test_the_environment_wins_over_the_config(_config, monkeypatch):
+    from mempalace.redact_gates import redact_text
+
+    (_config / "config.json").write_text('{"redact_secrets": false}')
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "1")
+    assert FAKE["github"] not in redact_text(FAKE["github"])
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "0")
+    assert redact_text(FAKE["github"]) == FAKE["github"]
+
+
+@pytest.mark.parametrize("value", ['"maybe"', "3", "null", '"yes please"'])
+def test_a_toggle_that_is_not_a_boolean_leaves_redaction_on(_config, value):
+    from mempalace.redact_gates import redact_text
+
+    (_config / "config.json").write_text('{"redact_secrets": %s}' % value)
+    assert FAKE["github"] not in redact_text(FAKE["github"])
+
+
+def test_a_broken_config_fails_a_gate_even_with_nothing_to_scan(_config):
+    from mempalace.redact_gates import redact_documents, redact_text
+
+    (_config / "config.json").write_text("{not json")
+    with pytest.raises(SecretPatternsUnavailable):
+        redact_text("")
+    with pytest.raises(SecretPatternsUnavailable):
+        redact_documents(None)
