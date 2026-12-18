@@ -83,7 +83,8 @@ Rules added after the port, each beside the text that showed the gap (comments b
 - the values under ``data:`` and ``stringData:`` of a Kubernetes Secret, and a ``.netrc``
   password or account (``[redacted assignment]``);
 - twelve or more words of the BIP-39 list in a row (``mnemonic``);
-- ``0x`` and 64 hex digits on a line that names a key or a seed (``ethkey``); hashes elsewhere stay;
+- ``0x`` and 64 hex digits, unless the words beside it say it is a hash and none says key
+  (``ethkey``);
 - the exact value of an exported variable whose name says secret (``[redacted env NAME]``).
 
 Values the shapes keep since the port, because they are public: an address in checksum case
@@ -886,7 +887,6 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
         ("k8s", _redact_k8s_secrets),
         ("netrc", _redact_netrc),
         ("mnemonic", _redact_mnemonics),
-        ("ethkey", _redact_hex_keys),
     ):
         if rule not in off:
             clean = rewrite(clean)
@@ -922,6 +922,10 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
             clean = _redact_webhook_ids(clean)
         if not skip_shapes:
             clean = _redact_shapes(clean, skip_hex, off)
+        if "ethkey" not in off:
+            # Last: a 0x value is judged by the words around it, which the passes above may
+            # have replaced (see _redact_hex_keys).
+            clean = _redact_hex_keys(clean)
         if clean == settled:
             break
     return text if clean == text else clean
@@ -1384,36 +1388,144 @@ def _redact_mnemonics(text: str) -> str:
 
 # --- 0x private keys ----------------------------------------------------------------------------
 # An Ethereum-style private key is "0x" and 64 hex digits, the same shape as a transaction or block
-# hash, which must stay searchable. So one is taken only on a line that also holds a word saying
-# what it is: priv (private, privKey, --private-key), secret, key, mnemonic, seed, or a Hardhat
-# "accounts: [". A line ends at a line break, raw or JSON-escaped. Named assignments
-# (PRIVATE_KEY=0x...) were already taken by the named-value pass. Each line is searched for a hint
-# once, however many values it holds, so a long line of hashes costs linear time. A placeholder
-# this pass writes holds "key", but only on a line that already had a hint, so a second pass
-# takes nothing more.
-_HEX_KEY = re.compile(r"(?<![A-Za-z0-9_])0x[0-9a-fA-F]{64}(?![0-9A-Za-z_])")
+# hash, which must stay searchable. A key need not be named for what it is (DEPLOYER_PK=0x...,
+# --pk 0x..., a Hardhat accounts array on several lines, the key list anvil prints under a header),
+# so the rule asks what the value's context says it is, in this order:
+#   1. a key word on its line (priv, secret, key, mnemonic, seed, accounts: [, or pk, sk, signer,
+#      deployer, wallet as a whole identifier part), or on the nearest label line above it: redact;
+#   2. a hash word on its line (hash, tx, block, root, topics, nonce, ...), its own key being r, s
+#      or an id, or the key of the list it is an item of naming hashes: keep;
+#   3. anything else: redact. A key with no word beside it costs more than a hash with none.
+# A label line ends with ":", "=", "[", "{" or "(", or is a header underlined with "===" or "---";
+# it reaches down at most _HEX_LABEL_REACH lines, and not past a blank line or a line that closes a
+# bracket. Only the nearest label counts. A line ends at a line break, raw or JSON-escaped; "\r\n"
+# is one. Words are read with placeholders and hex runs left out, so this pass, which runs after
+# the others, decides the same on a second redact(): a placeholder it wrote holds "key", and a hash
+# word inside a token another rule took is gone by then. Each line is read once, however many
+# values it holds or how many lines below it look up, so the pass is linear.
+_HEX_KEY = re.compile(r"(?<![A-Za-z0-9_])0[xX][0-9a-fA-F]{64}(?![0-9A-Za-z_])")
 _HEX_KEY_HINT = re.compile(r"(?i:priv|secret|key|mnemonic|seed|accounts[\"']?[ \t]*[:=][ \t]*\[)")
-_LINE_BREAK = re.compile(r"\r|\n|\\[nr]")
+_HEX_NAME_HINTS = frozenset({"pk", "sk", "signer", "deployer", "wallet"})
+# Measured on local transcripts (2026-12-18): 352 such values, 304 with one of these on their line.
+_HASH_WORDS = frozenset(
+    {
+        "hash", "hashes", "tx", "txs", "txn", "txid", "transaction", "transactions", "block",
+        "blocks", "root", "roots", "topic", "topics", "digest", "digests", "commit", "receipt",
+        "receipts", "logs", "proof", "proofs", "merkle", "leaf", "leaves", "salt", "nonce", "slot",
+        "slots", "storage", "selector", "checksum", "keccak", "keccak256", "sha3", "round", "epoch",
+        "voting", "attestation", "bloom",
+    }
+)  # fmt: skip
+_HASH_SUFFIXES = ("hash", "hashes", "root", "roots")  # TYPEHASH, codehash, stateroot
+# Too short or too common to count anywhere on a line, but a hash's own key: a signature's r and s.
+_HASH_OWN_NAMES = frozenset({"r", "s", "id", "ids"})
+_LINE_BREAK = re.compile(r"\r\n?|\n|\\r(?:\\n)?|\\n")
+_LINE_LEAD = re.compile(r"(?:[ \t]*(?:\d{1,6}(?:\t|→)|→|>))?[ \t]*")
+_HEX_WORD_PART = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+[0-9]*|[A-Z]+[0-9]*")
+_HEX_RUN = re.compile(r"0[xX][0-9a-fA-F]+|[0-9a-fA-F]{16,}")
+_HEX_UNDERLINE = re.compile(r"(?:={3,}|-{3,})[ \t]*\Z")
+_HEX_CLOSER = re.compile(r"[\]})]")
+_HEX_OWN_NAME = re.compile(
+    r"(?<![A-Za-z0-9_])(?P<name>[A-Za-z_][A-Za-z0-9_]{0,80})(?:\\?[\"'])?[ \t]*[:=][ \t]*"
+    r"(?:\\?[\"'])?\Z"
+)
+_HEX_LABEL_REACH = 32
+_PLACEHOLDER_RE = re.compile(_PLACEHOLDER)
+
+
+class _HexLine(NamedTuple):
+    blank: bool
+    underline: bool
+    closer: bool
+    label: bool
+    hint: bool
+    hash: bool
+    opens_list: bool
+
+
+def _hex_line(text: str, lo: int, hi: int) -> _HexLine:
+    """What one line says about a 0x value on it or below it."""
+    at = _LINE_LEAD.match(text, lo, hi).end()
+    content = text[at:hi].rstrip(" \t")
+    if not content:
+        return _HexLine(True, False, False, False, False, False, False)
+    words = _PLACEHOLDER_RE.sub(" ", content)
+    parts = {p.lower() for p in _HEX_WORD_PART.findall(_HEX_RUN.sub(" ", words))}
+    hint = bool(_HEX_KEY_HINT.search(words)) or not _HEX_NAME_HINTS.isdisjoint(parts)
+    hashed = not _HASH_WORDS.isdisjoint(parts) or any(p.endswith(_HASH_SUFFIXES) for p in parts)
+    return _HexLine(
+        blank=False,
+        underline=bool(_HEX_UNDERLINE.match(content)),
+        closer=bool(_HEX_CLOSER.match(content)),
+        label=content[-1] in ":=[{(",
+        hint=hint,
+        hash=hashed,
+        opens_list=content[-1] == "[",
+    )
+
+
+def _hex_own_name(text: str, lo: int, start: int) -> Optional[str]:
+    """The key right before a value on its line ("r": "0x…", txHash=0x…), or None."""
+    m = _HEX_OWN_NAME.search(text, max(lo, start - 100), start)
+    return m.group("name") if m else None
 
 
 def _redact_hex_keys(text: str) -> str:
-    if "0x" not in text:
+    if "0x" not in text and "0X" not in text:
         return text
     keys = list(_HEX_KEY.finditer(text))
     if not keys:
         return text
     breaks = [(b.start(), b.end()) for b in _LINE_BREAK.finditer(text)]
     starts = [b[0] for b in breaks]
-    hinted = {}
+    lines: Dict[int, _HexLine] = {}
+
+    def bounds(i: int) -> Tuple[int, int]:
+        return (breaks[i - 1][1] if i else 0, breaks[i][0] if i < len(breaks) else len(text))
+
+    def line(i: int) -> _HexLine:
+        if i not in lines:
+            lines[i] = _hex_line(text, *bounds(i))
+        return lines[i]
+
+    def label_above(i: int) -> Optional[_HexLine]:
+        """The nearest label line within reach above line ``i``, or None."""
+        for j in range(i - 1, max(-1, i - 1 - _HEX_LABEL_REACH), -1):
+            info = line(j)
+            if info.blank:
+                # A header, its rule, then a blank line before the list (anvil).
+                if j >= 2 and line(j - 1).underline and not line(j - 2).blank:
+                    return line(j - 2)
+                return None
+            if info.underline:
+                return line(j - 1) if j >= 1 and not line(j - 1).blank else None
+            if info.closer:
+                return None
+            if info.label:
+                return info
+        return None
+
     spans = []
     for key in keys:
-        line = bisect.bisect_left(starts, key.start())
-        if line not in hinted:
-            lo = breaks[line - 1][1] if line else 0
-            hi = breaks[line][0] if line < len(breaks) else len(text)
-            hinted[line] = _HEX_KEY_HINT.search(text, lo, hi) is not None
-        if hinted[line]:
+        i = bisect.bisect_left(starts, key.start())
+        own = line(i)
+        if own.hint:
             spans.append(key.span())
+            continue
+        label = label_above(i)
+        if label is not None and label.hint:
+            spans.append(key.span())
+            continue
+        if own.hash:
+            continue
+        name = _hex_own_name(text, bounds(i)[0], key.start())
+        if name is not None:
+            parts = [p.lower() for p in _HEX_WORD_PART.findall(name)]
+            if parts and parts[-1] in _HASH_OWN_NAMES:
+                continue
+        elif label is not None and label.opens_list and label.hash:
+            continue  # an item of a list whose key names hashes ("topics": [, "proof": [)
+        spans.append(key.span())
     return _replace_spans(text, spans, lambda value: _placeholder("ethkey", value))
 
 

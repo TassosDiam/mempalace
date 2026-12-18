@@ -442,6 +442,9 @@ def test_recovery_phrases_scale_linearly():
 
 
 # ── 0x private keys ──────────────────────────────────────────────────────
+# A private key and a transaction or block hash have the same shape. A value is kept only when its
+# own line names a hash (or its own key, or the list it sits in, does); a key word on its line, or
+# on a label line above it, redacts it whatever else is there; a value with neither is redacted.
 
 HEX = "0123456789abcdef"
 
@@ -456,13 +459,53 @@ HEX = "0123456789abcdef"
         "wallet = Wallet('0x{k}')  # test secret",
         "→ Private key: 0x{k}",
         '{{"stdout": "deployer\\nkey: 0x{k}\\n"}}',
+        # No key word, and no hash word either: a value that says nothing is redacted.
+        "DEPLOYER_PK=0x{k}",
+        "export PK=0x{k}",
+        "SIGNER=0x{k}",
+        "WALLET_SK=0x{k}",
+        "PK=0x{k} forge script Deploy.s.sol",
+        "node submit.js --pk 0x{k}",
+        'const wallet = new ethers.Wallet("0x{k}", provider)',
+        '{{"deployer": "0x{k}"}}',
+        "0x{k}",
+        # The key's own name wins over a hash word on its line.
+        "DEPLOYER_PK=0x{k}  # used for every deploy tx",
+        "wallet.signTransaction(tx, '0x{k}')",
+        # Upper-case prefix and digits.
+        "private key 0X{K}",
+        "PK=0X{K}",
     ],
 )
-def test_a_hex_private_key_beside_a_hint_is_hidden(template):
+def test_a_hex_private_key_is_hidden(template):
     key = _rand(64, HEX)
-    out = _settled(template.format(k=key), skip_shapes=True)
-    assert key not in out and key[:16] not in out
-    assert "[redacted ethkey sha256:" in out
+    out = _settled(template.format(k=key, K=key.upper()), skip_shapes=True)
+    assert key not in out and key[:16] not in out and key.upper()[:16] not in out
+    # A name the named-value rule knows may take the value first; either placeholder will do.
+    assert "[redacted ethkey sha256:" in out or "[redacted assignment]" in out
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        # Hardhat: the accounts array on several lines.
+        'networks: {{\n  flare: {{\n    accounts: [\n      "0x{k}",\n      "0x{j}",\n    ],\n',
+        # anvil prints its keys under a header, a rule and a blank line.
+        "Private Keys\n==================\n\n(0) 0x{k}\n(1) 0x{j}\n",
+        "Here is the deployer private key:\n0x{k}\nand the second one:\n0x{j}",
+        '{{\n  "privateKeys": {{\n    "deployer": "0x{k}",\n    "relayer": "0x{j}"\n  }}\n}}',
+        # A label above wins over a hash word on the value's own line.
+        "deployer private key:\n0x{k} (the one from the tx script)\n0x{j} from block 12",
+        # The same, inside a raw JSONL line.
+        '{{"stdout": "Private Keys\\n==================\\n\\n(0) 0x{k}\\n(1) 0x{j}\\n"}}',
+        "→ Private Keys\n→ ==================\n→ \n→ (0) 0x{k}\n→ (1) 0x{j}",
+    ],
+)
+def test_a_hex_key_under_a_label_or_header_is_hidden(template):
+    k, j = _rand(64, HEX), _rand(64, HEX)
+    out = _settled(template.format(k=k, j=j), skip_shapes=True)
+    assert k not in out and j not in out
+    assert out.count("[redacted ethkey sha256:") == 2
 
 
 @pytest.mark.parametrize(
@@ -473,16 +516,51 @@ def test_a_hex_private_key_beside_a_hint_is_hidden(template):
         '"topics": ["0x{k}"]',
         "the private key stays offline\n0x{k} is the deploy transaction",
         "the deployer key\\ntx 0x{k}",
+        # One field per line, as a pretty-printed block or receipt shows it.
+        '  "parentHash": "0x{k}",\n  "stateRoot": "0x{h}",',
+        "txHash: 0x{k}",
+        "bytes32 constant PERMIT_TYPEHASH = 0x{k};",
+        '"merkleRoot": "0x{k}", "votingRoundId": 812345',
+        "Round 812345 committed 0x{k}",
+        # A signature's r and s, and an id, by their own key.
+        '  "r": "0x{k}",\n  "s": "0x{h}",',
+        '"sourceId": "0x{k}"',
+        # Items of a list whose key names hashes.
+        '"topics": [\n    "0x{k}",\n    "0x{h}"\n  ],',
+        '"proof": [\n  "0x{k}",\n  "0x{h}"\n]',
+        # A label above does not reach past a blank line or a closed bracket.
+        "the private key:\n\nblock 0x{k}",
+        'accounts: [\n  process.env.PK,\n],\ntxHash: "0x{k}"',
     ],
 )
-def test_a_hex_value_with_no_hint_beside_it_stays(template):
+def test_a_hex_value_with_a_hash_word_stays(template):
     text = template.format(k=_rand(64, HEX), h=_rand(64, HEX))
     assert redact(text, skip_shapes=True) == text
+
+
+def test_a_label_reaches_only_a_bounded_number_of_lines():
+    h = _rand(64, HEX)
+    text = "private keys:\n" + "x\n" * 40 + f"tx 0x{h}"
+    assert redact(text, skip_shapes=True) == text
+
+
+def test_a_hash_word_inside_a_value_another_rule_takes_does_not_keep_a_key():
+    # "Tx" inside a token reads as a hash word until the token rule replaces it; the key's fate is
+    # decided on what is left, so a second redact() agrees with the first.
+    key = _rand(64, HEX)
+    token = "TxQ" + _rand(29)
+    out = _settled(f"0x{key} {token}")
+    assert key not in out and token not in out
 
 
 def test_hex_keys_scale_linearly():
     _scales_linearly(lambda n: "key " + " ".join("0x" + "ab" * 32 for _ in range(n)), 300)
     _scales_linearly(lambda n: ("0x" + "ab" * 32 + " ") * n, 300)
+    _scales_linearly(lambda n: ("tx 0x" + "ab" * 32 + " ") * n, 300)
+    _scales_linearly(lambda n: "private keys:\n" + ("0x" + "ab" * 32 + "\n") * n, 300)
+    _scales_linearly(lambda n: ("private keys:\n" + "tx 0x" + "ab" * 32 + "\n") * n, 300)
+    _scales_linearly(lambda n: ("x\n" * 50 + "tx 0x" + "ab" * 32 + "\n") * n, 100)
+    _scales_linearly(lambda n: "A" * n + " tx 0x" + "ab" * 32, 3000)
 
 
 def test_a_second_pass_takes_no_hash_beside_a_redacted_key():
