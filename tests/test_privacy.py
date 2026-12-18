@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import time
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,6 +13,7 @@ import pytest
 
 import mempalace.hooks_cli as hooks_cli
 import mempalace.mcp_server as mcp_server
+import mempalace.privacy as privacy
 from mempalace.config import MempalaceConfig
 from mempalace.convo_miner import file_conversation_exchange, mine_convos
 from mempalace.diary_ingest import ingest_diaries
@@ -70,11 +73,14 @@ class TestRedactPrivateSpans:
         assert "inner" not in out
         assert "tail-secret" not in out
 
-    def test_unclosed_and_stray_tags_do_not_swallow_normal_text(self):
-        assert redact_private_spans("literal <private> mention") == "literal <private> mention"
-        assert redact_private_spans("literal </private> mention") == "literal </private> mention"
-        mixed = "literal <private> mention then <private>top-secret</private> done"
-        assert redact_private_spans(mixed) == "literal <private> mention then [private] done"
+    def test_unclosed_and_stray_tags_fail_closed_unless_quoted(self):
+        # A tag whose other half is missing still marks text as private: it hides to the end
+        # (or from the start) of its text. A tag in backticks or quotes names the tag instead.
+        assert redact_private_spans("literal <private> mention") == "literal [private]"
+        assert redact_private_spans("literal </private> mention") == "[private] mention"
+        assert redact_private_spans("literal `<private>` mention") == "literal `<private>` mention"
+        mixed = "literal `<private>` mention then <private>top-secret</private> done"
+        assert redact_private_spans(mixed) == "literal `<private>` mention then [private] done"
 
     def test_attributes_supported_and_unrelated_tags_untouched(self):
         raw = '<private reason="pii">ssn-1234</private> and <private_key>keep</private_key>'
@@ -84,6 +90,165 @@ class TestRedactPrivateSpans:
     def test_disabled_returns_text_verbatim(self):
         raw = "keep <private>secret</private>"
         assert redact_private_spans(raw, enabled=False) == raw
+
+
+# ── Unpaired tags ───────────────────────────────────────────────────────────
+
+# Private words, built at run time so a scanner reads no literal; nothing in them is a secret
+# the secret detector would take, so the marker is all that changes.
+HIDDEN = "the spare " + "key is under the blue pot"
+HIDDEN2 = "and the alarm " + "code is the old one"
+
+
+def _cpu(fn, text):
+    best = float("inf")
+    for _ in range(3):
+        t0 = time.process_time()
+        fn(text)
+        best = min(best, time.process_time() - t0)
+    return best
+
+
+class TestUnpairedPrivateTags:
+    @pytest.mark.parametrize(
+        "raw, expected",
+        [
+            (f"a <private>{HIDDEN} and never closed", "a [private]"),
+            (f"a <private>\n{HIDDEN}\n\n{HIDDEN2}", "a [private]"),
+            (f"{HIDDEN}</private> after", "[private] after"),
+            (f"<PRIVATE reason='x'>{HIDDEN}", "[private]"),
+            (f"a <private>{HIDDEN} <private>x</private> {HIDDEN2}", "a [private]"),
+            (f"a <private>{HIDDEN}</private> {HIDDEN2}</private> b", "[private] b"),
+        ],
+    )
+    def test_an_unpaired_tag_hides_to_the_end_or_from_the_start_of_its_text(self, raw, expected):
+        out = redact_private_spans(raw)
+        assert out == expected
+        assert HIDDEN not in out and HIDDEN2 not in out
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            f"&lt;private&gt;{HIDDEN}&lt;/private&gt; after",
+            f"&LT;Private&GT;{HIDDEN}&lt;/PRIVATE&gt; after",
+            f"<private>{HIDDEN}<\\/private> after",
+            f"\\u003cprivate\\u003e{HIDDEN}\\u003c/private\\u003e after",
+            f"\\u003cprivate\\u003e{HIDDEN}\\u003c\\/private\\u003e after",
+            f"&#60;private&#62;{HIDDEN}&#60;/private&#62; after",
+            f"&#x3C;private&#x3E;{HIDDEN}&#x3c;/private&#x3e; after",
+            f"&lt;private reason=&quot;pii&quot;&gt;{HIDDEN}&lt;/private&gt; after",
+        ],
+    )
+    def test_escaped_tags_are_recognised(self, raw):
+        assert redact_private_spans(raw) == "[private] after"
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "type `<private>` before the words to hide",
+            "the closing tag is `</private>`, the opening one is `<private>`.",
+            'if "<private>" in text:',
+            "end = text.find('</private>')",
+            '{"text": "the tag \\"<private>\\" opens a span"}',
+            "<private_key>keep</private_key> and <privateer> and private notes",
+            "&lt;private_key&gt; and \\u003cprivateer\\u003e",
+        ],
+    )
+    def test_a_quoted_unpaired_tag_or_another_tag_stays(self, raw):
+        assert redact_private_spans(raw) == raw
+
+    # The conversation miner joins a session as normalize writes it: "> " starts a user turn
+    # after a blank line, "[Tool] ..." starts a tool call, "→ " starts each line of its output.
+    def test_in_a_transcript_an_unclosed_tag_stops_at_the_next_tool_call(self):
+        raw = (
+            f"> remember this <private>{HIDDEN}\n"
+            "Noted, I will not repeat it.\n"
+            "[Bash] ls\n→ a.txt\n→ b.txt\nTwo files.\n\n"
+            "> next question\nAn answer."
+        )
+        assert redact_private_spans(raw, transcript=True) == (
+            "> remember this [private]\n"
+            "[Bash] ls\n→ a.txt\n→ b.txt\nTwo files.\n\n"
+            "> next question\nAn answer."
+        )
+        assert redact_private_spans(raw) == "> remember this [private]"
+
+    def test_in_a_transcript_an_unclosed_tag_stops_at_the_next_user_turn(self):
+        raw = f"> first <private>{HIDDEN}\nAn answer.\n\n> second\nAnother answer."
+        assert redact_private_spans(raw, transcript=True) == (
+            "> first [private]\n\n> second\nAnother answer."
+        )
+
+    def test_in_a_transcript_a_cut_tool_output_hides_to_its_end(self):
+        raw = (
+            "> show the notes\n[Bash] cat notes.txt\n→ notes\n→ <private>\n"
+            f"→ {HIDDEN}\n→ ... [12 lines omitted] ...\n→ {HIDDEN2}\n→ end of notes\n"
+            "Here they are.\n\n> thanks\nWelcome."
+        )
+        assert redact_private_spans(raw, transcript=True) == (
+            "> show the notes\n[Bash] cat notes.txt\n→ notes\n→ [private]\n"
+            "Here they are.\n\n> thanks\nWelcome."
+        )
+
+    def test_in_a_transcript_a_stray_closer_in_tool_output_hides_from_its_start(self):
+        raw = (
+            "> show the tail\n[Bash] tail -n 40 notes.txt\n→ intro\n"
+            f"→ ... [30 lines omitted] ...\n→ {HIDDEN}\n→ </private>\n→ public end\n"
+            "Done.\n\n> ok\nFine."
+        )
+        assert redact_private_spans(raw, transcript=True) == (
+            "> show the tail\n[Bash] tail -n 40 notes.txt\n→ [private]\n→ public end\n"
+            "Done.\n\n> ok\nFine."
+        )
+
+    def test_in_a_transcript_a_stray_closer_hides_from_its_turn_or_tool_call(self):
+        raw = f"> first\nAnswer one.\n\n> {HIDDEN}</private> and the rest\nAnswer two."
+        assert redact_private_spans(raw, transcript=True) == (
+            "> first\nAnswer one.\n\n> [private] and the rest\nAnswer two."
+        )
+        raw = f"> q\nLooking.\n[Bash] ls\n→ a\n→ b\n{HIDDEN}</private> ok\n\n> next\nA."
+        assert redact_private_spans(raw, transcript=True) == (
+            "> q\nLooking.\n[private] ok\n\n> next\nA."
+        )
+
+    def test_in_a_transcript_one_output_line_is_not_taken_as_the_whole_output(self):
+        # Most tools' output keeps the arrow on its first line only, so a lone arrow line does
+        # not bound the tag: the next tool call does.
+        raw = (
+            "> q\n[mcp__notes__read] id=1\n"
+            f"→ title <private>{HIDDEN}\n{HIDDEN2}\n"
+            "[Bash] ls\n→ a\n→ b\n\n> next\nA."
+        )
+        assert redact_private_spans(raw, transcript=True) == (
+            "> q\n[mcp__notes__read] id=1\n→ title [private]\n[Bash] ls\n→ a\n→ b\n\n> next\nA."
+        )
+
+    def test_in_a_transcript_a_line_that_only_looks_like_a_tool_call_does_not_stop_a_tag(self):
+        raw = f"> a <private>{HIDDEN}\n[see the docs](https://example.org)\n{HIDDEN2}"
+        assert redact_private_spans(raw, transcript=True) == "> a [private]"
+
+    @pytest.mark.parametrize(
+        "make",
+        [
+            lambda n: "<private>" * n,
+            lambda n: "</private>" * n,
+            lambda n: "a</private>\n" * n,
+            lambda n: "&lt;private " * n,
+            lambda n: "<private " + "a" * n,
+            lambda n: "> q <private>\n[Bash] ls\n→ a\n→ b\n\n" * n,
+            lambda n: "x</private>\n[Bash] ls\nmore\n" * n,
+            lambda n: "→ <private>\n" * n,
+            lambda n: "→ </private>\n" * n,
+            lambda n: "→ a\n" * n + "→ </private>\n" * n,
+            lambda n: "<private>" + "\n[Bash] ls" * n,
+            lambda n: "\n\n> q" * n + "</private>",
+        ],
+    )
+    def test_unpaired_tags_scale_linearly(self, make):
+        for transcript in (False, True):
+            run = partial(privacy._redact_private_spans_only, transcript=transcript)
+            small, large = _cpu(run, make(2000)), _cpu(run, make(16000))
+            assert large < 16 * small + 0.02, f"{large / max(small, 1e-9):.1f}x: superlinear"
 
 
 # ── Config toggle tests ─────────────────────────────────────────────────────
@@ -164,6 +329,31 @@ class TestMinersRedactPrivateSpans:
         assert "deployment pipeline" in combined_docs
         for meta in metas:
             assert secret not in json.dumps(meta or {})
+
+    def test_convo_miner_bounds_an_unclosed_tag_to_its_turn(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("MEMPALACE_REDACT_PRIVATE_SPANS", raising=False)
+        convo_dir = tmp_path / "convos"
+        convo_dir.mkdir()
+        palace_dir = tmp_path / "palace"
+        secret = "ULTRA_SECRET_PASSPHRASE_98765"
+
+        _write_claude_jsonl(
+            convo_dir / "session.jsonl",
+            [
+                ("user", f"Keep this to yourself: <private>{secret} and nothing closes it."),
+                ("assistant", "Understood, I will not store it anywhere at all."),
+                ("user", "Now explain the deployment pipeline checklist for staging."),
+                ("assistant", "Here is the deployment pipeline checklist for the staging env."),
+            ],
+        )
+
+        mine_convos(str(convo_dir), str(palace_dir), wing="test_wing")
+
+        docs = get_collection(str(palace_dir)).get(include=["documents"]).get("documents") or []
+        combined_docs = "\n".join(docs)
+        assert secret not in combined_docs
+        assert PRIVATE_MARKER in combined_docs
+        assert "deployment pipeline checklist for the staging env" in combined_docs
 
     def test_convo_miner_respects_disable_switch(self, tmp_path, monkeypatch):
         monkeypatch.setenv("MEMPALACE_REDACT_PRIVATE_SPANS", "false")

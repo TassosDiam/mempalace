@@ -1236,7 +1236,9 @@ def _mine_convos_impl(
             # Each file keeps its own drawers even when another file holds the
             # same conversation: dropping the copy would hide it from anything
             # scoped to this source.
-            content = redact_private_spans("\n\n".join(conversations), enabled=redact_private)
+            content = redact_private_spans(
+                "\n\n".join(conversations), enabled=redact_private, transcript=True
+            )
 
             # Chunk — either exchange pairs or general extraction
             if extract_mode == "general":
