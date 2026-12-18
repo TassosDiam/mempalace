@@ -467,11 +467,9 @@ PATHS = {
 _PENDING = {
     name: pytest.mark.xfail(strict=True, reason="redaction gate not in place yet")
     for name in (
-        "convo_mine_cut",
         "mcp_kg",
         "mcp_tunnels",
         "mcp_logstream",
-        "session_end_hook",
     )
 }
 

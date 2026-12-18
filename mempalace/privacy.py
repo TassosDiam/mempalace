@@ -107,3 +107,41 @@ def redact_private_text(
             config = MempalaceConfig()
         enabled = bool(getattr(config, "redact_private_spans", True))
     return redact_private_spans(text, enabled=enabled, marker=marker)
+
+
+# Secrets go the same way as private spans. Every ingest path calls one of the two functions
+# above on whole text, before it is chunked, hashed, embedded or forwarded, so the secret
+# detector runs there too (mempalace.redact_gates): a chunk boundary can split a key from its
+# name, and a piece of a key matches no rule. The names stay, so a call site added the same way
+# is covered without a change here. The secret toggle is its own (redact_secrets), so turning
+# off <private> redaction leaves secrets redacted.
+_redact_private_spans_only = redact_private_spans
+_redact_private_text_only = redact_private_text
+
+
+def redact_private_spans(
+    text: str,
+    *,
+    enabled: bool = True,
+    marker: str = PRIVATE_MARKER,
+) -> str:
+    """``<private>`` spans become ``marker``, then secrets their placeholders."""
+    from .redact_gates import redact_text
+
+    return redact_text(_redact_private_spans_only(text, enabled=enabled, marker=marker))
+
+
+def redact_private_text(
+    text: str,
+    *,
+    config=None,
+    enabled: Optional[bool] = None,
+    marker: str = PRIVATE_MARKER,
+) -> str:
+    """``<private>`` spans become ``marker`` per the configured toggle, then secrets their
+    placeholders."""
+    from .redact_gates import redact_text
+
+    return redact_text(
+        _redact_private_text_only(text, config=config, enabled=enabled, marker=marker)
+    )
