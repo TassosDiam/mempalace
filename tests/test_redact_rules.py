@@ -492,6 +492,102 @@ def test_a_second_pass_takes_no_hash_beside_a_redacted_key():
     assert key not in out and out.endswith(f"\ntx 0x{tx} done")
 
 
+# ── Public values the shape rules keep ───────────────────────────────────
+# On real transcripts a checksummed address and a digest after its algorithm label made up about
+# one in seven token placeholders and over a third of the hex ones. Neither is a secret.
+
+
+def _address(n: int = 40) -> str:
+    """0x and ``n`` hex digits in mixed case, as a checksummed address writes them."""
+    while True:
+        body = "".join(_rng.choice(HEX + "ABCDEF") for _ in range(n))
+        if all(any(c in group for c in body) for group in ("0123456789", "abcdef", "ABCDEF")):
+            return "0x" + body
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "send 10 FLR to {a} now",
+        '{{"to": "{a}", "from": "{b}"}}',
+        "const REGISTRY = '{a}';",
+        "deployed at `{a}`",
+        "→ Deployed contract at {a}",
+        '{{"stdout": "deployer\\n{a}\\n"}}',
+        "https://explorer.example/address/{a}?tab=txs",
+        "https://explorer.example/token/{a}/holders",
+        "transfer?to={a}&amount=1",
+        "address={a}",
+        '["{a}", "{b}"]',
+    ],
+)
+def test_a_checksummed_address_stays(template):
+    text = template.format(a=_address(), b=_address())
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: _address(42),  # not an address's length
+        lambda: _address() + "Zq9x",  # an address with more of a run after it
+        lambda: "1x" + _address()[2:],  # not the 0x prefix
+    ],
+    ids=["42-hex", "longer-run", "other-prefix"],
+)
+def test_a_run_that_is_not_exactly_an_address_is_still_hidden(make):
+    value = make()
+    for text in (f"k {value} k", f'k "{value}" k'):
+        out = _settled(text)
+        assert _hidden(value, out), text
+
+
+def test_a_random_segment_beside_an_address_in_a_path_is_still_hidden():
+    # The address stays when the rest of the run is no key; else the run goes whole, address too.
+    a, key = _address(), _rand(32)
+    for text in (f"see {key}/{a}/x", f"see {a}/{key}"):
+        assert _hidden(key, _settled(text)), text
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "docker pull ghcr.io/example/app@sha256:{h}",
+        '{{"digest": "sha256:{h}"}}',
+        "Digest: SHA256:{h}",
+        "SHA256: {h}",
+        "sha512:{h}{h}",
+        "sha384:{h}{q}",
+        '{{"stdout": "pulled\\nsha256:{h}\\n"}}',
+    ],
+)
+def test_a_digest_after_its_algorithm_label_stays(template):
+    text = template.format(h=_rand(64, HEX), q=_rand(32, HEX))
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "k {h} k",  # no label
+        "sha256 {h}",  # a label with only a blank after it
+        "md5:{h}",  # a label this rule does not know
+        "sha256:{h}Zq",  # more of a run after the digits
+    ],
+)
+def test_hex_without_a_known_digest_label_is_still_hidden(template):
+    h = _rand(64, HEX)
+    out = _settled(template.format(h=h))
+    assert _hidden(h, out)
+
+
+def test_addresses_and_labelled_digests_scale_linearly():
+    a, h = _address(), _rand(64, HEX)
+    _scales_linearly(lambda n: (a + " ") * n, 300)
+    _scales_linearly(lambda n: ("sha256:" + h + " ") * n, 300)
+    _scales_linearly(lambda n: "sha256:" * n + h, 300)
+
+
 # ── Cases from an earlier upstream detector ──────────────────────────────
 # A closed upstream proposal redacted private keys and tokens in mined chunks. Its cases, rebuilt
 # from its description: each is a shape that real transcripts hold.

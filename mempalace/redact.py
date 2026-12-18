@@ -25,7 +25,8 @@ store text unscanned.
 
 Prefix-free shapes: ``token`` (20+ of [A-Za-z0-9_-] with upper, lower and
 digit), ``hex`` (32+ hex digits EXCEPT exactly 40, which is a git sha: a 40-hex
-secret passes, and sha256 digests are redacted), and ``quoted`` (a quoted 17+
+secret passes, and sha256 digests are redacted unless their algorithm label is
+right before them), and ``quoted`` (a quoted 17+
 run from the secret alphabet [A-Za-z0-9+/=_-] with three classes, or two plus
 "+" or "="; not starting "/"; quoted paths, URLs, dotted names and timestamps
 are left, so a quoted secret holding "." or ":" passes this rule). A bare
@@ -84,6 +85,10 @@ Rules added after the port, each beside the text that showed the gap (comments b
 - twelve or more words of the BIP-39 list in a row (``mnemonic``);
 - ``0x`` and 64 hex digits on a line that names a key or a seed (``ethkey``); hashes elsewhere stay;
 - the exact value of an exported variable whose name says secret (``[redacted env NAME]``).
+
+Values the shapes keep since the port, because they are public: an address in checksum case
+(``0x`` and exactly 40 hex digits), and a hex digest right after ``sha256:``, ``sha384:`` or
+``sha512:`` (also with a blank after the colon, in any case).
 
 Settings in the palace config, beside ``secret_patterns``: ``secret_rules_off`` lists rules to
 turn off (:func:`rule_names`); ``secret_env`` (default on), ``secret_env_names`` and
@@ -356,12 +361,16 @@ SHAPE_PATTERNS: Dict[str, str] = {
     # escape is never taken; the second branch starts the match after the escape instead).
     "token": r"(?:(?<![A-Za-z0-9_\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
     r"(?![0-9a-fA-F]{40}(?![A-Za-z0-9_-]))"  # a git sha in any case is never a token
+    r"(?!0x[0-9a-fA-F]{40}(?![A-Za-z0-9_-]))"  # nor an address in checksum case: it is public
     r"(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*[0-9])"
     r"[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
     # A hex run of 32+ (64-hex master keys, 32-hex API keys), EXCEPT exactly 40: a git commit sha,
     # one of the palace's most-searched strings. Cost, accepted by the lead 2026-11-15: a 40-hex
-    # secret (a legacy GitHub OAuth token) passes, and sha256 digests in logs are redacted.
+    # secret (a legacy GitHub OAuth token) passes. A digest right after its algorithm label
+    # ("@sha256:<hex>", "SHA256: <hex>") stays too: the label says what it is, and on real
+    # transcripts these were over a third of the hex placeholders. Unlabelled digests are redacted.
     "hex": r"(?:(?<![A-Za-z0-9_\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))(?![0-9a-fA-F]{40}(?![A-Za-z0-9_-]))"
+    r"(?<!(?i:sha256|sha384|sha512):)(?<!(?i:sha256|sha384|sha512): )"
     r"(?=[0-9]*[a-fA-F])"  # at least one letter: an all-digit run is a number, not hex (32 random hex
     # digits hold no letter about 3 times in ten million)
     r"[0-9a-fA-F]{32,}(?![A-Za-z0-9_-])",
@@ -370,7 +379,7 @@ SHAPE_PATTERNS: Dict[str, str] = {
     # paths, URLs, dotted names, timestamps ("2026-11-15T13:21:02Z") and snake_case names stay:
     # they hold a character outside the alphabet or a single class. Cost: a quoted secret that
     # holds "." or ":" passes here (the assignment rule may still take it).
-    "quoted": r"(?<=[\"'`])(?!/)(?![0-9a-fA-F]{40}[\"'`])"
+    "quoted": r"(?<=[\"'`])(?!/)(?![0-9a-fA-F]{40}[\"'`])(?!0x[0-9a-fA-F]{40}[\"'`])"
     r"(?:(?=[A-Za-z0-9+/=_-]*[A-Z])(?=[A-Za-z0-9+/=_-]*[a-z])(?=[A-Za-z0-9+/=_-]*[0-9])"
     r"|(?=[A-Za-z0-9+/=_-]*[+=])"
     r"(?:(?=[A-Za-z0-9+/=_-]*[A-Z])(?=[A-Za-z0-9+/=_-]*[a-z])"
@@ -483,6 +492,10 @@ _ENC_ESCAPES = (
 )
 
 
+# An address in any case: 0x and exactly 40 hex digits. It is public, so no shape takes it.
+_ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
+
+
 def _looks_encoded(s: str) -> bool:
     """Whether a proposed run is a key rather than a path, a URL or a date.
 
@@ -508,6 +521,14 @@ def _looks_encoded(s: str) -> bool:
         return True
     if "/" not in s:
         return False
+    if "0x" in s:
+        parts = s.split("/")
+        rest = [p for p in parts if not _ADDRESS.fullmatch(p)]
+        if len(rest) < len(parts):
+            # A public address as a whole segment ("…/address/0x<40 hex>/…", an explorer URL) is
+            # no key, so the rest of the run is judged without it. When the rest is no key either,
+            # the token kind sees the address and keeps it; when it is, the run goes whole.
+            return _looks_encoded("/".join(rest))
     if upper * 100 < 15 * n or lower * 100 < 15 * n:
         return False
     return _class_changes(s) * 4 >= n
