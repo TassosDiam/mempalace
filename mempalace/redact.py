@@ -1547,18 +1547,36 @@ def _redact_hex_keys(text: str) -> str:
 # "SECRET_FILE" are not secret names. An ``aesKey`` (2026-12-14: a smart-bulb library printed its
 # devices with ``'aesKey': ['<16 characters>']``, a local device key too short for the shapes; Flow
 # 8a2589a5) is one too.
+# Since the port (2026-12-18 review): a short qualifier may follow the word (DB_PASSWORD_1,
+# API_KEY_PROD, SECRET_KEY_BASE); in an all-caps name PASSWORD, PASSWD, PASSPHRASE, SECRET or
+# TOKEN may be glued to what comes before (PGPASSWORD, DBPASSWORD; not BYPASS, which ends in a bare
+# PASS); and more words count: sk, mnemonic, seed phrase, a jwt, hmac, license, webhook, session or
+# deploy key, a PAT after "_" in an all-caps name (GITHUB_PAT), and the word for password in Greek,
+# German, Spanish and French. Each was counted on local transcripts first. Left out: "seed" (npm
+# scripts, seed=42), "pk" (a public key as often as a private one; a 0x key is the ethkey rule's)
+# and a bare "pat" (a regex in code).
+_SECRET_QUALIFIER = (
+    r"(?:[_.\-]?[0-9]{1,3}|[_.\-](?:prod|production|dev|staging|stage|test|old|new|base))?"
+)
 _SECRET_NAME = re.compile(
     r"(?:^|(?<=[_.\-])|(?<=[a-z0-9])(?=[A-Z]))"
-    r"(?i:pass(?:word|wd|phrase)?|pwd|secret|token|credentials?|t?otp|"
-    r"(?:api|access|private|secret|encryption|signing|auth|master|client|aes)[_\-]?key)$"
+    r"(?i:(?:pass(?:word|wd|phrase)?|pwd|secret|token|credentials?|t?otp|sk|mnemonic"
+    r"|seed[_\-]?phrase|"
+    r"(?:api|access|private|secret|encryption|signing|auth|master|client|aes|jwt|hmac|licen[cs]e"
+    r"|webhook|session|deploy)[_\-]?key"
+    r"|κωδικ[όο]ς(?:[_\-]?πρ[όο]σβασης)?|συνθηματικ[όο]|passwort|kennwort|contrase[ñn]a|clave"
+    r"|mot[_\-]?de[_\-]?passe)" + _SECRET_QUALIFIER + r")$"
+    # All caps, the word glued on; anchored at the start, so one attempt per name.
+    r"|^(?=[A-Z0-9_.\-]+$)[A-Z0-9_.\-]*?[A-Z0-9](?:PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN)"
+    r"(?:[_.\-]?[0-9]{1,3}|[_.\-](?:PROD|PRODUCTION|DEV|STAGING|STAGE|TEST|OLD|NEW|BASE))?$"
+    r"|(?<=_)PAT$"
 )
 
 # A key and its "=" or ":": KEY=, KEY: , "key": , key=', a JSON-escaped \"key\": in a raw JSONL
 # line, --password=. Only the key is matched here, never its value, so a key that names no secret
-# cannot swallow one that follows it ("user: password=...").
-_KEY = re.compile(
-    r"(?<![A-Za-z0-9_.])(?P<name>[A-Za-z_][A-Za-z0-9_.\-]{0,80})(?:\\?[\"'])?(?P<sep>[ \t]*[=:][ \t]*)"
-)
+# cannot swallow one that follows it ("user: password=..."). A name may hold letters of any script
+# (κωδικός=...), as \w does.
+_KEY = re.compile(r"(?<![\w.])(?P<name>[^\W\d][\w.\-]{0,80})(?:\\?[\"'])?(?P<sep>[ \t]*[=:][ \t]*)")
 # Bare after a tight "=" (KEY=value: env files, CLI flags, kwargs): everything to whitespace.
 # A quote mid-value is part of it ("ab''cd", "ab'\\xcd"); one followed by whitespace, , ; ) } ],
 # the end or a raw JSONL escape closes an enclosing string. A backslash is part of it too, except
@@ -1878,7 +1896,7 @@ _FIELD_HIDDEN = re.compile(r'\\?"type\\?"' + _WS + ":" + _WS + r"1(?![0-9])")
 # How far from a "value" its object's braces are looked for: a field object is small.
 _FIELD_REACH = 1000
 _FIELD_FALLBACK = 300
-_FIELD_NAME_SEP = re.compile(r"[^A-Za-z0-9]+")
+_FIELD_NAME_SEP = re.compile(r"[\W_]+")
 # A vault item's free-text notes often hold what its other fields do not (recovery codes, a PIN,
 # a second password). "notes" is redacted only near "object": "item", before it as `bw get item`
 # prints it or after it as `jq -S` sorts it. Proximity, not containment: a "notes" just after a

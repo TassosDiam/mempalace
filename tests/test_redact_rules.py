@@ -737,6 +737,93 @@ def test_addresses_and_labelled_digests_scale_linearly():
     _scales_linearly(lambda n: "sha256:" * n + h, 300)
 
 
+# ── Secret names the named-value rule did not know ───────────────────────
+# Each addition was counted on local transcripts first; "seed", "pk" and a bare "pat" were left
+# out (npm scripts and code use "seed", "pk" is also a public key, "pat" a regex).
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "PGPASSWORD={v} psql -h db -U app",
+        "export DBPASSWORD={v}",
+        "MYSQLROOTSECRET={v}",
+        "GHTOKEN={v}",
+        "DB_PASSWORD_1={v}",
+        "PASSWORD2={v}",
+        "API_KEY_PROD={v}",
+        "SECRET_KEY_BASE={v}",
+        "token-test={v}",
+        "password_old={v}",
+        "JWT_KEY={v}",
+        "HMAC_KEY={v}",
+        "LICENSE_KEY={v}",
+        "licence_key: '{v}'",
+        "WEBHOOK_KEY={v}",
+        "SESSION_KEY={v}",
+        "sessionKey = '{v}'",
+        "DEPLOY_KEY={v}",
+        "GITHUB_PAT={v}",
+        "STRIPE_SK={v}",
+        "sk={v}",
+        'SEED_PHRASE="{v}"',
+        "seedPhrase: '{v}'",
+        "MNEMONIC={v}",
+        "κωδικός={v}",
+        'κωδικός: "{v}"',
+        "ΚΩΔΙΚΟΣ={v}",
+        "κωδικος_προσβασης={v}",
+        "συνθηματικό: '{v}'",
+        "Passwort={v}",
+        'Kennwort: "{v}"',
+        'contraseña: "{v}"',
+        "clave={v}",
+        "mot_de_passe={v}",
+    ],
+)
+def test_a_value_under_a_newly_known_secret_name_is_hidden(template):
+    value = "hunter2pass"
+    out = _settled(template.format(v=value), skip_shapes=True)
+    assert value not in out and "[redacted assignment]" in out
+    name = template.split("{v}")[0].rstrip("='\" :")
+    assert out.startswith(name)
+
+
+def test_a_vault_field_named_in_another_language_is_hidden():
+    out = _settled('{"name": "Κωδικός πρόσβασης", "value": "hunter2pass", "type": 0}')
+    assert "hunter2pass" not in out and "Κωδικός πρόσβασης" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "rng = np.random.default_rng(seed=42)",
+        '"seed": "tsx prisma/seed.ts",',
+        "SEED=1234 npm test",
+        "Book.objects.get(pk=5)",
+        "pat=re.compile(r'[a-z]+')",
+        "BYPASS=hunter2pass",
+        "COMPASS=hunter2pass",
+        "max_tokens=4096",
+        "TOKENS=hunter2pass",
+        "SECRET_FILE=/run/secrets/db",
+        "primary_key=hunter2pass",
+        "cache_key=hunter2pass",
+        "PASSWORD_PROMPT=hunter2pass",
+        "Ο κωδικός: γραμμένος σε Python",
+        "La clave: importante",
+    ],
+)
+def test_a_name_that_is_not_a_secret_keeps_its_value(text):
+    assert redact(text, skip_shapes=True) == text
+
+
+def test_secret_names_scale_linearly():
+    _scales_linearly(lambda n: "A" * n + "PASSWORD=x", 2000)
+    _scales_linearly(lambda n: "A_" * n + "PASSWORD_1=x", 2000)
+    _scales_linearly(lambda n: ("ΚΩΔΙΚΟΣ" * 10 + "=x ") * n, 200)
+
+
 # ── Cases from an earlier upstream detector ──────────────────────────────
 # A closed upstream proposal redacted private keys and tokens in mined chunks. Its cases, rebuilt
 # from its description: each is a shape that real transcripts hold.
