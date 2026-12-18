@@ -1326,31 +1326,38 @@ def _redact_netrc(text: str) -> str:
 # lower-case letters, so no shape takes it. Twelve or more listed words in a row, with only blanks,
 # commas, quotes, line breaks (raw or JSON-escaped), the Bash output arrow or list numbers ("1.",
 # "2)") between them, become one mnemonic placeholder. Prose does not run that long on the list:
-# its commonest words (the, of, to, and, a, is) are not on it.
+# its commonest words (the, of, to, and, a, is) are not on it. A phrase is drawn at random, so
+# its words are nearly all different: a run needs 9 different ones, which keeps a phrase with a
+# repeated word or two and leaves filler ("long text long text ...", "echo echo ...") alone. A
+# word glued to a digit ("word0") is an identifier, not a word.
 _MNEMONIC_MIN = 12
+_MNEMONIC_MIN_DISTINCT = 9
 _MNEMONIC_GAP = r"(?:[ \t\r\n,\"']|\\[nrt]|→|[0-9]{1,3}(?![0-9])[.):]?)+"
 # A run of 12+ short lower-case words with such gaps: the only places the list is looked up.
 _MNEMONIC_RUN = re.compile(
-    r"(?:(?<![A-Za-z\\])|(?<=\\[nrt]))(?:[a-z]{3,8}"
+    r"(?:(?<![A-Za-z\\])|(?<=\\[nrt]))(?:[a-z]{3,8}(?![0-9])"
     + _MNEMONIC_GAP
-    + r"){%d,}[a-z]{3,8}(?![A-Za-z])" % (_MNEMONIC_MIN - 1)
+    + r"){%d,}[a-z]{3,8}(?![A-Za-z0-9])" % (_MNEMONIC_MIN - 1)
 )
-_MNEMONIC_WORD = re.compile(r"(?:(?<![A-Za-z\\])|(?<=\\[nrt]))[a-z]{3,8}(?![A-Za-z])")
+_MNEMONIC_WORD = re.compile(r"(?:(?<![A-Za-z\\])|(?<=\\[nrt]))[a-z]{3,8}(?![A-Za-z0-9])")
 
 
 def _redact_mnemonics(text: str) -> str:
     spans = []
-    for run in _MNEMONIC_RUN.finditer(text):
-        words = []
-        for word in _MNEMONIC_WORD.finditer(text, run.start(), run.end()):
+
+    def close(run):
+        if len(run) >= _MNEMONIC_MIN and len({w for w, _ in run}) >= _MNEMONIC_MIN_DISTINCT:
+            spans.append((run[0][1][0], run[-1][1][1]))
+
+    for found in _MNEMONIC_RUN.finditer(text):
+        run = []
+        for word in _MNEMONIC_WORD.finditer(text, found.start(), found.end()):
             if word.group() in BIP39_ENGLISH:
-                words.append(word.span())
-                continue
-            if len(words) >= _MNEMONIC_MIN:
-                spans.append((words[0][0], words[-1][1]))
-            words = []
-        if len(words) >= _MNEMONIC_MIN:
-            spans.append((words[0][0], words[-1][1]))
+                run.append((word.group(), word.span()))
+            else:
+                close(run)
+                run = []
+        close(run)
     return _replace_spans(text, spans, lambda value: _placeholder("mnemonic", value))
 
 

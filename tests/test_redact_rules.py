@@ -409,10 +409,30 @@ def test_a_recovery_phrase_is_one_placeholder(layout, n):
         "word " * 11,
         "Add more about this later: you can also ask what the main problem was and why.",
         " ".join(["abandon"] * 6 + ["the"] + ["abandon"] * 6),
+        # Listed words repeated, as filler in a test or a document: few different words.
+        "long text " * 50,
+        "echo " * 60,
+        "word sun word sun word sun word sun word sun word sun word sun",
+        # Words glued to a number are identifiers, not words of a phrase.
+        " ".join(f"word{i}" for i in range(40)),
     ],
 )
 def test_text_that_is_not_a_phrase_stays(text):
     assert redact(text) == text
+
+
+def test_a_phrase_with_a_repeated_word_is_still_hidden():
+    words = _phrase(12)
+    words[7], words[10] = words[2], words[2]  # 10 different words of 12
+    out = _settled(" ".join(words), skip_shapes=True)
+    assert out.startswith("[redacted mnemonic sha256:") and out.count("[redacted") == 1
+
+
+def test_a_phrase_inside_repeated_filler_is_hidden():
+    words = _phrase(12)
+    out = _settled("echo " * 20 + " ".join(words) + " echo" * 20, skip_shapes=True)
+    assert out.count("[redacted mnemonic sha256:") == 1
+    assert not any(w in out.split() for w in words if w != "echo")
 
 
 def test_recovery_phrases_scale_linearly():
