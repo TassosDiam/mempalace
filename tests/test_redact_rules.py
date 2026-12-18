@@ -167,3 +167,47 @@ def test_a_pem_key_behind_the_arrow_in_a_longer_output_leaves_the_rest():
     assert out.startswith("→ $ cat id_ed25519\n→ [redacted pem sha256:")
     assert out.endswith("]\n→ done")
     assert all(_hidden(line, out) for line in body)
+
+
+def test_the_tail_of_a_pem_key_whose_begin_line_was_cut_is_one_placeholder():
+    pem, body = _pem()
+    tail = pem.split("\n")[9:]
+    out = _settled("\n".join(["step 39 done"] + tail), skip_shapes=True)
+    assert out.startswith("step 39 done\n[redacted pem sha256:") and out.count("[redacted") == 1
+    assert all(_hidden(line, out) for line in body[8:])
+
+
+def test_the_tail_after_the_omitted_lines_marker_is_redacted():
+    pem, body = _pem(last=3)
+    lines = ["... [40 lines omitted] ..."] + pem.split("\n")[12:]
+    out = _settled("\n".join("→ " + line for line in lines), skip_shapes=True)
+    assert out.startswith("→ ... [40 lines omitted] ...\n→ [redacted pem sha256:")
+    assert all(_hidden(line, out) for line in body[11:])
+    assert body[-1] not in out
+
+
+def test_the_tail_of_a_pem_key_in_a_json_string_is_redacted():
+    pem, body = _pem()
+    text = '{"stdout": "' + "\\n".join(pem.split("\n")[20:]) + '\\n"}'
+    out = _settled(text, skip_shapes=True)
+    assert all(_hidden(line, out) for line in body[19:])
+    assert out.endswith('\\n"}')
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"-----END {_LABEL}-----",
+        f"The file ends with\n-----END {_LABEL}-----",
+        f"ok\n-----END {_LABEL}-----",
+        f"see the footer below\n\n-----END {_LABEL}-----\nthen nothing",
+    ],
+)
+def test_an_end_line_with_no_key_before_it_stays(text):
+    assert redact(text) == text
+
+
+def test_pem_tails_scale_linearly():
+    _scales_linearly(lambda n: f"-----END {_LABEL}-----\n" * n, 500)
+    _scales_linearly(lambda n: ("A" * 64 + "\n") * n + "x y\n" + f"-----END {_LABEL}-----", 500)
+    _scales_linearly(lambda n: ("A" * 64 + "\n" + f"-----END {_LABEL}-----\n") * n, 300)

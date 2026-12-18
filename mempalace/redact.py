@@ -155,6 +155,65 @@ _PEM = (
     rf"(?:{_PEM_GAP}+(?:{_PEM_B64}{{16,}}{_PEM_BL}*{_PEM_EOL}|(?!{_PEM_LINE_NO}){_PEM_B64}{{1,15}}{_PEM_BL}*{_PEM_LAST}))*"
     rf"(?:{_PEM_GAP}*{_PEM_END})?"
 )
+# A key whose BEGIN line was cut off: a Bash output keeps its first and last 20 lines, so a long one
+# leaves the end of a key with its END line and no BEGIN. Each END line is walked back from, one line
+# at a time, over body lines (16+ characters; the last one, or the two around a PGP checksum, may be
+# shorter), and the run becomes one pem placeholder; the line that stops the walk stays. Walking back
+# from END, never forward from every line start, keeps the work linear: a run is walked once, by the
+# END that closes it, and a long base64 blob with no END under it costs nothing.
+_PEM_SEP_RE = re.compile(_PEM_SEP)
+_PEM_LEAD_RE = re.compile(_PEM_LEAD)
+_PEM_END_RE = re.compile(_PEM_END)
+_PEM_TAIL_LINE = re.compile(rf"{_PEM_LEAD}(?P<b>{_PEM_B64}+){_PEM_BL}*")
+_PEM_CHECKSUM = re.compile(r"=[A-Za-z0-9+/]{4}")
+# The first line of a JSON or code string: the walk stops at it, but a long run right after the
+# quote that opens the string is the key's.
+_PEM_TAIL_OPENED = re.compile(rf"[\"'`](?P<b>{_PEM_B64}{{16,}}){_PEM_BL}*\Z")
+# Longer than any wrapped body line (64, 76 or 128 columns) with its lead.
+_PEM_TAIL_MAX_LINE = 200
+
+
+def _line_before(text: str, end: int) -> Optional[Tuple[int, int]]:
+    """The line that ends at ``end``: where it starts and where the line break before it starts
+    (-1 at the start of the text). None for a line longer than any body line."""
+    lo = max(0, end - _PEM_TAIL_MAX_LINE)
+    breaks = list(_PEM_SEP_RE.finditer(text, lo, end))
+    if breaks:
+        return breaks[-1].end(), breaks[-1].start()
+    return (0, -1) if lo == 0 else None
+
+
+def _redact_pem_tails(text: str) -> str:
+    if "END" not in text:
+        return text
+    spans = []
+    for end in _PEM_END_RE.finditer(text):
+        line = _line_before(text, end.start())
+        # Only a lead may share the END line: a body glued to it is the PEM rule's to take.
+        if line is None or not _PEM_LEAD_RE.fullmatch(text, line[0], end.start()):
+            continue
+        brk, first, walked, long_seen, checksum = line[1], None, 0, False, False
+        while brk >= 0:
+            prev = _line_before(text, brk)
+            body = prev and _PEM_TAIL_LINE.fullmatch(text, prev[0], brk)
+            if not body:
+                opened = prev and walked and _PEM_TAIL_OPENED.search(text, prev[0], brk)
+                if opened:
+                    first, long_seen = opened.start("b"), True
+                break
+            # A short line only as the last data line, or the one before a PGP checksum line.
+            data = body.group("b")
+            if walked == 0:
+                checksum = _PEM_CHECKSUM.fullmatch(data) is not None
+            elif len(data) < 16 and not (walked == 1 and checksum):
+                break
+            long_seen = long_seen or len(data) >= 16
+            first, walked, brk = body.start("b"), walked + 1, prev[1]
+        if first is not None and long_seen:
+            spans.append((first, end.end()))
+    return _replace_spans(text, spans, lambda value: _placeholder("pem", value))
+
+
 # A PuTTY private key file's private lines: the count line and the base64 lines after it, each of
 # 16+ characters or the short last one right before Private-MAC (prose after it stays). The first
 # line may sit on the count line, and is a body line as in the PEM body.
@@ -698,6 +757,7 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
             return _placeholder(kind, m.group(0))
 
         clean = combined.sub(replace, clean)
+    clean = _redact_pem_tails(clean)
     clean = _redact_codes(clean)
     clean = _redact_http_credentials(clean)
     # Named values are judged partly by distance (a field's braces, a vault item's marker), and
