@@ -88,6 +88,8 @@ import re
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 
+from .bip39_words import BIP39_ENGLISH
+
 logger = logging.getLogger(__name__)
 
 # Kind -> pattern. Each matches a credential's shape only.
@@ -769,6 +771,7 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     clean = _redact_http_credentials(clean)
     clean = _redact_k8s_secrets(clean)
     clean = _redact_netrc(clean)
+    clean = _redact_mnemonics(clean)
     # Named values are judged partly by distance (a field's braces, a vault item's marker), and
     # replacing one value moves its neighbours closer. Each pass only adds placeholders (one is
     # never replaced), so passes repeat until nothing changes. A cascade that has not settled by
@@ -1125,6 +1128,39 @@ def _redact_netrc(text: str) -> str:
             if not secret.group("v").startswith("[redacted"):
                 spans.append(secret.span("v"))
     return _replace_spans(text, spans, ASSIGNMENT_PLACEHOLDER)
+
+
+# --- Wallet recovery phrases --------------------------------------------------------------------
+# A BIP-39 recovery phrase (12 to 24 words of its 2048-word list) is a wallet's whole key, and is all
+# lower-case letters, so no shape takes it. Twelve or more listed words in a row, with only blanks,
+# commas, quotes, line breaks (raw or JSON-escaped), the Bash output arrow or list numbers ("1.",
+# "2)") between them, become one mnemonic placeholder. Prose does not run that long on the list:
+# its commonest words (the, of, to, and, a, is) are not on it.
+_MNEMONIC_MIN = 12
+_MNEMONIC_GAP = r"(?:[ \t\r\n,\"']|\\[nrt]|→|[0-9]{1,3}(?![0-9])[.):]?)+"
+# A run of 12+ short lower-case words with such gaps: the only places the list is looked up.
+_MNEMONIC_RUN = re.compile(
+    r"(?:(?<![A-Za-z\\])|(?<=\\[nrt]))(?:[a-z]{3,8}"
+    + _MNEMONIC_GAP
+    + r"){%d,}[a-z]{3,8}(?![A-Za-z])" % (_MNEMONIC_MIN - 1)
+)
+_MNEMONIC_WORD = re.compile(r"(?:(?<![A-Za-z\\])|(?<=\\[nrt]))[a-z]{3,8}(?![A-Za-z])")
+
+
+def _redact_mnemonics(text: str) -> str:
+    spans = []
+    for run in _MNEMONIC_RUN.finditer(text):
+        words = []
+        for word in _MNEMONIC_WORD.finditer(text, run.start(), run.end()):
+            if word.group() in BIP39_ENGLISH:
+                words.append(word.span())
+                continue
+            if len(words) >= _MNEMONIC_MIN:
+                spans.append((words[0][0], words[-1][1]))
+            words = []
+        if len(words) >= _MNEMONIC_MIN:
+            spans.append((words[0][0], words[-1][1]))
+    return _replace_spans(text, spans, lambda value: _placeholder("mnemonic", value))
 
 
 # --- Values named as secrets -------------------------------------------------------------------

@@ -359,3 +359,63 @@ def test_text_about_logins_stays(text):
 def test_netrc_scales_linearly():
     _scales_linearly(lambda n: "machine a.b login x " * n, 400)
     _scales_linearly(lambda n: "machine a.b " + "login x " * n, 400)
+
+
+# ── Wallet recovery phrases ──────────────────────────────────────────────
+
+
+def test_the_wordlist_is_bip39_english():
+    import hashlib
+
+    from mempalace.bip39_words import BIP39_ENGLISH
+
+    words = sorted(BIP39_ENGLISH)
+    assert len(words) == 2048 and words[0] == "abandon" and words[-1] == "zoo"
+    digest = hashlib.sha256(("\n".join(words) + "\n").encode()).hexdigest()
+    assert digest == "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda"
+
+
+def _phrase(n: int) -> list:
+    from mempalace.bip39_words import BIP39_ENGLISH
+
+    return _rng.sample(sorted(BIP39_ENGLISH), n)
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        lambda w: " ".join(w),
+        lambda w: "\n".join(f"{i}. {x}" for i, x in enumerate(w, 1)),
+        lambda w: "\n".join(f"→ {i}) {x}" for i, x in enumerate(w, 1)),
+        lambda w: "[" + ", ".join(f'"{x}"' for x in w) + "]",
+        lambda w: '{"stdout": "' + "\\n".join(w) + '"}',
+    ],
+)
+@pytest.mark.parametrize("n", [12, 24])
+def test_a_recovery_phrase_is_one_placeholder(layout, n):
+    words = _phrase(n)
+    # "Done" is capitalised: a listed word right after the phrase would be taken with it.
+    text = "My seed, keep it safe:\n" + layout(words) + "\nDone."
+    out = _settled(text, skip_shapes=True)
+    assert out.startswith("My seed, keep it safe:\n") and out.endswith("\nDone.")
+    assert out.count("[redacted mnemonic sha256:") == 1
+    assert sum(w in out.split() for w in words) <= 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        " ".join(["abandon", "ability", "able", "about", "above", "absent"] * 2)[:-1],
+        "word " * 11,
+        "Add more about this later: you can also ask what the main problem was and why.",
+        " ".join(["abandon"] * 6 + ["the"] + ["abandon"] * 6),
+    ],
+)
+def test_text_that_is_not_a_phrase_stays(text):
+    assert redact(text) == text
+
+
+def test_recovery_phrases_scale_linearly():
+    _scales_linearly(lambda n: "abandon " * n, 2000)
+    _scales_linearly(lambda n: "abandon zzzzzzzzzz " * n, 2000)
+    _scales_linearly(lambda n: ("abandon " * 11 + "11111111111 ") * n, 200)
