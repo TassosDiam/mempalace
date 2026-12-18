@@ -269,6 +269,20 @@ def _lookup_string(key: str, value: str) -> str:
     return _redact.redact(value)
 
 
+# A key that names a secret decides that its value is one, as the same pair written as text
+# ("password": "…") would: the value becomes [redacted assignment] whatever its shape, unless it
+# is empty, a reference or a placeholder, or another rule already replaced it whole (which keeps
+# its kind). A PIN name takes 4 or more digits only, as in text. The items of a list under such a
+# key go the same way. Lookup keys keep their own rule; none of them names a secret.
+def _secret_key_value(key: str, value: str, out: str) -> bool:
+    if not key or not value.strip():
+        return False
+    words = _redact._FIELD_NAME_SEP.sub("_", key).strip("_")
+    if _redact._SECRET_NAME.search(words):
+        return not _redact._placeholder_value(out.strip())
+    return bool(_redact._PIN_NAME.search(words) and _redact._PIN_DIGITS.fullmatch(value.strip()))
+
+
 def _keyed(key, value):
     """``value`` found under ``key``, redacted by that key's rule, at any depth."""
     if isinstance(value, str):
@@ -276,7 +290,8 @@ def _keyed(key, value):
             return _lookup_string(key, value)
         # A digest or an id by name keeps its hex (a content hash for dedup).
         skip_hex = bool(_redact._ID_FIELD.search(key) and _redact._WHOLE_HEX.fullmatch(value))
-        return _redact.redact(value, skip_hex=skip_hex)
+        out = _redact.redact(value, skip_hex=skip_hex)
+        return _redact.ASSIGNMENT_PLACEHOLDER if _secret_key_value(key, value, out) else out
     if isinstance(value, dict):
         out = {k: _keyed(k if isinstance(k, str) else "", v) for k, v in value.items()}
         return value if all(out[k] is value[k] for k in value) else out

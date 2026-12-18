@@ -318,6 +318,100 @@ def test_an_unlisted_key_gets_every_rule():
     assert token not in repr(redact_metadatas({"entities": token}))
 
 
+# ── Secret-named keys ────────────────────────────────────────────────────
+
+# A weak value, as a user writes one; no shape rule takes it.
+WEAK = "hunter" + "2pass"
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ({"password": WEAK}, {"password": A}),
+        ({"metadata": {"db": {"db_password": WEAK}}}, {"metadata": {"db": {"db_password": A}}}),
+        ({"api_key": "qz1edi5ya9wqci46mjmvx9e8"}, {"api_key": A}),
+        ({"API Key": WEAK}, {"API Key": A}),
+        ({"clientSecret": "two words"}, {"clientSecret": A}),
+        ({"db.password": WEAK, "user": "app"}, {"db.password": A, "user": "app"}),
+        ({"token": [WEAK, "${TOKEN}", "another"]}, {"token": [A, "${TOKEN}", A]}),
+        ({"auth": {"credentials": (WEAK, WEAK)}}, {"auth": {"credentials": (A, A)}}),
+        ([{"secret": "x"}, {"note": WEAK}], [{"secret": A}, {"note": WEAK}]),
+        ({"pin": "4821"}, {"pin": A}),
+        ({"recovery_pin": "1234 5678"}, {"recovery_pin": A}),
+    ],
+)
+def test_a_value_under_a_secret_named_key_is_hidden(value, expected):
+    from mempalace.redact_gates import redact_value
+
+    out = redact_value(value)
+    assert out == expected
+    assert redact_value(out) == out
+
+
+def test_a_secret_named_key_keeps_the_kind_another_rule_found():
+    from mempalace.redact_gates import redact_value
+
+    token = FAKE["github"]
+    assert redact_value({"token": token}) == {"token": _placeholder("github", token)}
+
+
+def test_metadata_and_tool_arguments_lose_a_value_under_a_secret_named_key():
+    from mempalace.redact_gates import redact_metadatas, redact_tool_arguments
+
+    assert redact_metadatas([{"token": WEAK, "wing": "w"}]) == [{"token": A, "wing": "w"}]
+    args = {"content": "notes", "metadata": {"password": WEAK}}
+    assert redact_tool_arguments("mempalace_add_drawer", args) == {
+        "content": "notes",
+        "metadata": {"password": A},
+    }
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"password": ""},
+        {"password": "   "},
+        {"password": "${DB_PASSWORD}"},
+        {"password": "$DB_PASSWORD"},
+        {"password": "$(bw get password db)"},
+        {"token": "<your token>"},
+        {"secret": "[redacted assignment]"},
+        {"api_key": "***"},
+        {"password": None},
+        {"password": 1234},
+        {"has_password": True},
+        {"password": "false"},
+        {"password_hint": "the name of the dog"},
+        {"max_tokens": "128000"},
+        {"tokens": "a list of words"},
+        {"secret_file": "/run/secrets/db"},
+        {"pin": "pinned"},
+        {"pin": "true"},
+    ],
+)
+def test_a_reference_or_a_key_that_names_no_secret_keeps_its_value(value):
+    from mempalace.redact_gates import redact_value
+
+    assert redact_value(value) is value
+
+
+def test_no_lookup_key_or_tool_argument_is_taken_for_a_secret_name():
+    from mempalace.mcp_server import TOOLS
+    from mempalace.redact_gates import (
+        CONTENT_ARGUMENTS,
+        LOOKUP_KEYS,
+        SCALAR_ARGUMENTS,
+        redact_value,
+    )
+
+    found = {}
+    for tool in TOOLS.values():
+        _schema_properties(tool["input_schema"], found)
+    names = sorted(set(found) | LOOKUP_KEYS | CONTENT_ARGUMENTS | SCALAR_ARGUMENTS)
+    value = {name: WEAK for name in names}
+    assert redact_value(value) is value
+
+
 # ── Re-mine ──────────────────────────────────────────────────────────────
 
 
