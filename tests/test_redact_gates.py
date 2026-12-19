@@ -7,11 +7,12 @@ The collection-wrapper and backend tests are ported from techempower-org/mempala
 from __future__ import annotations
 
 import hashlib
+import hmac
 import os
 
 import pytest
 
-from mempalace.redact import SecretPatternsUnavailable, redact
+from mempalace.redact import SecretPatternsUnavailable, _hash_key, redact
 
 # Built at run time so the file itself holds no credential-shaped literal.
 FAKE = {
@@ -29,7 +30,8 @@ _ASSIGN = "[redacted assignment]"
 
 
 def _placeholder(kind, value):
-    return f"[redacted {kind} sha256:{hashlib.sha256(value.encode()).hexdigest()[:8]}]"
+    digest = hmac.new(_hash_key(), value.encode(), hashlib.sha256).hexdigest()[:8]
+    return f"[redacted {kind} hmac:{digest}]"
 
 
 @pytest.fixture(autouse=True)
@@ -669,7 +671,7 @@ def test_a_transcript_with_a_lone_surrogate_in_a_secret_is_stored_redacted(tmp_p
     mine_convos(str(src), palace_path, wing="w9")
     docs = get_collection(palace_path, create=False).get(include=["documents"])["documents"]
     stored = "\n".join(docs)
-    assert "[redacted otpauth sha256:" in stored, docs
+    assert "[redacted otpauth hmac:" in stored, docs
     assert "JBSWY3DPEHPK3PXP" not in stored and "\udc80" not in stored
 
 
@@ -749,7 +751,7 @@ def test_the_revision_journal_holds_no_secret(tmp_path):
     )
     text = revisions_path(str(palace)).read_text()
     assert FAKE["github"] not in text and FAKE["aws"] not in text
-    assert "[redacted github sha256:" in text
+    assert "[redacted github hmac:" in text
 
 
 # ── Entry gate: MCP tool arguments ────────────────────────────────────────
@@ -883,7 +885,7 @@ def test_a_tool_call_forwarded_to_a_hub_is_redacted_before_it_is_sent(monkeypatc
     hub.call_tool("mempalace_add_drawer", {"wing": "w", "room": "r", "content": FAKE["slack"]})
     hub.post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     assert len(sent) == 2
-    assert FAKE["slack"] not in sent[0] and "[redacted slack sha256:" in sent[0]
+    assert FAKE["slack"] not in sent[0] and "[redacted slack hmac:" in sent[0]
     assert '"tools/list"' in sent[1]
 
 
@@ -933,7 +935,7 @@ def test_the_logstream_stores_no_secret_and_keeps_its_routing(tmp_path):
         artifact_ids=[artifact["id"]],
     )
     stored = ls.get_artifact(artifact["id"])
-    assert "[redacted aws sha256:" in stored["content"]
+    assert "[redacted aws hmac:" in stored["content"]
     assert stored["sha256"] == hashlib.sha256(stored["content"].encode("utf-8")).hexdigest()
     (listed,) = ls.list_events(topic="deploy-Zq8xW2vT7xW2vT7xW2")
     assert listed["id"] == event["id"]
@@ -999,7 +1001,7 @@ def test_a_tunnel_label_holds_no_secret(tmp_path, monkeypatch):
     monkeypatch.setattr(palace_graph, "_legacy_tunnel_file", lambda: str(tmp_path / "legacy.json"))
     palace_graph.create_tunnel("wa", "r1", "wb", "r1", label=f"uses {FAKE['github']}", kind="topic")
     text = tunnel_file.read_text()
-    assert FAKE["github"] not in text and "[redacted github sha256:" in text
+    assert FAKE["github"] not in text and "[redacted github hmac:" in text
 
 
 def test_a_path_key_keeps_a_token_shaped_folder_even_with_spaces():

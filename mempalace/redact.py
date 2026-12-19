@@ -7,9 +7,11 @@ drawer that any agent can search. So every write path passes its text through
 backend collection's ``add``, ``upsert`` and ``update`` pass their documents and
 the string values of their metadata through it again (see
 ``mempalace.redact_gates``). A secret becomes
-``[redacted <kind> sha256:<first 8 hex>]``. The short hash lets someone who
-already holds a candidate check it against the drawer (a leak report); for a
-provider token, a long random string, it recovers nothing. A match of a
+``[redacted <kind> hmac:<first 8 hex>]``, an HMAC-SHA-256 of the value under a
+random key kept in the config directory (``redaction.key``, mode 0600). The
+short hash lets someone on this machine who already holds a candidate check it
+against the drawer (a leak report); without the key it confirms no guess, and
+for a provider token, a long random string, it recovers nothing. A match of a
 configured pattern, which may be a guessable value, is ``[redacted custom]``
 with no hash, and so is a one-time code (``[redacted code]``), six digits
 being easy to guess. Existing placeholders are never matched again, so a write
@@ -117,11 +119,13 @@ import bisect
 import fnmatch
 import functools
 import hashlib
+import hmac
 import itertools
 import json
 import logging
 import os
 import re
+import stat
 import threading
 from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Tuple
 
@@ -511,7 +515,7 @@ class SecretRedactionFailed(SecretPatternsUnavailable):
 # A placeholder this module wrote. Every pass matches it first and keeps it as it is, so a later
 # pass never rewrites an earlier one's work, and redaction is idempotent even when a configured
 # pattern would match its hex. An env placeholder's name is scanned before that (_redact_env_names).
-_PLACEHOLDER = r"\[redacted (?:[a-z]+ sha256:[0-9a-f]{8}|custom|code|assignment|env [A-Za-z_][A-Za-z0-9_]{0,80})\]"
+_PLACEHOLDER = r"\[redacted (?:[a-z]+ hmac:[0-9a-f]{8}|custom|code|assignment|env [A-Za-z_][A-Za-z0-9_]{0,80})\]"
 
 _KEEP = re.compile(_PLACEHOLDER)
 
@@ -985,16 +989,115 @@ def patterns() -> List[Pass]:
     return _state()[0]
 
 
+# --- The placeholder's hash ----------------------------------------------------------------------
+# The 8 hex were the start of a plain SHA-256 of the value, so anyone holding a drawer or a search
+# result could test guesses at a weak value that a shape caught (a quoted password) offline, one
+# false match in about four billion (2026-12-18 review). They are an HMAC-SHA-256 under a random
+# key that the first hashed placeholder makes in the config directory, readable by its owner only:
+# the same value gives the same placeholder on this machine, and the hash confirms nothing without
+# the key. Deleting the key starts a new one, and placeholders written after that differ from
+# those already stored. A key that cannot be read, made or parsed stops the write, as a broken
+# config does; its contents are never quoted.
+KEY_FILE = "redaction.key"
+_KEY_HEX = re.compile(rb"[ \t\r\n]*([0-9a-fA-F]{64})[ \t\r\n]*")
+_key_lock = threading.Lock()
+_key_cache: Dict[str, Any] = {"sig": None, "key": None}
+
+
+def _key_unusable(path: str, why: str) -> SecretPatternsUnavailable:
+    return SecretPatternsUnavailable(
+        f"redaction key {path} {why}; restore it, or delete it to start a new key "
+        "(placeholders already stored keep the old key's hashes)"
+    )
+
+
+def _make_key(path: str) -> None:
+    """Put a new random key at ``path`` unless one is there: a key another process made first
+    wins, so every process on the machine hashes with the same key."""
+    from . import fsio
+
+    directory = os.path.dirname(path)
+    if not os.path.isdir(directory):
+        fsio.make_private_dir(directory)
+    line = (os.urandom(32).hex() + "\n").encode("ascii")
+    fd, tmp = fsio.open_new_temp_file(directory, prefix=f".{KEY_FILE}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(line)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            # A link never replaces a file, and the key is whole before its name appears.
+            os.link(tmp, path)
+        except FileExistsError:
+            return
+        except OSError:
+            # A filesystem with no hard links: create the name itself, never over a key.
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                out = os.open(path, flags, 0o600)
+            except FileExistsError:
+                return
+            with os.fdopen(out, "wb") as handle:
+                handle.write(line)
+                handle.flush()
+                os.fsync(handle.fileno())
+        fsio.fsync_directory(directory)
+    finally:
+        fsio.unlink_quietly(tmp)
+
+
+def _read_key(path: str) -> bytes:
+    if os.name != "nt":
+        # A key others can read lets them test guesses again; it is the owner's file, so close it.
+        try:
+            if stat.S_IMODE(os.stat(path).st_mode) & 0o077:
+                os.chmod(path, 0o600)
+        except OSError:
+            pass
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(4096)
+    except OSError as exc:
+        raise _key_unusable(path, f"cannot be read ({type(exc).__name__})") from None
+    m = _KEY_HEX.fullmatch(raw)
+    if m is None:
+        raise _key_unusable(path, "is not 64 hex digits")
+    return bytes.fromhex(m.group(1).decode("ascii"))
+
+
+def _hash_key() -> bytes:
+    """This machine's key for placeholder hashes: read from the config directory, or made there
+    on first use. Re-read when the file changes."""
+    from .config import _default_config_dir
+
+    path = os.path.join(str(_default_config_dir()), KEY_FILE)
+    with _key_lock:
+        sig = (path, _stat_sig(path))
+        if sig[1] is not None and _key_cache["sig"] == sig:
+            return _key_cache["key"]
+        _key_cache["sig"] = None
+        if sig[1] is None:
+            try:
+                _make_key(path)
+            except OSError as exc:
+                raise _key_unusable(path, f"cannot be made ({type(exc).__name__})") from None
+        key = _read_key(path)
+        _key_cache["sig"], _key_cache["key"] = (path, _stat_sig(path)), key
+        return key
+
+
 def _placeholder(kind: str, value: str) -> str:
     if kind in _UNHASHED:
         # A configured pattern may catch a guessable value (a password), and a one-time code is
-        # six digits; an unkeyed hash of either would let any reader test guesses.
+        # six digits: a million guesses, which a reader on this machine, who has the key, can try.
         return _UNHASHED[kind]
     # Parsed JSON can hold half of a surrogate pair ("\udc80"), which plain UTF-8 refuses, inside
     # a value that may hold any character (an otpauth URI, a PEM header line). Any other string
     # encodes to the same bytes either way, so its placeholder is unchanged.
-    digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()[:8]
-    return f"[redacted {kind} sha256:{digest}]"
+    data = value.encode("utf-8", "surrogatepass")
+    digest = hmac.new(_hash_key(), data, hashlib.sha256).hexdigest()[:8]
+    return f"[redacted {kind} hmac:{digest}]"
 
 
 def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
@@ -1977,7 +2080,7 @@ _NOT_A_VALUE = re.compile(
     r"|your[_\-](?:api[_\-]?key|key|token|secret|password)))"
 )
 # The same, at the start of a tight bare value, for a reference that holds spaces
-# ("$(bw get password db)", "<your key>", "{{ vault_db }}", "[redacted github sha256:…]"). It is
+# ("$(bw get password db)", "<your key>", "{{ vault_db }}", "[redacted github hmac:…]"). It is
 # kept only when the value ends right after it; "${VAR}secret" is redacted, reference and all.
 _LEADING_REFERENCE = re.compile(
     r"\$\{[^{}\n]{1,200}\}|\$\([^()\n]{1,200}\)|\{\{[^{}\n]{1,200}\}\}|<[^<>\n]{1,100}>"

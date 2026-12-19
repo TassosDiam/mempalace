@@ -8,13 +8,14 @@ these tests are that fork's.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import random as _random
 import string as _string
 
 import pytest
 
-from mempalace.redact import SecretPatternsUnavailable, redact, redact_metadatas
+from mempalace.redact import SecretPatternsUnavailable, _hash_key, redact, redact_metadatas
 
 # Built at run time so the file itself holds no credential-shaped literal.
 FAKE = {
@@ -77,7 +78,8 @@ def scales_linearly():
 
 
 def _placeholder(kind, value):
-    return f"[redacted {kind} sha256:{hashlib.sha256(value.encode()).hexdigest()[:8]}]"
+    digest = hmac.new(_hash_key(), value.encode(), hashlib.sha256).hexdigest()[:8]
+    return f"[redacted {kind} hmac:{digest}]"
 
 
 @pytest.fixture(autouse=True)
@@ -156,7 +158,7 @@ def test_a_placeholder_just_written_is_not_rewritten_by_a_later_pattern(_config)
     once = redact("id " + FAKE["aws"] + " end")
     assert once == f"id {_placeholder('aws', FAKE['aws'])} end"
     assert redact(once) == once
-    assert re.fullmatch(r"id \[redacted aws sha256:[0-9a-f]{8}\] end", once)
+    assert re.fullmatch(r"id \[redacted aws hmac:[0-9a-f]{8}\] end", once)
 
 
 def test_a_namedtuple_holding_a_secret_comes_back_as_a_plain_tuple():
@@ -339,7 +341,7 @@ def test_references_and_masks_that_are_the_whole_value_are_kept():
         "PASSWORD=${DB_PASSWORD:-x} next",
         "PASSWORD=$(bw get password db) next",
         "PASSWORD=[REDACTED]",
-        'PASSWORD="[redacted github sha256:0123abcd]"',
+        'PASSWORD="[redacted github hmac:0123abcd]"',
         "PASSWORD=<your key>",
     ):
         assert redact(text) is text, text
@@ -452,7 +454,7 @@ def test_a_bare_jwt_is_redacted_wherever_it_is_printed(prefix):
     value = _jwt()
     out = redact(f"{prefix}{value} end")
     assert value not in out
-    assert "[redacted jwt sha256:" in out or "[redacted assignment]" in out
+    assert "[redacted jwt hmac:" in out or "[redacted assignment]" in out
 
 
 def test_a_base64_json_blob_is_redacted_and_a_short_one_is_not():
@@ -948,7 +950,7 @@ assert (
 
 
 def _ph(kind, value):
-    return f"[redacted {kind} sha256:{hashlib.sha256(value.encode()).hexdigest()[:8]}]"
+    return _placeholder(kind, value)
 
 
 @pytest.mark.parametrize(
@@ -1131,7 +1133,7 @@ def test_a_pem_private_key_block_becomes_one_placeholder(sep):
     block = sep.join([_HEAD, *lines, _END])
     out = redact(f"cat key{sep}{block}{sep}next")
     assert all(ln not in out for ln in lines) and "BEGIN OPENSSH" not in out
-    assert out.startswith(f"cat key{sep}[redacted pem sha256:") and out.endswith(f"]{sep}next")
+    assert out.startswith(f"cat key{sep}[redacted pem hmac:") and out.endswith(f"]{sep}next")
     assert redact(out) == out
 
 
@@ -1140,7 +1142,7 @@ def test_a_pem_key_without_its_end_line_is_still_taken_and_the_prose_after_it_st
     prose = "Please keep this paragraph intact\nand this second line too"
     out = redact("\n".join([_HEAD, *lines]) + "\n" + prose)
     assert all(ln[:20] not in out for ln in lines)
-    assert out.startswith("[redacted pem sha256:") and out.endswith("\n" + prose)
+    assert out.startswith("[redacted pem hmac:") and out.endswith("\n" + prose)
 
 
 def test_a_traditional_encrypted_key_is_taken_with_its_preamble():
@@ -1152,7 +1154,7 @@ def test_a_traditional_encrypted_key_is_taken_with_its_preamble():
     )
     out = redact(block + "\nafter")
     assert all(ln not in out for ln in lines) and "DEK-Info" not in out
-    assert out.startswith("[redacted pem sha256:") and out.endswith("]\nafter")
+    assert out.startswith("[redacted pem hmac:") and out.endswith("]\nafter")
 
 
 def test_pkcs8_encrypted_and_narrow_wrapping_are_taken():
@@ -1163,7 +1165,7 @@ def test_pkcs8_encrypted_and_narrow_wrapping_are_taken():
     lines = ["".join(rnd.choice(alpha) for _ in range(32)) for _ in range(8)]  # wrapped at 32
     out = redact("\n".join([head, *lines, end]))
     assert all(ln not in out for ln in lines)
-    assert out.startswith("[redacted pem sha256:") and out.endswith("]")
+    assert out.startswith("[redacted pem hmac:") and out.endswith("]")
 
 
 def test_a_provider_shaped_run_inside_a_key_body_is_part_of_the_key():
@@ -1171,7 +1173,7 @@ def test_a_provider_shaped_run_inside_a_key_body_is_part_of_the_key():
     lines[2] = FAKE["aws"] + lines[2][: 70 - len(FAKE["aws"])]
     out = redact("\n".join([_HEAD, *lines, _END]))
     assert "[redacted aws" not in out and FAKE["aws"] not in out
-    assert out.startswith("[redacted pem sha256:") and out.count("[redacted") == 1
+    assert out.startswith("[redacted pem hmac:") and out.count("[redacted") == 1
 
 
 def test_a_mention_of_the_header_alone_is_left_as_it_is():
@@ -1193,7 +1195,7 @@ def test_a_pgp_private_key_block_is_taken():
     head = "-----" + "BEGIN PGP " + "PRIVATE KEY BLOCK-----"
     end = "-----" + "END PGP " + "PRIVATE KEY BLOCK-----"
     out = redact("\n".join([head, "Version: GnuPG v2", "", *lines, "=AbCd", end]))
-    assert all(ln not in out for ln in lines) and out.startswith("[redacted pem sha256:")
+    assert all(ln not in out for ln in lines) and out.startswith("[redacted pem hmac:")
 
 
 def test_a_putty_key_files_private_lines_are_taken_and_its_public_lines_stay():
@@ -1212,7 +1214,7 @@ def test_a_putty_key_files_private_lines_are_taken_and_its_public_lines_stay():
         ]
     )
     out = redact(text)
-    assert priv[0] not in out and "[redacted ppk sha256:" in out
+    assert priv[0] not in out and "[redacted ppk hmac:" in out
     assert "Private-MAC: 00ff" in out and "Encryption: none" in out
 
 
@@ -1237,7 +1239,7 @@ def test_header_lines_with_a_backslash_or_a_long_value_go_with_the_key():
     end = "-----" + "END PGP " + "PRIVATE KEY BLOCK-----"
     text = "\n".join([head, "Comment: C:\\keys\\mine", "Comment: " + "x" * 300, "", *lines, end])
     out = redact(text)
-    assert all(ln not in out for ln in lines) and out.startswith("[redacted pem sha256:")
+    assert all(ln not in out for ln in lines) and out.startswith("[redacted pem hmac:")
 
 
 def test_short_prose_lines_after_a_truncated_key_stay():
@@ -1259,7 +1261,7 @@ def test_a_pgp_short_last_data_line_before_its_checksum_is_taken():
     full = _pem_lines(seed=21, n=2)
     out = redact("\n".join([head, "", *full, "QUJD", "=AbCd", end]))
     assert all(ln not in out for ln in full) and "QUJD" not in out
-    assert out.startswith("[redacted pem sha256:") and out.endswith("]")
+    assert out.startswith("[redacted pem hmac:") and out.endswith("]")
 
 
 @pytest.mark.parametrize(
@@ -1324,7 +1326,7 @@ def test_runs_of_blank_lines_cannot_stall_the_matcher(tail, where):
 def test_blanks_after_the_begin_and_count_lines_do_not_stop_the_key(nl, blank):
     line = "Ab+/" * 16
     out = redact(f"{_HEAD}{blank}{nl}{line}{nl}{_END}")
-    assert line not in out and out.startswith("[redacted pem sha256:")
+    assert line not in out and out.startswith("[redacted pem hmac:")
     out = redact(f"Private-Lines: 1{blank}{nl}{line}{nl}Private-MAC: 00ff")
     assert line not in out and out.endswith(f"]{nl}Private-MAC: 00ff")
 
@@ -1339,7 +1341,7 @@ def test_blanks_after_begin_then_header_lines_still_take_the_key(nl, blank):
         [head + blank, "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-256-CBC,0123ABCD", "", line, end]
     )
     out = redact(text)
-    assert line not in out and "DEK-Info" not in out and out.startswith("[redacted pem sha256:")
+    assert line not in out and "DEK-Info" not in out and out.startswith("[redacted pem hmac:")
 
 
 @pytest.mark.parametrize("width", [128, 2000], ids=["128-columns", "unwrapped"])
@@ -1358,7 +1360,7 @@ def test_a_header_line_of_any_length_does_not_hide_the_key(nl):
     end = "-----" + "END PGP " + "PRIVATE KEY BLOCK-----"
     lines = _pem_lines(seed=23, n=3)
     out = redact(nl.join([head, "Comment: " + "x" * 5000, "", *lines, end]))
-    assert all(ln not in out for ln in lines) and out.startswith("[redacted pem sha256:")
+    assert all(ln not in out for ln in lines) and out.startswith("[redacted pem hmac:")
 
 
 @pytest.mark.parametrize("body", ["qz" * 24, "Ab3_" * 12, "0f" * 32])
@@ -1431,7 +1433,7 @@ def test_a_bcrypt_hash_in_an_encoded_spelling_is_taken(value):
         urllib.parse.quote(value, safe="").replace("%2F", "%2f"),
     ):
         out = redact(f"x {encoded} y")
-        assert "[redacted bcrypt sha256:" in out, encoded
+        assert "[redacted bcrypt hmac:" in out, encoded
         assert value[-31:] not in out and value[7:29] not in out, (
             encoded
         )  # neither salt nor digest left
@@ -1444,7 +1446,7 @@ def test_a_bcrypt_hash_beside_a_secret_name_is_redacted_either_way():
     for text in ('{"password": "' + value + '"}', f"password={value}", f"PASSWORD_HASH: {value}"):
         out = redact(text)
         assert value[7:29] not in out and value[29:] not in out, text
-        assert ("[redacted bcrypt sha256:" in out) or ("[redacted assignment]" in out), out
+        assert ("[redacted bcrypt hmac:" in out) or ("[redacted assignment]" in out), out
         assert redact(out) == out, text
 
 
@@ -1738,28 +1740,28 @@ def test_a_pem_block_with_other_line_breaks_becomes_one_placeholder(sep):
     lines = _pem_lines(seed=21)
     out = redact(f"key{sep}" + sep.join([_RSA_HEAD, *lines, _RSA_END]) + f"{sep}next")
     assert all(ln[:20] not in out for ln in lines), out
-    assert "[redacted pem sha256:" in out and out.endswith(f"]{sep}next")
+    assert "[redacted pem hmac:" in out and out.endswith(f"]{sep}next")
 
 
 @pytest.mark.parametrize("sep", ["\r", "%0A"], ids=["lone-cr", "url-lf"])
 def test_a_ppk_with_other_line_breaks_is_taken(sep):
     priv = _pem_lines(seed=22, n=2)
     out = redact(sep.join(["Private-Lines: 2", *priv, "Private-MAC: " + "ab" * 32]))
-    assert all(p[:20] not in out for p in priv) and "[redacted ppk sha256:" in out
+    assert all(p[:20] not in out for p in priv) and "[redacted ppk hmac:" in out
 
 
 def test_a_pem_body_glued_to_its_header_is_taken():
     lines = _pem_lines(seed=23, n=2)
     out = redact(f"key={_RSA_HEAD}{lines[0]}{lines[1]} rest of note")
     assert lines[0][:20] not in out and lines[1][-20:] not in out and out.endswith(" rest of note")
-    assert out.startswith("key=[redacted pem sha256:"), out
+    assert out.startswith("key=[redacted pem hmac:"), out
 
 
 def test_a_pem_flattened_onto_one_line_with_blanks_is_taken():
     lines = _pem_lines(seed=24, n=3)
     out = redact(f"{_RSA_HEAD} {' '.join(lines)} {_RSA_END} after")
     assert (
-        out.startswith("[redacted pem sha256:")
+        out.startswith("[redacted pem hmac:")
         and out.endswith("] after")
         and out.count("[redacted") == 1
     ), out
@@ -1769,14 +1771,14 @@ def test_a_pem_first_line_followed_by_prose_is_taken_and_the_prose_stays():
     line = _pem_lines(seed=25, n=1)[0]
     out = redact(_RSA_HEAD + "\\n" + line + " and then some prose")
     assert line[:20] not in out and out.endswith(" and then some prose")
-    assert out.startswith("[redacted pem sha256:"), out
+    assert out.startswith("[redacted pem hmac:"), out
 
 
 def test_a_ppk_line_followed_by_prose_is_taken_and_the_prose_stays():
     line = _pem_lines(seed=26, n=1)[0][:40] + "+" + _pem_lines(seed=26, n=1)[0][40:]
     out = redact("Private-Lines: 14\\n" + line + " trailing words")
     assert line[:20] not in out and out.endswith(" trailing words")
-    assert out.startswith("[redacted ppk sha256:"), out
+    assert out.startswith("[redacted ppk hmac:"), out
 
 
 @pytest.mark.parametrize(
@@ -1793,7 +1795,7 @@ def test_a_url_escaped_pem_is_taken(head):
     out = redact("u=" + head + "%0A" + "%0A".join(lines) + "&next=1")
     assert all(ln[:20] not in out for ln in lines), out
     assert (
-        out.startswith("u=[redacted pem sha256:")
+        out.startswith("u=[redacted pem hmac:")
         and out.endswith("]&next=1")
         and out.count("[redacted") == 1
     ), out
@@ -1808,9 +1810,7 @@ def test_a_pem_wrapped_at_a_short_width_is_taken_when_its_end_line_closes_it():
     body = ["MIIEA1b+"] * 12
     out = redact("\n".join([_RSA_HEAD, *body, _RSA_END]) + "\nafter")
     assert (
-        out.startswith("[redacted pem sha256:")
-        and out.endswith("]\nafter")
-        and "MIIEA1b+" not in out
+        out.startswith("[redacted pem hmac:") and out.endswith("]\nafter") and "MIIEA1b+" not in out
     )
 
 
@@ -1824,7 +1824,7 @@ def test_a_quoted_pem_is_taken():
     out = redact("> " + "\n> ".join([_RSA_HEAD, *lines, _RSA_END]) + "\n> after")
     assert (
         all(ln[:20] not in out for ln in lines)
-        and "[redacted pem sha256:" in out
+        and "[redacted pem hmac:" in out
         and out.endswith("\n> after")
     )
 
@@ -1832,14 +1832,14 @@ def test_a_quoted_pem_is_taken():
 def test_a_quoted_ppk_is_taken():
     priv = _pem_lines(seed=29, n=1)[0]
     out = redact("> Private-Lines: 1\n> " + priv + "\n> Private-MAC: " + "0" * 40)
-    assert priv[:20] not in out and "[redacted ppk sha256:" in out
+    assert priv[:20] not in out and "[redacted ppk hmac:" in out
 
 
 @pytest.mark.parametrize("gap", ["", " "], ids=["glued", "blank"])
 def test_a_ppk_line_on_the_count_line_is_taken(gap):
     priv = _pem_lines(seed=30, n=1)[0]
     out = redact("Private-Lines: 1" + gap + priv)
-    assert priv[:20] not in out and out.startswith("[redacted ppk sha256:")
+    assert priv[:20] not in out and out.startswith("[redacted ppk hmac:")
 
 
 @pytest.mark.parametrize("esc", ["%0A", "%0a", "%0D", "%09", "%20"])
@@ -1851,9 +1851,7 @@ def test_a_ppk_line_on_the_count_line_is_taken(gap):
 def test_a_key_after_a_url_escaped_break_is_taken(esc, kind, value):
     out = redact("line" + esc + value)
     assert (
-        value[:12] not in out
-        and f"[redacted {kind} sha256:" in out
-        and out.startswith("line" + esc)
+        value[:12] not in out and f"[redacted {kind} hmac:" in out and out.startswith("line" + esc)
     )
 
 
@@ -1913,7 +1911,7 @@ def test_a_pem_flattened_with_url_escaped_blanks_is_taken(blank, armour):
         head, end = head.replace(" ", "%20"), end.replace(" ", "%20")
     out = redact("u=" + head + blank + blank.join(lines) + blank + end + "&n=1")
     assert (
-        out.startswith("u=[redacted pem sha256:")
+        out.startswith("u=[redacted pem hmac:")
         and out.endswith("]&n=1")
         and out.count("[redacted") == 1
     ), out
@@ -1925,7 +1923,7 @@ def test_a_pem_with_url_escaped_indentation_is_taken():
         "u=" + _RSA_HEAD + "%0A%20%20" + "%0A%20%20".join(lines) + "%0A%20%20" + _RSA_END + "&n=1"
     )
     assert (
-        out.startswith("u=[redacted pem sha256:")
+        out.startswith("u=[redacted pem hmac:")
         and out.endswith("]&n=1")
         and out.count("[redacted") == 1
     ), out
@@ -1951,7 +1949,7 @@ def test_a_glued_body_of_letters_and_digits_only_is_taken(end):
     body = "A1b2" * 16
     out = redact(_RSA_HEAD + body + end + "\nafter")
     assert (
-        out.startswith("[redacted pem sha256:") and out.endswith("\nafter") and body[:12] not in out
+        out.startswith("[redacted pem hmac:") and out.endswith("\nafter") and body[:12] not in out
     ), out
 
 
@@ -1959,7 +1957,7 @@ def test_a_url_escaped_body_with_encoded_padding_is_taken():
     lines = [ln.replace("+", "%2B").replace("/", "%2F") for ln in _pem_lines(seed=33, n=2)]
     out = redact("u=" + _RSA_HEAD + "%0A" + "%0A".join(lines) + "QUJD%3D%3D%0A" + _RSA_END + "&n=1")
     assert (
-        out.startswith("u=[redacted pem sha256:")
+        out.startswith("u=[redacted pem hmac:")
         and out.endswith("]&n=1")
         and out.count("[redacted") == 1
     ), out
@@ -1985,14 +1983,14 @@ def test_a_flattened_key_with_a_short_last_run_is_taken_whole(blank, tail):
         head, end = head.replace(" ", "%20"), end.replace(" ", "%20")
     out = redact("k=" + head + blank + body + blank + tail + blank + end + "&n=1")
     assert (
-        out.startswith("k=[redacted pem sha256:")
+        out.startswith("k=[redacted pem hmac:")
         and out.endswith("]&n=1")
         and out.count("[redacted") == 1
     ), out
     out = redact(
         "Private-Lines: 2" + blank + body + blank + tail + blank + "Private-MAC: " + "0" * 40
     )
-    assert out.startswith("[redacted ppk sha256:") and out.endswith(
+    assert out.startswith("[redacted ppk hmac:") and out.endswith(
         "]" + blank + "Private-MAC: " + "0" * 40
     ), out
 
@@ -2017,13 +2015,13 @@ def test_a_flattened_key_whose_short_last_run_ends_its_line_is_taken_whole(sep, 
     body = "".join(_random.Random(82).choices(_string.ascii_letters + _string.digits, k=64))
     out = redact("k=" + _RSA_HEAD + " " + body + " " + tail + trail + sep + _RSA_END + "&n=1")
     assert (
-        out.startswith("k=[redacted pem sha256:")
+        out.startswith("k=[redacted pem hmac:")
         and out.endswith("]&n=1")
         and out.count("[redacted") == 1
     ), out
     mac = "Private-MAC: " + "0" * 40
     out = redact("Private-Lines: 2 " + body + " " + tail + trail + sep + mac)
-    assert out.startswith("[redacted ppk sha256:") and out.endswith("]" + sep + mac), out
+    assert out.startswith("[redacted ppk hmac:") and out.endswith("]" + sep + mac), out
     assert body[:12] not in out and tail not in out
 
 
@@ -2033,9 +2031,9 @@ def test_a_short_word_between_a_flattened_run_and_its_closer_is_taken(sep):
     # short last run, so it goes with the key. Without a closer it stays (the test above).
     body = "".join(_random.Random(83).choices(_string.ascii_letters + _string.digits, k=64))
     out = redact(_RSA_HEAD + " " + body + " ok" + sep + _RSA_END)
-    assert out.startswith("[redacted pem sha256:") and "ok" not in out, out
+    assert out.startswith("[redacted pem hmac:") and "ok" not in out, out
     out = redact("Private-Lines: 2 " + body + " ok" + sep + "Private-MAC: " + "0" * 40)
-    assert out.startswith("[redacted ppk sha256:") and " ok" not in out, out
+    assert out.startswith("[redacted ppk hmac:") and " ok" not in out, out
 
 
 # 2026-12-12: a "pat_" + base64 token (about 90 characters) was pasted into plan-chat and printed
@@ -2140,7 +2138,7 @@ def test_a_json_escaped_slash_and_url_escapes_do_not_cut_a_key():
     q = body.replace("/", "%2F").replace("+", "%2B") + "%3D"
     out = redact("https://x.example/cb?code=" + q + "&s=1")
     assert _longest_surviving_run(body, out) == 0
-    assert out.startswith("https://x.example/cb?code=[redacted encoded sha256:") and out.endswith(
+    assert out.startswith("https://x.example/cb?code=[redacted encoded hmac:") and out.endswith(
         "]&s=1"
     )
 
@@ -2242,7 +2240,7 @@ def test_encoded_and_pat_time_grows_linearly(make, scales_linearly):
 # "<8>=<15>=<26>@…") was cut by the token kind, which took only the tail after the last "="; the head
 # (value bytes, not a name) stayed in clear and, ending in "=", read as padded base64 on the next
 # redact(). Fake values only, built here.
-_ANY_PH = __import__("re").compile(r"\[redacted [a-z]+(?: sha256:[0-9a-f]{8})?\]")
+_ANY_PH = __import__("re").compile(r"\[redacted [a-z]+(?: hmac:[0-9a-f]{8})?\]")
 
 
 def _rand_seg(rnd, n, alphabet=_string.ascii_letters + _string.digits):
@@ -2291,7 +2289,7 @@ def test_a_name_that_would_read_as_padding_goes_with_its_value(eq):
 
 
 @pytest.mark.parametrize(
-    "tail", ["[redacted nonsense", "[redacted token sha256:12345678] k"], ids=["malformed", "valid"]
+    "tail", ["[redacted nonsense", "[redacted token hmac:12345678] k"], ids=["malformed", "valid"]
 )
 @pytest.mark.parametrize("eq", ["=", "%3D"])
 def test_a_literal_placeholder_after_a_run_does_not_keep_it(tail, eq):
@@ -2363,7 +2361,7 @@ def test_a_stored_head_left_before_a_placeholder_goes_and_a_short_name_stays():
 @pytest.mark.parametrize(
     "text",
     [
-        "k aB3cD4eF5gH6jK7mN8=[redacted token sha256:12345678] k",
+        "k aB3cD4eF5gH6jK7mN8=[redacted token hmac:12345678] k",
         "k aB3cD4eF5gH6jK7mN8=ghp_" + "A1" * 18 + " k",
     ],
     ids=["stored", "vendor-tail"],
@@ -2669,7 +2667,7 @@ def test_letters_kind_takes_a_key_where_the_token_kind_takes_one(wrap):
     with_digit = _LETTER_KEY[:3] + "3" + _LETTER_KEY[4:]
     for k in (_LETTER_KEY, with_digit):
         out = redact(wrap(k))
-        assert k not in out and "[redacted token sha256:" in out, (k, out)
+        assert k not in out and "[redacted token hmac:" in out, (k, out)
         assert out.replace(out[out.index("[redacted") : out.index("]") + 1], k) == wrap(k)
 
 
@@ -2698,7 +2696,7 @@ def test_redact_is_idempotent_with_the_letters_kind(nbytes):
 
 def test_generated_placeholders_are_not_taken_again():
     for kind in ("token", "encoded", "hex", "quoted"):
-        ph = f"[redacted {kind} sha256:0a1b2c3d]"
+        ph = f"[redacted {kind} hmac:0a1b2c3d]"
         assert redact(f"x {ph} y") == f"x {ph} y"
 
 

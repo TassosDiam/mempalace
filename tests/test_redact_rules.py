@@ -8,13 +8,14 @@ thing stays as it is) and a linear-time check.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import random
 import string
 import time
 
 import pytest
 
-from mempalace.redact import redact
+from mempalace.redact import _hash_key, redact
 
 _rng = random.Random(1218)
 LOW = string.ascii_lowercase + string.digits
@@ -179,7 +180,7 @@ def test_a_pem_key_behind_the_bash_output_arrow_is_one_placeholder():
     pem, body = _pem()
     text = "\n".join("→ " + line for line in pem.split("\n"))
     out = _settled(text, skip_shapes=True)
-    assert out.startswith("→ [redacted pem sha256:") and out.count("[redacted") == 1
+    assert out.startswith("→ [redacted pem hmac:") and out.count("[redacted") == 1
     assert all(_hidden(line, out) for line in body)
 
 
@@ -187,7 +188,7 @@ def test_a_pem_key_behind_the_arrow_in_a_longer_output_leaves_the_rest():
     pem, body = _pem(lines=3)
     lines = ["$ cat id_ed25519"] + pem.split("\n") + ["done"]
     out = _settled("\n".join("→ " + line for line in lines), skip_shapes=True)
-    assert out.startswith("→ $ cat id_ed25519\n→ [redacted pem sha256:")
+    assert out.startswith("→ $ cat id_ed25519\n→ [redacted pem hmac:")
     assert out.endswith("]\n→ done")
     assert all(_hidden(line, out) for line in body)
 
@@ -196,7 +197,7 @@ def test_the_tail_of_a_pem_key_whose_begin_line_was_cut_is_one_placeholder():
     pem, body = _pem()
     tail = pem.split("\n")[9:]
     out = _settled("\n".join(["step 39 done"] + tail), skip_shapes=True)
-    assert out.startswith("step 39 done\n[redacted pem sha256:") and out.count("[redacted") == 1
+    assert out.startswith("step 39 done\n[redacted pem hmac:") and out.count("[redacted") == 1
     assert all(_hidden(line, out) for line in body[8:])
 
 
@@ -204,7 +205,7 @@ def test_the_tail_after_the_omitted_lines_marker_is_redacted():
     pem, body = _pem(last=3)
     lines = ["... [40 lines omitted] ..."] + pem.split("\n")[12:]
     out = _settled("\n".join("→ " + line for line in lines), skip_shapes=True)
-    assert out.startswith("→ ... [40 lines omitted] ...\n→ [redacted pem sha256:")
+    assert out.startswith("→ ... [40 lines omitted] ...\n→ [redacted pem hmac:")
     assert all(_hidden(line, out) for line in body[11:])
     assert body[-1] not in out
 
@@ -554,7 +555,7 @@ def test_a_recovery_phrase_is_one_placeholder(layout, n):
     text = "My seed, keep it safe:\n" + layout(words) + "\nDone."
     out = _settled(text, skip_shapes=True)
     assert out.startswith("My seed, keep it safe:\n") and out.endswith("\nDone.")
-    assert out.count("[redacted mnemonic sha256:") == 1
+    assert out.count("[redacted mnemonic hmac:") == 1
     assert sum(w in out.split() for w in words) <= 1
 
 
@@ -581,13 +582,13 @@ def test_a_phrase_with_a_repeated_word_is_still_hidden():
     words = _phrase(12)
     words[7], words[10] = words[2], words[2]  # 10 different words of 12
     out = _settled(" ".join(words), skip_shapes=True)
-    assert out.startswith("[redacted mnemonic sha256:") and out.count("[redacted") == 1
+    assert out.startswith("[redacted mnemonic hmac:") and out.count("[redacted") == 1
 
 
 def test_a_phrase_inside_repeated_filler_is_hidden():
     words = _phrase(12)
     out = _settled("echo " * 20 + " ".join(words) + " echo" * 20, skip_shapes=True)
-    assert out.count("[redacted mnemonic sha256:") == 1
+    assert out.count("[redacted mnemonic hmac:") == 1
     assert not any(w in out.split() for w in words if w != "echo")
 
 
@@ -636,7 +637,7 @@ def test_a_recovery_phrase_in_any_case_or_list_form_is_hidden(layout, n):
     text = "Backup phrase:\n" + layout(words) + "\nWritten down."
     out = _settled(text, skip_shapes=True)
     assert out.startswith("Backup phrase:") and out.endswith("Written down.")
-    assert out.count("[redacted mnemonic sha256:") == 1
+    assert out.count("[redacted mnemonic hmac:") == 1
     left = {t.lower() for t in re.findall(r"[A-Za-z]+", out)} - frame
     assert not left & set(words)
 
@@ -709,7 +710,7 @@ def test_a_hex_private_key_is_hidden(template):
     out = _settled(template.format(k=key, K=key.upper()), skip_shapes=True)
     assert key not in out and key[:16] not in out and key.upper()[:16] not in out
     # A name the named-value rule knows may take the value first; either placeholder will do.
-    assert "[redacted ethkey sha256:" in out or "[redacted assignment]" in out
+    assert "[redacted ethkey hmac:" in out or "[redacted assignment]" in out
 
 
 @pytest.mark.parametrize(
@@ -732,7 +733,7 @@ def test_a_hex_key_under_a_label_or_header_is_hidden(template):
     k, j = _rand(64, HEX), _rand(64, HEX)
     out = _settled(template.format(k=k, j=j), skip_shapes=True)
     assert k not in out and j not in out
-    assert out.count("[redacted ethkey sha256:") == 2
+    assert out.count("[redacted ethkey hmac:") == 2
 
 
 @pytest.mark.parametrize(
@@ -1012,8 +1013,9 @@ B32 = string.ascii_uppercase + "234567"
 
 
 def _hashed(kind: str, value: str) -> str:
-    digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()[:8]
-    return f"[redacted {kind} sha256:{digest}]"
+    data = value.encode("utf-8", "surrogatepass")
+    digest = hmac.new(_hash_key(), data, hashlib.sha256).hexdigest()[:8]
+    return f"[redacted {kind} hmac:{digest}]"
 
 
 @pytest.mark.parametrize("surrogate", _SURROGATES)
@@ -1032,14 +1034,14 @@ def test_a_pem_key_whose_header_holds_a_lone_surrogate_is_one_placeholder(surrog
     body = [_rand(64, B64) for _ in range(4)]
     header = ["Proc-Type: 4,ENCRYPTED", f"DEK-Info: AES-256-CBC,01{surrogate}23ABCD", ""]
     out = _settled("\n".join([head, *header, *body, end]) + "\nafter")
-    assert out.startswith("[redacted pem sha256:") and out.endswith("]\nafter")
+    assert out.startswith("[redacted pem hmac:") and out.endswith("]\nafter")
     assert surrogate not in out and all(_hidden(line, out) for line in body)
 
 
 def test_a_value_with_no_surrogate_keeps_the_hash_it_had():
     value = "otp" + "auth://totp/Acme:jp?secret=" + _rand(32, B32) + "&issuer=Acme"
-    plain = hashlib.sha256(value.encode()).hexdigest()[:8]
-    assert redact(value) == f"[redacted otpauth sha256:{plain}]" == _hashed("otpauth", value)
+    plain = hmac.new(_hash_key(), value.encode(), hashlib.sha256).hexdigest()[:8]
+    assert redact(value) == f"[redacted otpauth hmac:{plain}]" == _hashed("otpauth", value)
 
 
 # ── Secret names the named-value rule did not know ───────────────────────
@@ -1333,14 +1335,14 @@ _VENDOR_TOKENS = [
 def test_a_vendor_token_is_hidden_by_its_own_rule(kind, make, layout):
     token = make()
     out = _settled(layout.format(t=token), skip_shapes=True)
-    assert _hidden(token, out) and f"[redacted {kind} sha256:" in out
+    assert _hidden(token, out) and f"[redacted {kind} hmac:" in out
 
 
 def test_vendor_tokens_the_shapes_carried_stay_hidden_with_the_shapes_off(_config):
     _settings(_config, secret_rules_off=["token", "hex", "quoted", "encoded"])
     for kind, make in _VENDOR_TOKENS:
         token = make()
-        assert f"[redacted {kind} sha256:" in redact(f"seen {token} here")
+        assert f"[redacted {kind} hmac:" in redact(f"seen {token} here")
 
 
 @pytest.mark.parametrize(
@@ -1396,7 +1398,7 @@ def test_a_keypair_byte_array_is_one_placeholder(case):
 
     before, array, after = _keypair_layouts(_bytes_list())[case]
     out = _settled(before + array + after)
-    placeholder = r"\[redacted keypair sha256:[0-9a-f]{8}\]"
+    placeholder = r"\[redacted keypair hmac:[0-9a-f]{8}\]"
     assert re.fullmatch(re.escape(before) + placeholder + re.escape(after), out), out
 
 
@@ -1510,7 +1512,7 @@ def _pkcs8(lines: int = 12):
 def test_a_pkcs8_key_with_no_label_is_one_placeholder():
     pem, body = _pkcs8()
     out = _settled(pem, skip_shapes=True)
-    assert out.startswith("[redacted pem sha256:") and out.count("[redacted") == 1
+    assert out.startswith("[redacted pem hmac:") and out.count("[redacted") == 1
     assert all(_hidden(line, out) for line in body)
 
 
@@ -1552,7 +1554,7 @@ def test_a_service_account_key_in_json_is_redacted_and_its_siblings_stay(nesting
 )
 def test_slack_tokens_are_hidden(token):
     out = _settled(f"SLACK_TOKEN is {token} for the bot", skip_shapes=True)
-    assert token not in out and "[redacted slack sha256:" in out
+    assert token not in out and "[redacted slack hmac:" in out
 
 
 @pytest.mark.parametrize("scheme", ["Bearer", "BEARER", "bearer"])
