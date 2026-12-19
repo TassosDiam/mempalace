@@ -500,6 +500,13 @@ class SecretPatternsUnavailable(RuntimeError):
     store a credential they would have caught, so the write stops instead."""
 
 
+class SecretRedactionFailed(SecretPatternsUnavailable):
+    """The detector raised on some text: a bug, not a config problem. The gates turn any such
+    error into this one, so a caller that stops a write when the patterns cannot load stops this
+    one too. It names the error's type only, and does not keep the error: an error's message can
+    quote the text it failed on, and a UnicodeEncodeError holds the whole value."""
+
+
 # A placeholder this module wrote. Every pass matches it first and keeps it as it is, so a later
 # pass never rewrites an earlier one's work, and redaction is idempotent even when a configured
 # pattern would match its hex.
@@ -982,7 +989,11 @@ def _placeholder(kind: str, value: str) -> str:
         # A configured pattern may catch a guessable value (a password), and a one-time code is
         # six digits; an unkeyed hash of either would let any reader test guesses.
         return _UNHASHED[kind]
-    return f"[redacted {kind} sha256:{hashlib.sha256(value.encode()).hexdigest()[:8]}]"
+    # Parsed JSON can hold half of a surrogate pair ("\udc80"), which plain UTF-8 refuses, inside
+    # a value that may hold any character (an otpauth URI, a PEM header line). Any other string
+    # encodes to the same bytes either way, so its placeholder is unchanged.
+    digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+    return f"[redacted {kind} sha256:{digest}]"
 
 
 def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:

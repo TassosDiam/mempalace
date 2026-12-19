@@ -28,7 +28,10 @@ A placeholder is never matched again, so text that passes both layers is redacte
 turns every gate off when false. It is on by default, and a value that is not a boolean
 leaves it on. When it is on and the patterns cannot be loaded (an unreadable config, a
 configured pattern that does not compile), the write raises
-:class:`~mempalace.redact.SecretPatternsUnavailable` rather than store text unscanned.
+:class:`~mempalace.redact.SecretPatternsUnavailable` rather than store text unscanned. Any other
+error the detector raises leaves a gate as :class:`~mempalace.redact.SecretRedactionFailed`, a
+subclass, so the callers that stop a write on the first stop it on this one too; its message names
+the error's type and nothing of the text.
 """
 
 from __future__ import annotations
@@ -76,9 +79,30 @@ def enabled() -> bool:
     return on
 
 
+def _fail_closed(gate):
+    """``gate``, raising :class:`~mempalace.redact.SecretRedactionFailed` for any error from the
+    detector other than its own. An interrupt or an exit is not an error of the detector's and
+    passes as it is."""
+
+    @functools.wraps(gate)
+    def run(*args, **kwargs):
+        try:
+            return gate(*args, **kwargs)
+        except _redact.SecretPatternsUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001 - any bug in a rule must stop the write
+            failed = type(exc).__name__
+        # Raised outside the handler, so the error is not even kept as hidden context: its
+        # message, or a UnicodeEncodeError's ``object``, can hold the text not yet redacted.
+        raise _redact.SecretRedactionFailed(f"the secret detector raised {failed}")
+
+    return run
+
+
 # ── Text ─────────────────────────────────────────────────────────────────
 
 
+@_fail_closed
 def redact_text(text):
     """``text`` with every secret replaced; anything that is not a string comes back as it is.
 
@@ -321,6 +345,7 @@ def _keyed(key, value, rules: Optional[Tuple[bool, bool, bool]] = None):
     return value
 
 
+@_fail_closed
 def redact_value(value):
     """``value`` with its strings redacted at any depth, each by the rule of the key it sits
     under (``LOOKUP_KEYS``); the same object when nothing changed."""
@@ -330,6 +355,7 @@ def redact_value(value):
     return _keyed("", value)
 
 
+@_fail_closed
 def redact_tool_arguments(tool_name: str, arguments):
     """An MCP tool's arguments with secrets redacted, each by its key's rule, at any depth.
 
@@ -348,6 +374,7 @@ def _redact_metadata(meta):
     return _keyed("", meta)
 
 
+@_fail_closed
 def redact_documents(documents):
     """Documents as a write passes them (a list, one string, or None), redacted."""
     if not enabled():
@@ -360,6 +387,7 @@ def redact_documents(documents):
     return [_redact.redact(d) if isinstance(d, str) and d else d for d in documents]
 
 
+@_fail_closed
 def redact_metadatas(metadatas):
     """Metadata as a write passes it (a list of dicts, one dict, or None), its string values
     redacted. The caller's dicts are never changed in place."""

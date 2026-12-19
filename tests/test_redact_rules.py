@@ -7,6 +7,7 @@ thing stays as it is) and a linear-time check.
 
 from __future__ import annotations
 
+import hashlib
 import random
 import string
 import time
@@ -997,6 +998,48 @@ def test_a_value_under_a_password_hash_name_is_hidden(template):
 )
 def test_code_and_settings_about_a_password_hash_stay(text):
     assert redact(text) == text
+
+
+# ── A lone surrogate in a value ──────────────────────────────────────────
+# JSON may spell half of a surrogate pair ("\udc80"), and a string cut in JavaScript can end on
+# one, so a parsed transcript can hold a code point that UTF-8 refuses. In an otpauth URI or a PEM
+# header line, whose values may hold any character, hashing the value for its placeholder raised
+# UnicodeEncodeError, and the text could never be stored. Found by putting a lone surrogate at
+# every position of fake values of each kind: only these two kinds raised.
+
+_SURROGATES = ["\udc80", "\ud800", "\udfff"]
+B32 = string.ascii_uppercase + "234567"
+
+
+def _hashed(kind: str, value: str) -> str:
+    digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+    return f"[redacted {kind} sha256:{digest}]"
+
+
+@pytest.mark.parametrize("surrogate", _SURROGATES)
+def test_an_otpauth_uri_holding_a_lone_surrogate_is_one_placeholder(surrogate):
+    value = "otp" + f"auth://totp/Acme:j{surrogate}p?secret=" + _rand(32, B32) + "&issuer=Acme"
+    out = _settled(f"uri {value} done")
+    assert out == f"uri {_hashed('otpauth', value)} done"
+
+
+@pytest.mark.parametrize("surrogate", _SURROGATES)
+def test_a_pem_key_whose_header_holds_a_lone_surrogate_is_one_placeholder(surrogate):
+    head, end = (
+        "-----" + "BEGIN RSA " + "PRIVATE KEY-----",
+        "-----" + "END RSA " + "PRIVATE KEY-----",
+    )
+    body = [_rand(64, B64) for _ in range(4)]
+    header = ["Proc-Type: 4,ENCRYPTED", f"DEK-Info: AES-256-CBC,01{surrogate}23ABCD", ""]
+    out = _settled("\n".join([head, *header, *body, end]) + "\nafter")
+    assert out.startswith("[redacted pem sha256:") and out.endswith("]\nafter")
+    assert surrogate not in out and all(_hidden(line, out) for line in body)
+
+
+def test_a_value_with_no_surrogate_keeps_the_hash_it_had():
+    value = "otp" + "auth://totp/Acme:jp?secret=" + _rand(32, B32) + "&issuer=Acme"
+    plain = hashlib.sha256(value.encode()).hexdigest()[:8]
+    assert redact(value) == f"[redacted otpauth sha256:{plain}]" == _hashed("otpauth", value)
 
 
 # ── Secret names the named-value rule did not know ───────────────────────

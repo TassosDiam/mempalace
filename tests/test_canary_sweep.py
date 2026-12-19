@@ -540,3 +540,49 @@ def test_the_hook_ends_normally_when_the_detector_cannot_load(make_sweep_env, mo
     assert "secret redaction is unavailable" in log
     assert env.sweep() == []
     assert "secret redaction" not in capsys.readouterr().out
+
+
+def _crash_the_detector(monkeypatch) -> None:
+    """The detector raises on any text, with the text in its message, as a bug in a rule would."""
+    from mempalace import redact
+
+    def fail(text, *args, **kwargs):
+        raise ValueError(f"could not scan {text!r}")
+
+    monkeypatch.setattr(redact, "redact", fail)
+
+
+@pytest.mark.parametrize("path", list(PATHS))
+def test_nothing_reaches_disk_when_the_detector_raises(path, make_sweep_env, monkeypatch):
+    env = make_sweep_env()
+    _crash_the_detector(monkeypatch)
+    try:
+        PATHS[path](env)
+    except Exception:
+        pass  # the write was refused; what matters is what reached the disk
+    assert env.sweep() + getattr(env, "payload_leaks", []) == []
+
+
+def test_the_hook_ends_normally_when_the_detector_raises(make_sweep_env, monkeypatch, capsys):
+    import io
+
+    from mempalace import hooks_cli
+
+    env = make_sweep_env()
+    _crash_the_detector(monkeypatch)
+    transcript = env.write_input(
+        "hook/crash.jsonl",
+        json.dumps({"message": {"role": "user", "content": f"deploy: {env.all_secrets()}"}}) + "\n",
+    )
+    stdin = json.dumps({"session_id": "crash", "transcript_path": str(transcript)})
+    monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+    with (
+        patch("mempalace.hooks_cli._ingest_transcript"),
+        patch("mempalace.hooks_cli._maybe_auto_ingest"),
+    ):
+        hooks_cli.run_hook("session-end", "claude-code")
+    log = (env.config_dir / "hook_state" / "hook.log").read_text()
+    assert "the secret detector raised ValueError; nothing saved" in log
+    assert "config.json" not in log and "could not scan" not in log
+    assert env.sweep() == []
+    assert "secret detector" not in capsys.readouterr().out

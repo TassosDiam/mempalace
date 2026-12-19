@@ -2123,10 +2123,13 @@ def run_hook(hook_name: str, harness: str):
         print(f"Unknown hook: {hook_name}", file=sys.stderr)
         sys.exit(1)
 
-    from .redact import SecretPatternsUnavailable
+    from .redact import SecretPatternsUnavailable, SecretRedactionFailed
 
     try:
         handler(data, harness)
+    except SecretRedactionFailed as exc:
+        # The detector raised on this text; its message names the error's type only.
+        _log(f"WARNING: {hook_name}: {exc}; nothing saved")
     except SecretPatternsUnavailable:
         # The secret detector could not load, and every write needs it, so nothing was saved.
         # Say so once, with no content, and let the session go on: no output is "continue".

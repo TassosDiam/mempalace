@@ -901,11 +901,13 @@ def validate_tool_arguments(tool_name: str, arguments: dict) -> dict:
         checked[key] = value if schema is None else _coerce_argument(value, schema, key)
     # Secrets are redacted here, before the WAL, the tool, the daemon's queue or a hub sees
     # them (mempalace.redact_gates).
-    from ..redact import SecretPatternsUnavailable
+    from ..redact import SecretPatternsUnavailable, SecretRedactionFailed
     from ..redact_gates import redact_tool_arguments
 
     try:
         return redact_tool_arguments(tool_name, checked)
+    except SecretRedactionFailed as exc:
+        raise ToolArgumentError(f"{exc}; the call was not run") from exc
     except SecretPatternsUnavailable as exc:
         raise ToolArgumentError("secret redaction is unavailable; fix config.json") from exc
 

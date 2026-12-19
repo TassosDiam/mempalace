@@ -530,6 +530,140 @@ def test_a_broken_config_fails_a_gate_even_with_nothing_to_scan(_config):
         redact_documents(None)
 
 
+# ── A detector that raises ───────────────────────────────────────────────
+# Callers stop a write on SecretPatternsUnavailable and on nothing else: the hook, the MCP gate,
+# the daemon's queue and the hub forward. Any other error from the detector reached them raw, and
+# its message could quote the text it failed on (a UnicodeEncodeError even carries the whole
+# value). Each gate now turns it into SecretRedactionFailed, which names the error's type only.
+
+
+def _raising_detector(monkeypatch, error):
+    from mempalace import redact as redact_module
+
+    def fail(text, *args, **kwargs):
+        raise error(f"could not scan {text!r}")
+
+    monkeypatch.setattr(redact_module, "redact", fail)
+
+
+def _store_write(text):
+    from mempalace.backends.base import BaseCollection
+
+    class _Store(BaseCollection):
+        def add(self, *, documents, ids, metadatas=None, embeddings=None):
+            raise AssertionError("the backend ran")
+
+        upsert = update = query = get = delete = count = lambda self, **kw: None
+
+    _Store().add(documents=[text], ids=["1"])
+
+
+_GATES = {
+    "text": lambda g, s: g.redact_text(s),
+    "value": lambda g, s: g.redact_value({"n": s}),
+    "tool arguments": lambda g, s: g.redact_tool_arguments("t", {"content": s}),
+    "documents": lambda g, s: g.redact_documents([s]),
+    "metadatas": lambda g, s: g.redact_metadatas([{"note": s}]),
+    "row": lambda g, s: g.redact_row(s, {"n": s}),
+    "store write": lambda g, s: _store_write(s),
+}
+
+
+def _through(gate: str, text: str):
+    from mempalace import redact_gates
+
+    return _GATES[gate](redact_gates, text)
+
+
+@pytest.mark.parametrize("gate", sorted(_GATES))
+@pytest.mark.parametrize("error", [ValueError, UnicodeError, KeyError])
+def test_any_error_from_the_detector_fails_closed_with_no_content(monkeypatch, gate, error):
+    from mempalace.redact import SecretRedactionFailed
+
+    _raising_detector(monkeypatch, error)
+    with pytest.raises(SecretRedactionFailed) as caught:
+        _through(gate, f"deploy with {FAKE['github']}")
+    exc = caught.value
+    assert isinstance(exc, SecretPatternsUnavailable)
+    assert str(exc) == f"the secret detector raised {error.__name__}"
+    # Not even as the hidden context a traceback or an error reporter could walk to.
+    assert exc.__cause__ is None and exc.__context__ is None
+
+
+def test_an_interrupt_in_the_detector_is_not_turned_into_a_failure(monkeypatch):
+    from mempalace.redact_gates import redact_text
+
+    _raising_detector(monkeypatch, KeyboardInterrupt)
+    with pytest.raises(KeyboardInterrupt):
+        redact_text("anything")
+
+
+def test_a_config_error_keeps_its_own_class_at_every_gate(_config):
+    from mempalace.redact import SecretRedactionFailed
+
+    (_config / "config.json").write_text('{"secret_patterns": ["("]}')
+    for gate in _GATES:
+        with pytest.raises(SecretPatternsUnavailable) as caught:
+            _through(gate, "anything")
+        assert not isinstance(caught.value, SecretRedactionFailed)
+
+
+def test_arguments_nested_past_the_recursion_limit_fail_closed():
+    import sys
+
+    from mempalace.redact import SecretRedactionFailed
+    from mempalace.redact_gates import redact_tool_arguments
+
+    nested = [FAKE["github"]]
+    for _ in range(sys.getrecursionlimit() + 50):
+        nested = [nested]
+    with pytest.raises(SecretRedactionFailed, match="RecursionError"):
+        redact_tool_arguments("t", {"items": nested})
+
+
+def test_a_transcript_whose_detector_fails_is_skipped_with_no_content(
+    tmp_path, monkeypatch, capsys
+):
+    from mempalace.convo_miner import mine_convos
+    from mempalace.palace import MineFileErrors
+
+    _raising_detector(monkeypatch, ValueError)
+    src = tmp_path / "convos"
+    src.mkdir()
+    (src / "chat.txt").write_text(f"> deploy with {FAKE['github']}\nDone.\n\n")
+    with pytest.raises(MineFileErrors):
+        mine_convos(str(src), str(tmp_path / "palace"), wing="w9")
+    err = capsys.readouterr().err
+    assert "the secret detector raised ValueError" in err
+    assert FAKE["github"] not in err and "could not scan" not in err
+
+
+def test_a_transcript_with_a_lone_surrogate_in_a_secret_is_stored_redacted(tmp_path):
+    import json
+
+    from mempalace.convo_miner import mine_convos
+    from mempalace.palace import get_collection
+
+    uri = "otp" + "auth://totp/Acme:j\udc80p?secret=JBSWY3DPEHPK3PXP&issuer=Acme"
+    entries = [
+        {"type": "user", "message": {"role": "user", "content": f"Store the seed {uri} for me."}},
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "Stored."}]},
+        },
+    ]
+    src = tmp_path / "convos"
+    src.mkdir()
+    # json.dumps writes the half pair as the escape "\udc80", as a JSONL transcript holds it.
+    (src / "session.jsonl").write_text("\n".join(json.dumps(e) for e in entries) + "\n")
+    palace_path = str(tmp_path / "palace")
+    mine_convos(str(src), palace_path, wing="w9")
+    docs = get_collection(palace_path, create=False).get(include=["documents"])["documents"]
+    stored = "\n".join(docs)
+    assert "[redacted otpauth sha256:" in stored, docs
+    assert "JBSWY3DPEHPK3PXP" not in stored and "\udc80" not in stored
+
+
 # ── Store gates outside the collections ───────────────────────────────────
 
 
@@ -704,6 +838,16 @@ def test_a_tool_call_is_refused_cleanly_when_the_detector_cannot_load(received, 
     assert response["error"]["code"] == -32602
     assert "secret redaction is unavailable" in response["error"]["message"]
     assert FAKE["github"] not in repr(response)
+
+
+def test_a_tool_call_is_refused_cleanly_when_the_detector_raises(received, monkeypatch):
+    _raising_detector(monkeypatch, ValueError)
+    response = _tools_call({"content": f"deploy with {FAKE['github']}"})
+    assert received == []
+    assert response["error"]["code"] == -32602
+    message = response["error"]["message"]
+    assert "the secret detector raised ValueError" in message and "config.json" not in message
+    assert FAKE["github"] not in repr(response) and "could not scan" not in repr(response)
 
 
 def _hub_capturing(monkeypatch):
