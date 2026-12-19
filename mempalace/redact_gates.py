@@ -329,7 +329,12 @@ def _secret_key_value(rules: Tuple[bool, bool, bool], value: str, out: str) -> b
         return False
     _, secret, pin = rules
     if secret:
-        return not _redact._placeholder_value(out.strip())
+        out = out.strip()
+        # A reference is kept, unless it holds a default: "${PG_PW:-x}" stores x as the password.
+        return (
+            not _redact._placeholder_value(out)
+            or _redact._reference_default(out, 0, len(out)) is not None
+        )
     return bool(pin and _redact._PIN_DIGITS.fullmatch(value.strip()))
 
 

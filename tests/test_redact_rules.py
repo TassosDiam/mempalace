@@ -1206,6 +1206,138 @@ def test_config_lines_scale_linearly():
     _scales_linearly(lambda n: "x password: x" * n, 1000)
 
 
+# A config-line value is kept only for what it is, not for how it starts: a reference only when it
+# is the whole value, YAML structure only in its real forms, a type word only as a type. Each of
+# these was replaced before the config-line rule existed and kept by its first version.
+_STARTS = ("tr0ngPass1", "Summer2026x", "ngPassw0rd", "th1ng!Goes", "Sup3rS3cret9")
+_STARTS += ("S3cretP4ssw0rd", "mysecretpassword", "Tr0ub4dor3xyz")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password: $tr0ngPass1",
+        "password = $tr0ngPass1",
+        "→ password: $tr0ngPass1",
+        "password: #Summer2026x",
+        "password: !Summer2026x",
+        "password: *Summer2026x",
+        "password: &Summer2026x",
+        "password: |Summer2026x",
+        "password: >Summer2026x",
+        "password: {Summer2026x",
+        "password: [Summer2026x",
+        "password: str!ngPassw0rd",
+        "password: any-th1ng!Goes",
+        "password: ${PREFIX}Sup3rS3cret9",
+        "password: $(cat /run/pw)Sup3rS3cret9",
+        # An anchor or a tag, then the value itself.
+        "POSTGRES_PASSWORD: &pgpass Sup3rS3cret9",
+        "password: !!str Sup3rS3cret9",
+        'password: !!str "Sup3rS3cret9"',
+        "password: &pw !!str Sup3rS3cret9",
+        # Found by the differential fuzz: a closed bracket with no pair, and a value read as a tag
+        # or an anchor with something after it.
+        "password: {Summer2026xy}",
+        "   12\ttoken : {Summer2026xy}",
+        "password: [Summer2026xy]",
+        "  password = !S3cretP4ssw0rd \\",
+        "  secret: !mysecretpassword | tee log",
+        "→ auth_token= &Tr0ub4dor3xyz | tee log",
+    ],
+)
+def test_a_config_line_value_is_not_kept_for_how_it_starts(text):
+    secret = next(s for s in _STARTS if s in text)
+    out = _settled(text, skip_shapes=True)
+    assert secret not in out and "[redacted assignment]" in out
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mysecretpassword}",
+            "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-[redacted assignment]}",
+        ),
+        (
+            "POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-mysecretpassword}",
+            "POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-[redacted assignment]}",
+        ),
+        ("password: ${DB_PASS-hunter22}", "password: ${DB_PASS-[redacted assignment]}"),
+        ("password: ${DB_PASS:=hunter22}", "password: ${DB_PASS:=[redacted assignment]}"),
+        ("DB_PASSWORD=${DB_PASS=hunter22}", "DB_PASSWORD=${DB_PASS=[redacted assignment]}"),
+        ('password: "${DB_PASS:-hunter22}"', 'password: "${DB_PASS:-[redacted assignment]}"'),
+        ("password: ${DB_PASS:-'hunter22'}", "password: ${DB_PASS:-'[redacted assignment]'}"),
+        # Spring writes the default after a single ":".
+        (
+            "password: ${spring.datasource.password:hunter22}",
+            "password: ${spring.datasource.password:[redacted assignment]}",
+        ),
+        (
+            "url: postgres://app:${PGPASS:-hunter22}@db:5432/app",
+            "url: postgres://app:${PGPASS:-[redacted assignment]}@db:5432/app",
+        ),
+        # The reference's own name says what its default is, whatever the outer key.
+        (
+            "ADMIN_PW=${ADMIN_PASSWORD:-hunter22}",
+            "ADMIN_PW=${ADMIN_PASSWORD:-[redacted assignment]}",
+        ),
+    ],
+)
+def test_a_default_inside_a_reference_is_a_value(text, expected):
+    assert _settled(text, skip_shapes=True) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # References whole, with a comment after, or with a default that is no value.
+        "password: ${DB_PASSWORD}  # set in .env",
+        "password: ${DB_PASSWORD:-}",
+        "password: ${DB_PASSWORD:-changeme}",
+        "password: ${DB_PASSWORD:-$FALLBACK_PASSWORD}",
+        "password: ${DB_PASSWORD:?set DB_PASSWORD}",
+        "PASSWORD=${DB_PASSWORD:-}",
+        "ADMIN_PW=${ADMIN_PASSWORD:-changeme}",
+        'MEMPAL_WORKSPACE="${PWD:-/}"',
+        "MasterUserPassword: ${AWS::StackName}",
+        "password: ${{ secrets.DB_PASSWORD }}",
+        "  token: ${{ secrets.GITHUB_TOKEN }}",
+        "GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}",
+        "secret: $(cat /run/secret)  # mounted",
+        "password: $DB_PASSWORD",
+        # YAML structure in its real forms.
+        "token: #",
+        "password: [",
+        "password: {",
+        "password: []",
+        "password: {}",
+        "password: {get: vault}",
+        "password: !secret db_password",
+        "MasterUserPassword: !Ref DBPassword",
+        "credentials: &creds\n  user: app\n  host: db",
+        "x-secrets:\n  db_password: &db_password ${DB_PASSWORD}\n"
+        "services:\n  app:\n    environment:\n      PASSWORD: *db_password",
+        # Types, alone or followed by type syntax or a comment.
+        "password: any",
+        "password: str  # the user's password",
+        "    password: str | None = None",
+        '    password: str = Field(default="")',
+        "  password: string | undefined;",
+    ],
+)
+def test_references_structure_and_types_on_a_config_line_stay(text):
+    assert redact(text, skip_shapes=True) == text
+
+
+def test_config_line_structure_scales_linearly():
+    _scales_linearly(lambda n: "password: *pw\n" * n, 2000)
+    _scales_linearly(lambda n: "x: &pw a\n" + "password: *pw\n" * n, 2000)
+    _scales_linearly(lambda n: "password: &pw\n" * n, 2000)
+    _scales_linearly(lambda n: "password: ${P:-hunter22}\n" * n, 2000)
+    _scales_linearly(lambda n: "password: !!str " + "&a " * n, 200)
+
+
 # ── Secrets after a command-line flag ────────────────────────────────────
 
 

@@ -2086,10 +2086,12 @@ _URL_REFERENCE = re.compile(
 )
 
 # A whole value that is a reference or a mask, not a secret: $VAR (upper case: "$ecr3t" is a
-# value), ${VAR}, $(cmd), %(name)s, {{ x }}, <your key>, a placeholder this module wrote or a bare
-# [REDACTED], ***, xxxx, ..., and a few words. Every part is bounded, so checking stays linear.
+# value), ${VAR}, ${{ expr }} (a GitHub Actions expression), $(cmd), %(name)s, {{ x }}, <your key>,
+# a placeholder this module wrote or a bare [REDACTED], ***, xxxx, ..., and a few words. Every part
+# is bounded, so checking stays linear. A default inside ${VAR:-x} is a value: see _reference_default.
 _NOT_A_VALUE = re.compile(
-    r"(?:\$[A-Z_][A-Z0-9_]{0,80}|\$\{[^{}\n]{1,200}\}|\$\([^()\n]{1,200}\)"
+    r"(?:\$[A-Z_][A-Z0-9_]{0,80}|\$\{[^{}\n]{1,200}\}|\$\{\{[^{}\n]{1,200}\}\}"
+    r"|\$\([^()\n]{1,200}\)"
     r"|%\([A-Za-z_][A-Za-z0-9_]{0,80}\)s|\{\{[^{}\n]{1,200}\}\}|<[^<>\n]{1,100}>"
     r"|" + _PLACEHOLDER + r"|\[(?:REDACTED|redacted)\]|\[REDACTED-[A-Z0-9\-]{1,40}\]\**"
     r"|\*{1,64}|[xX]{3,64}|\.{3,8}|\u2026"
@@ -2100,16 +2102,49 @@ _NOT_A_VALUE = re.compile(
 # ("$(bw get password db)", "<your key>", "{{ vault_db }}", "[redacted github hmac:…]"). It is
 # kept only when the value ends right after it; "${VAR}secret" is redacted, reference and all.
 _LEADING_REFERENCE = re.compile(
-    r"\$\{[^{}\n]{1,200}\}|\$\([^()\n]{1,200}\)|\{\{[^{}\n]{1,200}\}\}|<[^<>\n]{1,100}>"
-    r"|" + _PLACEHOLDER + r"|\[(?:REDACTED|redacted)\]"
+    r"\$\{[^{}\n]{1,200}\}|\$\{\{[^{}\n]{1,200}\}\}|\$\([^()\n]{1,200}\)|\{\{[^{}\n]{1,200}\}\}"
+    r"|<[^<>\n]{1,100}>|" + _PLACEHOLDER + r"|\[(?:REDACTED|redacted)\]"
 )
 _DOTTED_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
 
 ASSIGNMENT_PLACEHOLDER = "[redacted assignment]"
 
+# A reference with a default holds a value (2026-12-19 review, N19): a compose file's
+# "${POSTGRES_PASSWORD:-mysecretpassword}" uses the text after ":-" as the password whenever the
+# variable is unset. The shell forms ${NAME:-x}, ${NAME-x}, ${NAME:=x} and ${NAME=x}, and Spring's
+# ${name:x} (a single ":", so not "${AWS::Region}"), give the default; ":?" (an error message) and
+# ":+" do not. Only the default is replaced, so the reference keeps its name.
+_BRACE_REFERENCE = re.compile(r"\$\{[^{}\n]{1,200}\}")
+_REFERENCE_DEFAULT = re.compile(
+    r"\$\{(?:[A-Za-z_]\w{0,80}|\d{1,3}):?[-=]|\$\{[A-Za-z_][\w.\-]{0,80}:(?![:\-=?+])"
+)
+
 
 def _placeholder_value(value: str) -> bool:
     return _NOT_A_VALUE.fullmatch(value) is not None
+
+
+def _reference_default(text: str, start: int, end: int):
+    """For a ${…} reference at [start, end): the span of the default it holds, inside its quotes
+    when quoted, or None when it holds none, an empty one, a placeholder or another reference."""
+    m = _REFERENCE_DEFAULT.match(text, start, end)
+    if m is None:
+        return None
+    s, e = m.end(), end - 1
+    if e - s >= 2 and text[s] == text[e - 1] and text[s] in "\"'":
+        s, e = s + 1, e - 1
+    value = text[s:e]
+    if not value or value.startswith("$") or _placeholder_value(value):
+        return None  # "$x" in a default is expanded, so it names a variable
+    return s, e
+
+
+def _reference_verdict(text: str, start: int, end: int):
+    """For a whole value at [start, end): None when it is not a reference or placeholder; False to
+    keep it; or the span of the default a ${…} reference holds."""
+    if not _placeholder_value(text[start:end]):
+        return None
+    return _reference_default(text, start, end) or False
 
 
 def _mixed(value: str) -> bool:
@@ -2213,11 +2248,23 @@ def _quoted(text: str, at: int):
 # mark, the Bash output arrow or a line number, and its value after ": " or " = " runs to the end
 # of the line. Such a line is not prose, so the value goes whatever it looks like: a short or
 # single-kind password, one with "(" or dots, several words. Kept: a reference or placeholder, a
-# comment, YAML structure (| > [ { & * !), and code (a type, a call, a subscript, a member followed
-# by "," or ";", the key's own name), which cannot be a password and fills code transcripts.
+# comment, YAML structure, and code (a type, a call, a subscript, a member followed by "," or ";",
+# the key's own name), which cannot be a password and fills code transcripts.
 # Accepted cost: "password: required" on a line of its own. A line ends at a line break (raw or
 # JSON-escaped) or at a JSON-escaped quote, the end of a raw JSONL string. A line that holds
 # another pair after a blank ("password: x  token = y") is not one value: each is judged as before.
+# What is kept is judged on the whole value, not on how it starts (2026-12-19 review, N19:
+# "$tr0ngPass1", "#Summer2026x", "${PREFIX}Sup3rS3cret9" and "str!ngPassw0rd" were kept):
+# - a reference only when it is the whole value, and a default inside it goes (_reference_default);
+# - a comment: the value is "#" or "//" alone or before a blank; a value kept for what it is may
+#   have one after a blank ("${DB_PASSWORD}  # set in .env"), and one that goes takes it along;
+# - YAML structure in its real forms: a bracket alone, empty, or closed around a pair or a comma;
+#   an alias "*name" whose anchor "&name" is in the text; an anchor or tag before the value, which
+#   is then judged on its own and goes with it (alone, it is kept only above a deeper-indented
+#   line, the nested node it names); a tag that
+#   names a secret held elsewhere (!secret, !Ref, ...) with its argument. A block header after a tag
+#   ("!vault |") reads the block as "password: |" does;
+# - a type word alone, or followed by "|" or "=" (a union or a default), not by "!ngPassw0rd".
 _CONFIG_LEAD = re.compile(r"(?:[ \t]*(?:\d{1,6}(?:\t|→)|→|>))?[ \t]*(?:[-*][ \t]+)?[\"']?")
 _CONFIG_END = re.compile(r"[\r\n]|\\[nr\"]")
 _CONFIG_REACH = 64  # how far back a line may start: the lead is short
@@ -2226,12 +2273,102 @@ _CONFIG_PAIR = re.compile(r"\s[^\W\d][\w.\-]{0,80}(?:\\?[\"'])?" + rf"{_SEP_BLAN
 _CONFIG_CODE = re.compile(
     r"(?:Optional|Union|List|Dict|Tuple|Sequence|Mapping|list|dict|tuple|set)\[.*"
     r"|(?:str|string|bytes|int|bool|boolean|number|float|any|Any|object|unknown|SecretStr"
-    r"|SecretBytes)(?![\w.(\[]).*"
+    r"|SecretBytes)(?:[ \t]*[|=].*)?"
     r"|[A-Za-z_][\w.]*(?:\(.*\)|\[.*\])"  # a call or a subscript
+)
+_CONFIG_COMMENT = re.compile(r"(?:#|//)(?:[ \t]|$)")
+_CONFIG_TAIL_COMMENT = re.compile(r"[ \t]+(?:#|//)")
+_YAML_PROPERTY = r"(?:&[^\s,\[\]{}]+|![^\s,\[\]{}]*)"
+_YAML_PROPERTIES = re.compile(rf"(?:{_YAML_PROPERTY}(?:[ \t]+|$))+")
+_YAML_ALIAS = re.compile(r"\*([^\s,\[\]{}]+)")
+_YAML_ANCHOR = re.compile(r"(?<!\S)&([^\s,\[\]{}]+)")
+_YAML_REFERENCE_TAG = re.compile(
+    r"!(?:secret|Ref|GetAtt|ImportValue|Sub|FindInMap|include|env_var|env)[ \t]+\S"
 )
 
 
-def _config_line_value(text: str, key: re.Match):
+class _Anchors:
+    """The YAML anchor names in one text, found once and only when an alias needs them."""
+
+    __slots__ = ("_text", "_names")
+
+    def __init__(self, text: str):
+        self._text, self._names = text, None
+
+    def __contains__(self, name: str) -> bool:
+        if self._names is None:
+            self._names = set(_YAML_ANCHOR.findall(self._text))
+        return name in self._names
+
+
+def _nested_below(text: str, line_start: int, key_start: int, stop: int) -> bool:
+    """Whether the line after the one that ends at ``stop`` is indented deeper than the key."""
+    if text.startswith("\r\n", stop) or text.startswith("\\r\\n", stop):
+        nxt = stop + (2 if text[stop] == "\r" else 4)
+    elif text.startswith(("\n", "\r"), stop):
+        nxt = stop + 1
+    elif text.startswith(("\\n", "\\r"), stop):
+        nxt = stop + 2
+    else:
+        return False
+    own = _K8S_LEAD.match(text, line_start, key_start).group("indent")
+    lead = _K8S_LEAD.match(text, nxt)
+    after = lead.end()
+    if after >= len(text) or text[after] in "\r\n" or text.startswith(("\\n", "\\r"), after):
+        return False
+    return len(lead.group("indent")) > len(own)
+
+
+def _config_judge(text, key, line_start, at, bare, value, stop, anchors):
+    """The verdict on a config-line value: its span (or the span of what goes), or False to keep
+    it. ``bare`` starts at ``at``; ``value`` is the same with any trailing "," or ";"."""
+    if _CONFIG_COMMENT.match(bare):
+        return False  # "token: # set in CI": no value on this line
+    end = at + len(bare)
+    tail = _CONFIG_TAIL_COMMENT.search(bare)
+    head = bare[: tail.start()].rstrip(",;") if tail else bare
+    if _YAML_REFERENCE_TAG.match(head):
+        return False  # "password: !secret db_password", "MasterUserPassword: !Ref DbPassword"
+    start = at
+    props = _YAML_PROPERTIES.match(head)
+    if props:
+        if props.end() == len(head):
+            if _nested_below(text, line_start, key.start(), stop):
+                return False  # "credentials: &creds" above its own keys
+            return start, end
+        # What follows an anchor or a tag is judged on its own, but only to keep the value: when
+        # it goes, the property goes with it, so "!S3cretP4ssw0rd | tee log" is not read as a tag.
+        at += props.end()
+        head = head[props.end() :]
+        q = _quoted(text, at)
+        if q:
+            verdict = _reference_verdict(text, *q)
+            return q if verdict is None else verdict
+        if q is False:
+            return start, end
+        if q is None and text.startswith(("''", '""'), at):
+            return False
+        if _BLOCK.match(text, at):
+            return _block_span(text, key.start(), at) or False
+    verdict = _reference_verdict(text, at, at + len(head))
+    if verdict is not None:
+        return verdict
+    alias = _YAML_ALIAS.fullmatch(head)
+    if (
+        (alias and alias.group(1) in anchors)
+        or head in ("[", "{", "[]", "{}")
+        # A closed bracket is a flow collection only when it holds a pair or an item separator:
+        # "{get: vault}", not "{Summer2026xy}".
+        or (head[0] + head[-1] in ("[]", "{}") and (":" in head or "," in head))
+        or _CONFIG_CODE.fullmatch(head)
+        or (bare != value and _DOTTED_IDENTIFIER.match(bare))
+        or head.lower() == key.group("name").lower()
+    ):
+        return False
+    return start, end
+
+
+def _config_line_value(text: str, key: re.Match, anchors: "_Anchors"):
     """For a key that starts its line, with its value running to the line's end: the value's span,
     or False to keep it. None when the line is not such a line."""
     start = key.start()
@@ -2259,31 +2396,30 @@ def _config_line_value(text: str, key: re.Match):
     bare = value.rstrip(",;")
     if not bare or _CONFIG_PAIR.search(bare):
         return None
-    if (
-        _placeholder_value(bare)
-        or _LEADING_REFERENCE.match(bare)
-        or bare[0] in "$#|>[{&*!"
-        or _CONFIG_CODE.fullmatch(bare)
-        or (bare != value and _DOTTED_IDENTIFIER.match(bare))
-        or bare.lower() == key.group("name").lower()
-    ):
-        return False
-    return at, at + len(bare)
+    return _config_judge(text, key, line_start, at, bare, value, stop, anchors)
 
 
-def _value_span(text: str, key: re.Match):
+def _value_span(text: str, key: re.Match, anchors: "_Anchors"):
     """Where the secret value after a secret-named key sits, or None to leave it."""
+    if key.start() >= 2 and text.startswith("${", key.start() - 2):
+        # The name of a reference with a default: "${ADMIN_PASSWORD:-x}" holds a password. The
+        # shell's own PWD is the working directory, not a password ("${PWD:-/}").
+        ref = _BRACE_REFERENCE.match(text, key.start() - 2)
+        if ref:
+            return None if key.group("name") == "PWD" else _reference_default(text, *ref.span())
     at = key.end()
     q = _quoted(text, at)
     if q:
-        return None if _placeholder_value(text[q[0] : q[1]]) else q
+        verdict = _reference_verdict(text, *q)
+        return q if verdict is None else verdict or None
     if q is False:
         at += 2 if text.startswith('\\"', at) else 1  # an unclosed quote: the rest is bare
     if key.group("sep") in _TIGHT_SEPS or q is False:
         lead = _LEADING_REFERENCE.match(text, at)
         if lead:
             if not _BARE_TIGHT.match(text, lead.end()):
-                return None  # the value ends with the reference: same terminators as below
+                # The value ends with the reference: same terminators as below.
+                return _reference_default(text, *lead.span())
             rest = _BARE_TIGHT.match(text, lead.end())
             return (at, rest.end() if rest else lead.end())
         v = _BARE_TIGHT.match(text, at)
@@ -2292,7 +2428,7 @@ def _value_span(text: str, key: re.Match):
         return v.span()
     if (":" in key.group("sep") or "：" in key.group("sep")) and _BLOCK.match(text, at):
         return _block_span(text, key.start(), at)
-    line = _config_line_value(text, key)
+    line = _config_line_value(text, key, anchors)
     if line is not None:
         return line or None
     v = _BARE_LOOSE.match(text, at)
@@ -2405,11 +2541,15 @@ def _redact_url_passwords(text: str) -> str:
         if last_at <= start:
             continue
         pw = text[start:last_at]
+        end = last_at
         if _URL_REFERENCE.fullmatch(pw):
-            continue
+            default = _reference_default(text, start, last_at)
+            if default is None:
+                continue
+            start, end = default  # "postgres://app:${PGPASS:-x}@db": the default is the password
         out.append(text[pos:start])
         out.append(ASSIGNMENT_PLACEHOLDER)
-        pos = last_at
+        pos = end
     if not out:
         return text
     out.append(text[pos:])
@@ -2773,6 +2913,7 @@ def _redact_assignments(text: str, wide: bool = False) -> str:
     )
     out, pos = [], 0
     memo: Dict[int, Tuple[Optional[List[Tuple[int, int]]], int]] = {}
+    anchors = _Anchors(text)
     for k in _KEY.finditer(text):
         if k.start() < pos:
             continue
@@ -2781,7 +2922,7 @@ def _redact_assignments(text: str, wide: bool = False) -> str:
         if secret or _bw_notes(text, k, items, wide):
             spans = _list_spans(text, k, memo) if secret else None
             if spans is None:
-                span = _value_span(text, k)
+                span = _value_span(text, k, anchors)
                 spans = [span] if span else []
         elif _PIN_NAME.search(name):
             span = _pin_span(text, k)

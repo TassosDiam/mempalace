@@ -338,7 +338,8 @@ def test_adversarial_runs_of_keys_scan_in_linear_time(unit, scales_linearly):
 
 def test_references_and_masks_that_are_the_whole_value_are_kept():
     for text in (
-        "PASSWORD=${DB_PASSWORD:-x} next",
+        # An empty default: a non-empty one is a value (test_redact_rules.py, defaults).
+        "PASSWORD=${DB_PASSWORD:-} next",
         "PASSWORD=$(bw get password db) next",
         "PASSWORD=[REDACTED]",
         'PASSWORD="[redacted github hmac:0123abcd]"',

@@ -353,6 +353,9 @@ PW_HASH = "sha256:" + "9f3c" * 8 + "1ab7" * 8
         ({"recovery_pin": "1234 5678"}, {"recovery_pin": A}),
         ({"password_hash": PW_HASH}, {"password_hash": A}),
         ({"user": {"adminPasswordHash": PW_HASH}}, {"user": {"adminPasswordHash": A}}),
+        # A reference's default is a value; under its own secret name only the default goes.
+        ({"password": "${PG_PW:-" + WEAK + "}"}, {"password": A}),
+        ({"password": "${DB_PASSWORD:-" + WEAK + "}"}, {"password": "${DB_PASSWORD:-" + A + "}"}),
     ],
 )
 def test_a_value_under_a_secret_named_key_is_hidden(value, expected):
@@ -387,6 +390,8 @@ def test_metadata_and_tool_arguments_lose_a_value_under_a_secret_named_key():
         {"password": ""},
         {"password": "   "},
         {"password": "${DB_PASSWORD}"},
+        {"password": "${DB_PASSWORD:-}"},
+        {"password": "${{ secrets.DB_PASSWORD }}"},
         {"password": "$DB_PASSWORD"},
         {"password": "$(bw get password db)"},
         {"token": "<your token>"},
