@@ -311,6 +311,15 @@ def test_free_text_under_a_lookup_key_gets_every_rule():
     assert token not in repr(redact_metadatas(meta))
 
 
+def test_a_token_written_as_an_env_name_is_hidden_at_every_gate():
+    from mempalace.redact_gates import redact_metadatas, redact_tool_arguments, redact_value
+
+    held = f"notes [redacted env {BARE}] end"
+    assert BARE not in repr(redact_value({"content": held}))
+    assert BARE not in repr(redact_tool_arguments("mempalace_add_drawer", {"content": held}))
+    assert BARE not in repr(redact_metadatas([{"room": held}]))
+
+
 def test_an_unlisted_key_gets_every_rule():
     from mempalace.redact_gates import redact_metadatas
 

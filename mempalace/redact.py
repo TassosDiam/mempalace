@@ -93,7 +93,8 @@ Rules added after the port, each beside the text that showed the gap (comments b
   (``mnemonic``);
 - ``0x`` and 64 hex digits, unless the words beside it say it is a hash and none says key
   (``ethkey``);
-- the exact value of an exported variable whose name says secret (``[redacted env NAME]``).
+- the exact value of an exported variable whose name says secret (``[redacted env NAME]``);
+  the name in such a placeholder is redacted as it would be bare, so no value hides in one.
 
 Values the shapes keep since the port, because they are public: an address in checksum case
 (``0x`` and exactly 40 hex digits), and a hex digest of its algorithm's length right after its
@@ -509,7 +510,7 @@ class SecretRedactionFailed(SecretPatternsUnavailable):
 
 # A placeholder this module wrote. Every pass matches it first and keeps it as it is, so a later
 # pass never rewrites an earlier one's work, and redaction is idempotent even when a configured
-# pattern would match its hex.
+# pattern would match its hex. An env placeholder's name is scanned before that (_redact_env_names).
 _PLACEHOLDER = r"\[redacted (?:[a-z]+ sha256:[0-9a-f]{8}|custom|code|assignment|env [A-Za-z_][A-Za-z0-9_]{0,80})\]"
 
 _KEEP = re.compile(_PLACEHOLDER)
@@ -1009,6 +1010,8 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     clean = text
     if settings.env and "env" not in off:
         clean = _redact_env(clean, settings.env_names, settings.env_ignore)
+    # Before the passes that keep a placeholder whole.
+    clean = _redact_env_names(clean, settings, skip_hex, skip_shapes)
     for scan in passes:
 
         def replace(m: re.Match, scan=scan) -> str:
@@ -1310,6 +1313,37 @@ def _redact_env(text: str, extra: Tuple[str, ...] = (), ignore: Tuple[str, ...] 
         return f"[redacted env {names[m.group(0)]}]"
 
     return combined.sub(replace, text)
+
+
+_ENV_PLACEHOLDER = re.compile(r"\[redacted env (?P<name>[A-Za-z_][A-Za-z0-9_]{0,80})\]")
+
+
+def _redact_env_names(text: str, settings: _Settings, skip_hex: bool, skip_shapes: bool) -> str:
+    """Each env placeholder's name, redacted as it would be bare.
+
+    Every pass keeps a placeholder as written, and the name may be any identifier of up to 81
+    characters, so a value written as one ("[redacted env <token>]") was never scanned (2026-12-18
+    review: tokens, hex keys, vendor tokens, an exported secret, a configured pattern). A name that
+    redact() changes alone is replaced by what it gives, so the placeholder no longer reads as one,
+    and the placeholders inside it are kept. The name of a variable the env pass reads stays as it
+    is, whatever its shape: a name is no secret, and the env pass writes only such names, so the
+    redact() of a name meets no placeholder it must judge again, even when one variable's value is
+    another's name. A value judged by its neighbours ("PASSWORD=" before a weak one) is judged
+    alone here, so written as a name it stays; only a deliberate act writes one."""
+    if "[redacted env " not in text:
+        return text
+    built = None
+    if settings.env and "env" not in settings.off:
+        built = _env_pass(settings.env_names, settings.env_ignore)
+    seen: Dict[str, str] = {name: name for name in built[1].values()} if built else {}
+
+    def replace(m: re.Match) -> str:
+        name = m.group("name")
+        if name not in seen:
+            seen[name] = redact(name, skip_hex, skip_shapes)
+        return m.group(0) if seen[name] == name else f"[redacted env {seen[name]}]"
+
+    return _ENV_PLACEHOLDER.sub(replace, text)
 
 
 # --- HTTP credentials ---------------------------------------------------------------------------

@@ -1651,6 +1651,113 @@ def test_env_values_scale_linearly(clean_env):
     _scales_linearly(lambda n: "plain words and numbers 12345 " * n, 400)
 
 
+# ── A value written as an env placeholder's name ─────────────────────────
+# Every pass keeps a placeholder as written, and an env placeholder's name may be any identifier of
+# up to 81 characters, so a value written as one ("[redacted env <token>]") was never scanned: fake
+# values of 22 kinds that are redacted bare stayed in clear there (2026-12-18 review). The name is
+# now redacted as it would be bare, unless it names a variable the env pass reads: a name is no
+# secret, and one variable's value can be another's name. No env placeholder exists in the local
+# transcripts yet, and no exported secret there has a name that a rule takes.
+
+_NAMED_VALUES = [
+    ("token", lambda: "Ab" + _rand(28)),
+    ("hex", lambda: "e" + _pick(63, HEX)),
+    ("hex", lambda: "c" + _pick(31, HEX)),
+    ("hex", lambda: ("d" + _pick(63, HEX)).upper()),
+    ("github", lambda: "gh" + "p_" + _rand(36)),
+    ("aws", lambda: "AK" + "IA" + _pick(16, string.ascii_uppercase + string.digits)),
+    ("digitalocean", lambda: "do" + "p_v1_" + _pick(64, HEX)),
+    ("shopify", lambda: "shp" + "at_" + _pick(32, HEX)),
+    ("supabase", lambda: "sb" + "p_" + _pick(40, HEX)),
+    ("databricks", lambda: "da" + "pi" + _pick(32, HEX)),
+    ("langsmith", lambda: "ls" + "v2_pt_" + _pick(32, HEX) + "_" + _pick(10, HEX)),
+    ("sentry", lambda: "sntr" + "yu_" + _pick(64, HEX)),
+    ("stripe", lambda: "sk" + "_live_" + _rand(24)),
+    ("notion", lambda: "secr" + "et_" + _rand(43)),
+]
+
+
+@pytest.mark.parametrize("layout", ["saw {p} here", '{{"stdout": "{p}"}}', "→ {p}\n→ done"])
+@pytest.mark.parametrize("kind, make", _NAMED_VALUES, ids=[k for k, _m in _NAMED_VALUES])
+def test_a_value_written_as_an_env_name_is_redacted_as_it_would_be_bare(kind, make, layout):
+    value = make()
+    assert redact(value) == _hashed(kind, value)
+    out = _settled(layout.format(p=f"[redacted env {value}]"))
+    assert out == layout.format(p=f"[redacted env {_hashed(kind, value)}]"), out
+
+
+def test_an_exported_secret_written_as_an_env_name_is_hidden(clean_env):
+    value = "Tk" + _rand(14, LOW)
+    clean_env.setenv("GH_TOKEN", value)
+    out = _settled(f"saw [redacted env {value}] here")
+    assert out == "saw [redacted env [redacted env GH_TOKEN]] here"
+
+
+def test_a_configured_pattern_reaches_an_env_name(_config):
+    _settings(_config, secret_patterns=[r"corp_[a-z]{12}\b"])
+    value = "corp_" + _pick(12, string.ascii_lowercase)
+    out = _settled(f"saw [redacted env {value}] here")
+    assert out == "saw [redacted env [redacted custom]] here"
+
+
+def test_an_env_name_is_scanned_with_the_env_rule_off(_config):
+    _settings(_config, secret_rules_off=["env"])
+    value = "do" + "p_v1_" + _pick(64, HEX)
+    out = _settled(f"[redacted env {value}]")
+    assert out == f"[redacted env {_hashed('digitalocean', value)}]"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "GH_TOKEN",
+        "OPENAI_API_KEY",
+        "db_pwd",
+        "SVC12_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+        "ANTHROPIC_API_KEY_PROD2026",
+        "GITHUB_PERSONAL_ACCESS_TOKEN_FOR_CI_2026",
+    ],
+)
+def test_an_ordinary_env_name_stays(name):
+    for text in (f"saw [redacted env {name}] here", f"DB_PASSWORD=[redacted env {name}]"):
+        assert redact(text) == text
+
+
+def test_a_variable_whose_name_a_rule_would_take_keeps_its_name(clean_env):
+    name = "Deploy_Key_" + "Prod2026_v2"  # upper, lower and digits: the token shape
+    value = _rand(12, LOW)
+    clean_env.setenv(name, value)
+    assert redact(name) != name
+    for text in (f"x {value} y", f"x [redacted env {name}] y"):
+        assert _settled(text) == f"x [redacted env {name}] y"
+
+
+@pytest.mark.parametrize(
+    "variables",
+    [
+        {"SELF_TOKEN": "SELF_TOKEN"},
+        {"XX_TOKEN": "YY_TOKEN", "YY_TOKEN": "XX_TOKEN"},
+        {"AA_TOKEN": "BB_TOKEN", "BB_TOKEN": "CC_TOKEN", "CC_TOKEN": "AA_TOKEN"},
+    ],
+    ids=["itself", "each-other", "three"],
+)
+def test_variables_whose_values_name_each_other_settle(clean_env, variables):
+    for name, value in variables.items():
+        clean_env.setenv(name, value)
+    for name in variables:
+        for text in (f"x {name} y", f"x [redacted env {name}] y"):
+            out = _settled(text)
+            assert out.startswith("x [redacted env ") and out.count("[") == 1, out
+
+
+def test_env_names_scale_linearly(clean_env):
+    token = "Ab" + _rand(28)
+    clean_env.setenv("SVC_TOKEN", _rand(16, LOW))
+    _scales_linearly(lambda n: f"[redacted env {token}] " * n, 200)
+    _scales_linearly(lambda n: "[redacted env SVC_TOKEN] " * n, 200)
+
+
 # ── Settings ─────────────────────────────────────────────────────────────
 
 
