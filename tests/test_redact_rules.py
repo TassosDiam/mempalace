@@ -1837,6 +1837,19 @@ def test_env_values_can_be_turned_off(clean_env, _config):
     assert redact(f"x {value}") == "x [redacted env GH_TOKEN]"
 
 
+@pytest.mark.parametrize("setting", ["off", 0, "false", "no"])
+def test_only_the_value_false_turns_env_values_off(clean_env, _config, caplog, setting):
+    import logging
+
+    value = _rand(12, LOW)
+    clean_env.setenv("GH_TOKEN", value)
+    _settings(_config, secret_env=setting)
+    with caplog.at_level(logging.WARNING, logger="mempalace"):
+        assert redact(f"x {value}") == "x [redacted env GH_TOKEN]"
+    warnings = [r.getMessage() for r in caplog.records if "secret_env" in r.getMessage()]
+    assert len(warnings) == 1 and "stays on" in warnings[0]
+
+
 def test_env_names_and_ignores_are_read_from_the_config(clean_env, _config):
     a, b, c = _rand(12, LOW), _rand(12, LOW), _rand(12, LOW)
     clean_env.setenv("APP_CONFIG_BLOB", a)

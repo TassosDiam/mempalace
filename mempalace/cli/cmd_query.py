@@ -187,9 +187,13 @@ def cmd_export(args):
 def cmd_status(args):
     from ..knowledge_graph import knowledge_graph_notice
     from ..miner import status
+    from ..redact_gates import off_notice
 
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
     status(palace_path=palace_path)
     notice = knowledge_graph_notice(palace_path, explicit=bool(args.palace))
     if notice:
         print(f"\n  Note: {notice}")
+    redaction = off_notice()
+    if redaction:
+        print(f"\n  Note: {redaction}")

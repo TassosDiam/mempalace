@@ -801,11 +801,24 @@ def _hook_write_routing_context():
     """Share one policy resolution and one daemon probe across a hook fire."""
 
     routing = _compute_hook_write_routing()
+    _log_if_redaction_off()
     token = _HOOK_WRITE_ROUTING_CONTEXT.set(routing)
     try:
         yield routing
     finally:
         _HOOK_WRITE_ROUTING_CONTEXT.reset(token)
+
+
+def _log_if_redaction_off() -> None:
+    """Say in the hook log, once per hook run that writes, that secret redaction is off."""
+    try:
+        from .redact_gates import off_notice
+
+        notice = off_notice()
+    except Exception:  # noqa: BLE001 - a log line must never stop a hook; the write fails closed
+        return
+    if notice:
+        _log(f"WARNING: {notice}")
 
 
 def _log_hook_write_blocked(routing: HookWriteRouting, operation: str) -> None:

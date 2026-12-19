@@ -523,12 +523,90 @@ def test_the_environment_wins_over_the_config(_config, monkeypatch):
     assert redact_text(FAKE["github"]) == FAKE["github"]
 
 
-@pytest.mark.parametrize("value", ['"maybe"', "3", "null", '"yes please"'])
+@pytest.mark.parametrize(
+    "value", ['"maybe"', "3", "null", '"yes please"', '"off"', "0", '"false"', '"no"', "[]"]
+)
 def test_a_toggle_that_is_not_a_boolean_leaves_redaction_on(_config, value):
     from mempalace.redact_gates import redact_text
 
     (_config / "config.json").write_text('{"redact_secrets": %s}' % value)
     assert FAKE["github"] not in redact_text(FAKE["github"])
+
+
+def test_a_toggle_that_is_not_a_boolean_warns_once(_config, caplog):
+    import logging
+
+    from mempalace.redact_gates import redact_text
+
+    (_config / "config.json").write_text('{"redact_secrets": "off"}')
+    with caplog.at_level(logging.WARNING, logger="mempalace"):
+        redact_text(FAKE["github"])
+        redact_text(FAKE["github"])
+    warnings = [r.getMessage() for r in caplog.records if "redact_secrets" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "'off'" in warnings[0] and "stays on" in warnings[0]
+
+
+@pytest.mark.parametrize("value", ["true", "null"])
+def test_a_boolean_or_null_toggle_gives_no_warning(_config, caplog, value):
+    import logging
+
+    from mempalace.redact_gates import redact_text
+
+    (_config / "config.json").write_text('{"redact_secrets": %s}' % value)
+    with caplog.at_level(logging.WARNING, logger="mempalace"):
+        redact_text(FAKE["github"])
+    assert not [r for r in caplog.records if "redact_secrets" in r.getMessage()]
+
+
+@pytest.mark.parametrize("word", ["0", "false", "no", "off", " OFF "])
+def test_the_environment_keeps_its_words(_config, monkeypatch, word):
+    from mempalace.redact_gates import redact_text
+
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", word)
+    assert redact_text(FAKE["github"]) == FAKE["github"]
+
+
+def test_an_environment_value_that_is_not_a_word_leaves_redaction_on_and_warns(
+    _config, monkeypatch, caplog
+):
+    import logging
+
+    from mempalace.redact_gates import redact_text
+
+    # Not even a config that says false turns it off: the variable was set, and it is unclear.
+    (_config / "config.json").write_text('{"redact_secrets": false}')
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "maybe")
+    with caplog.at_level(logging.WARNING, logger="mempalace"):
+        assert FAKE["github"] not in redact_text(FAKE["github"])
+        redact_text(FAKE["github"])
+    warnings = [r for r in caplog.records if "MEMPALACE_REDACT_SECRETS" in r.getMessage()]
+    assert len(warnings) == 1
+
+
+def test_the_off_notice_is_empty_while_redaction_is_on(_config, monkeypatch):
+    from mempalace.redact_gates import off_notice
+
+    assert off_notice() is None
+    (_config / "config.json").write_text('{"redact_secrets": "off"}')
+    assert off_notice() is None
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "maybe")
+    assert off_notice() is None
+
+
+def test_the_off_notice_names_what_turned_redaction_off(_config, monkeypatch):
+    from mempalace.redact_gates import off_notice
+
+    (_config / "config.json").write_text('{"redact_secrets": false}')
+    notice = off_notice()
+    assert notice.startswith("Secret redaction is off")
+    assert "redact_secrets is false in config.json" in notice
+    assert "\n" not in notice
+
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", " Off ")
+    notice = off_notice()
+    assert "MEMPALACE_REDACT_SECRETS=Off" in notice
+    assert "config.json" not in notice
 
 
 def test_a_broken_config_fails_a_gate_even_with_nothing_to_scan(_config):

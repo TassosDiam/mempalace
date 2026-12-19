@@ -104,9 +104,10 @@ label: 64 digits after ``sha256:``, 96 after ``sha384:``, 128 after ``sha512:`` 
 after the colon, in any case). Hex of another length after a label is redacted like any other.
 
 Settings in the palace config, beside ``secret_patterns``: ``secret_rules_off`` lists rules to
-turn off (:func:`rule_names`); ``secret_env`` (default on), ``secret_env_names`` and
-``secret_env_ignore`` tune the exported-value rule. A setting of the wrong type, or an unknown
-rule name, fails closed like a pattern that does not compile.
+turn off (:func:`rule_names`); ``secret_env`` (on unless it is the JSON value ``false``; see
+:func:`config_switch`), ``secret_env_names`` and ``secret_env_ignore`` tune the exported-value
+rule. A list of the wrong type, or an unknown rule name, fails closed like a pattern that does
+not compile.
 
 Ported from techempower-org/mempalace at 37ad9a2 (Jeffrey Hein), MIT licensed
 like this project, without its password-vault lookups. The dated notes in the
@@ -920,6 +921,26 @@ class _Settings(NamedTuple):
     env_ignore: Tuple[str, ...] = ()
 
 
+def config_switch(config: Dict[str, Any], key: str) -> bool:
+    """A protective switch in ``config.json``: on unless it holds the JSON value ``false``.
+
+    The words the environment accepts do not count here: ``"off"``, ``0`` or ``"false"``
+    leave it on, with one warning, so only a deliberate ``false`` turns redaction off.
+    A missing key or ``null`` is the default, on, without a warning."""
+    value = config.get(key)
+    if isinstance(value, bool):
+        return value
+    if value is not None:
+        from ._once import first_time
+
+        shown = repr(value)
+        if first_time("config_switch", key, shown):
+            logger.warning(
+                "%s in config.json is %s, not true or false; it stays on", key, shown[:40]
+            )
+    return True
+
+
 def _string_list(config: Dict[str, Any], key: str) -> Tuple[str, ...]:
     raw = config.get(key, [])
     if not isinstance(raw, list) or not all(isinstance(v, str) and v for v in raw):
@@ -959,13 +980,9 @@ def _load() -> Tuple[List[Pass], _Settings]:
         raise SecretPatternsUnavailable(
             f"secret_rules_off names unknown rules {unknown}; known: {sorted(rule_names())}"
         )
-    from .config import parse_bool
-
-    env = parse_bool(file_config.get("secret_env"))
     settings = _Settings(
         off=off,
-        # A value that is not a boolean leaves it on, as redact_secrets does.
-        env=True if env is None else env,
+        env=config_switch(file_config, "secret_env"),
         env_names=_string_list(file_config, "secret_env_names"),
         env_ignore=_string_list(file_config, "secret_env_ignore"),
     )

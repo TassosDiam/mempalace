@@ -1125,6 +1125,49 @@ def test_precompact_allows(tmp_path):
     assert result == {}
 
 
+# --- secret redaction turned off ---
+
+
+@pytest.mark.parametrize("hook_fn", [hook_session_start, hook_precompact])
+def test_a_hook_that_writes_says_once_when_secret_redaction_is_off(monkeypatch, hook_fn):
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "0")
+    _capture_hook_output(hook_fn, {"session_id": "test"})
+    log = (hooks_cli_mod.STATE_DIR / "hook.log").read_text()
+    lines = [line for line in log.splitlines() if "redaction" in line]
+    assert len(lines) == 1
+    assert lines[0].endswith(
+        "WARNING: Secret redaction is off (MEMPALACE_REDACT_SECRETS=0):"
+        " secrets in new text are stored as they are."
+    )
+
+
+@pytest.mark.parametrize("hook_fn", [hook_session_start, hook_precompact])
+def test_a_hook_says_nothing_of_redaction_while_it_is_on(monkeypatch, hook_fn):
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "1")
+    _capture_hook_output(hook_fn, {"session_id": "test"})
+    log_path = hooks_cli_mod.STATE_DIR / "hook.log"
+    assert "redaction" not in (log_path.read_text() if log_path.exists() else "")
+
+
+def test_a_stop_hook_that_does_not_save_says_nothing_of_redaction(monkeypatch):
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "0")
+    _capture_hook_output(
+        hook_stop, {"session_id": "test", "stop_hook_active": False, "transcript_path": ""}
+    )
+    log_path = hooks_cli_mod.STATE_DIR / "hook.log"
+    assert "redaction" not in (log_path.read_text() if log_path.exists() else "")
+
+
+def test_the_redaction_line_never_stops_a_hook(monkeypatch):
+    import mempalace.redact_gates as gates
+
+    def broken():
+        raise RuntimeError("config went away")
+
+    monkeypatch.setattr(gates, "off_notice", broken)
+    assert _capture_hook_output(hook_session_start, {"session_id": "test"}) == {}
+
+
 # --- _wing_from_transcript_path ---
 
 

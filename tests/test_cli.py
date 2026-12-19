@@ -138,6 +138,25 @@ def test_cmd_status_custom_palace(mock_config_cls):
         mock_miner.status.assert_called_once_with(palace_path=expected)
 
 
+@pytest.mark.parametrize("config", ['{"redact_secrets": false}', "{}", '{"redact_secrets": "off"}'])
+def test_cmd_status_says_when_secret_redaction_is_off(tmp_path, monkeypatch, capsys, config):
+    cfg = tmp_path / "config"
+    cfg.mkdir()
+    (cfg / "config.json").write_text(config)
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(cfg))
+    monkeypatch.delenv("MEMPALACE_REDACT_SECRETS", raising=False)
+    with patch.dict("sys.modules", {"mempalace.miner": MagicMock()}):
+        cmd_status(argparse.Namespace(palace=str(tmp_path / "palace")))
+    lines = [line for line in capsys.readouterr().out.splitlines() if "redaction" in line]
+    if config == '{"redact_secrets": false}':
+        assert lines == [
+            "  Note: Secret redaction is off (redact_secrets is false in config.json):"
+            " secrets in new text are stored as they are."
+        ]
+    else:
+        assert lines == []
+
+
 # ── cmd_export ─────────────────────────────────────────────────────────
 
 

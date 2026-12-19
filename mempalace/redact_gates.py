@@ -24,9 +24,11 @@ filter redacted on the way in matches what was stored.
 
 A placeholder is never matched again, so text that passes both layers is redacted once.
 
-``redact_secrets`` in ``config.json``, or ``MEMPALACE_REDACT_SECRETS`` in the environment,
-turns every gate off when false. It is on by default, and a value that is not a boolean
-leaves it on. When it is on and the patterns cannot be loaded (an unreadable config, a
+``redact_secrets`` in ``config.json`` turns every gate off when it is the JSON value ``false``;
+any other value leaves them on, with a warning. ``MEMPALACE_REDACT_SECRETS`` in the environment
+wins over it and takes the usual flag words (``0``, ``false``, ``no``, ``off``); a word it does
+not know leaves them on. ``mempalace status`` and the hook log say when they are off
+(:func:`off_notice`). When they are on and the patterns cannot be loaded (an unreadable config, a
 configured pattern that does not compile), the write raises
 :class:`~mempalace.redact.SecretPatternsUnavailable` rather than store text unscanned. Any other
 error the detector raises leaves a gate as :class:`~mempalace.redact.SecretRedactionFailed`, a
@@ -38,45 +40,58 @@ from __future__ import annotations
 
 import functools
 import inspect
-import os
 import re
 import threading
 from typing import Any, Optional, Tuple
 
 from . import redact as _redact
+from ._env import env_flag, env_str
 
 # ── On or off ────────────────────────────────────────────────────────────
 
 _ENV_TOGGLE = "MEMPALACE_REDACT_SECRETS"
 _toggle_lock = threading.Lock()
 _toggle_cache: dict = {"key": None, "on": True}
+_CONFIG_OFF = "redact_secrets is false in config.json"
 
 
-def _parse_toggle(value: Any) -> Optional[bool]:
-    from .config import parse_bool
+def _toggle() -> Tuple[bool, str]:
+    """Whether the gates redact, and what turned them off (empty while they are on).
 
-    return parse_bool(value)
+    The variable takes the usual flag words; one it does not know leaves the gates on, with
+    the warning every flag gives, and the config is not read. The config takes only a JSON
+    boolean (:func:`~mempalace.redact.config_switch`)."""
+    env = env_str(_ENV_TOGGLE)
+    if env is not None:
+        if env_flag(_ENV_TOGGLE) is False:
+            return False, f"{_ENV_TOGGLE}={env}"
+        return True, ""
+    key = _redact._config_signature()
+    with _toggle_lock:
+        cached, on = _toggle_cache["key"] == key, _toggle_cache["on"]
+    if not cached:
+        from .config import MempalaceConfig
+
+        on = _redact.config_switch(MempalaceConfig()._file_config, "redact_secrets")
+        with _toggle_lock:
+            _toggle_cache["key"] = key
+            _toggle_cache["on"] = on
+    return on, "" if on else _CONFIG_OFF
 
 
 def enabled() -> bool:
     """Whether the gates redact. Read again whenever the config file or the variable changes."""
-    env = os.environ.get(_ENV_TOGGLE)
-    if env is not None and env.strip():
-        parsed = _parse_toggle(env)
-        return True if parsed is None else parsed
-    key = _redact._config_signature()
-    with _toggle_lock:
-        if _toggle_cache["key"] == key:
-            return _toggle_cache["on"]
-    from .config import MempalaceConfig
+    return _toggle()[0]
 
-    config = MempalaceConfig()
-    parsed = _parse_toggle(config._file_config.get("redact_secrets"))
-    on = True if parsed is None else parsed
-    with _toggle_lock:
-        _toggle_cache["key"] = key
-        _toggle_cache["on"] = on
-    return on
+
+def off_notice() -> Optional[str]:
+    """One line for the user when the gates are off, naming what turned them off; else ``None``.
+
+    ``mempalace status`` prints it, and each hook run that writes puts it in the hook log."""
+    on, why = _toggle()
+    if on:
+        return None
+    return f"Secret redaction is off ({why}): secrets in new text are stored as they are."
 
 
 def _fail_closed(gate):
