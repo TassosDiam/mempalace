@@ -58,9 +58,9 @@ backtrack badly on long text, so keep them to a prefix and a character class.
 A second ``redact()`` changes nothing under the built-in rules; a configured
 pattern that matches a placeholder breaks that, as it would on any rule's output.
 Metadata keys are not scanned, only values. A configured pattern is scanned
-inside a named group, so it must not use numbered group references, must scope
-any inline flag (``(?i:…)``, not ``(?i)``), and must not name a group
-starting ``_mpr``; one that breaks these fails closed.
+inside a group, in one alternation with other patterns, so it must not use
+numbered group references and must scope any inline flag (``(?i:…)``, not
+``(?i)``); one that breaks these fails closed.
 
 A webhook id beside its label is replaced. Its limits:
 
@@ -411,7 +411,32 @@ class SecretPatternsUnavailable(RuntimeError):
 # pattern would match its hex.
 _PLACEHOLDER = r"\[redacted (?:[a-z]+ sha256:[0-9a-f]{8}|custom|code|assignment|env [A-Za-z_][A-Za-z0-9_]{0,80})\]"
 
-Pass = Tuple[re.Pattern, List[str]]
+_KEEP = re.compile(_PLACEHOLDER)
+
+
+class Pass(NamedTuple):
+    """One scan: a placeholder this module wrote, then every kind's pattern, as one alternation with no
+    capture group around them; and each kind's pattern alone, to name a match's kind (``_kind_at``).
+
+    A named group per kind made the regex engine open a group at every branch, at every character:
+    it skips a branch on its first character only when no group opens it. Measured on mixed text
+    (2026-12-19), the built-in scan cost 0.47 s per MB with its 18 kinds in groups and 0.23 s
+    without."""
+
+    combined: re.Pattern
+    kinds: List[str]
+    singles: List[re.Pattern]
+
+
+def _kind_at(scan: Pass, m: re.Match) -> Optional[str]:
+    """The kind of ``m``, a match of ``scan.combined``; None for a placeholder, which stays as written.
+    At a match's start the alternation takes the first branch that matches there, and nothing follows
+    the branch, so the first pattern that matches alone at that start is the one it took."""
+    text, start = m.string, m.start()
+    if _KEEP.match(text, start):
+        return None
+    return next(k for k, single in zip(scan.kinds, scan.singles) if single.match(text, start))
+
 
 # "\1".."\99" not itself escaped, or a numbered conditional "(?(1)…)" in any spelling an older
 # Python accepts ("(?(+1)", "(?( 1)", a non-ASCII digit; ``\d`` is Unicode here).
@@ -422,13 +447,15 @@ _NUMBERED_GROUP_REF = re.compile(r"(?<!\\)(?:\\\\)*\\[1-9]|\(\?\(\s*[+-]?\d")
 
 
 def _pass(pairs: List[Tuple[str, str]]) -> Pass:
-    body = "|".join(f"(?P<_mpr{i}>{pattern})" for i, (_kind, pattern) in enumerate(pairs))
+    body = "|".join(f"(?:{pattern})" for _kind, pattern in pairs)
     try:
-        return re.compile(f"(?P<_mprkeep>{_PLACEHOLDER})|{body}"), [k for k, _p in pairs]
+        combined = re.compile(f"(?:{_PLACEHOLDER})|{body}")
+        singles = [re.compile(pattern) for _kind, pattern in pairs]
     except re.error as exc:
         # A pattern with a global inline flag ("(?i)…") compiles alone but not inside a group;
-        # scope it instead ("(?i:…)"). Group names starting "_mpr" are reserved.
+        # scope it instead ("(?i:…)").
         raise SecretPatternsUnavailable(f"secret pattern does not combine: {exc}") from exc
+    return Pass(combined, [k for k, _p in pairs], singles)
 
 
 def _compile(extra: Tuple[str, ...], off: FrozenSet[str] = frozenset()) -> List[Pass]:
@@ -446,7 +473,8 @@ def _compile(extra: Tuple[str, ...], off: FrozenSet[str] = frozenset()) -> List[
                 f"secret pattern {pattern!r} uses a global inline flag; scope it as (?i:...)"
             )
         if _NUMBERED_GROUP_REF.search(pattern):
-            # Wrapped in a group, "\2" would point at another group and quietly stop matching.
+            # Numbers count every group of the alternation, so "\2" would point at another
+            # pattern's group as soon as one with groups shares the scan, and quietly stop matching.
             raise SecretPatternsUnavailable(
                 f"secret pattern {pattern!r} uses a numbered group reference; name the group"
             )
@@ -587,12 +615,12 @@ def _shape_spans(s: str, skip_hex: bool) -> List[Tuple[int, int]]:
     context a quoted run loses the quotes the quoted kind needs. It decides only whether a run is cut,
     so a run it calls cut is taken as "encoded" even where in context the quoted kind would have taken
     it whole: the label can differ, the bytes taken never fall short."""
-    combined, kinds = _shape_pass()
+    shapes = _shape_pass()
     spans = []
-    for m in combined.finditer(s):
-        if m.group("_mprkeep") is not None or len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
+    for m in shapes.combined.finditer(s):
+        kind = _kind_at(shapes, m)
+        if kind is None or len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
             continue
-        kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
         if not (skip_hex and kind == "hex"):
             spans.append(m.span())
     return spans
@@ -733,19 +761,16 @@ def _redact_shapes(text: str, skip_hex: bool = False, off: FrozenSet[str] = froz
     shapes = _shape_pass(off)
     if shapes is None:
         return text if "token" in off else _redact_letters(text)
-    combined, kinds = shapes
 
     def replace(m: re.Match) -> str:
-        if m.group("_mprkeep") is not None:
+        kind = _kind_at(shapes, m)
+        if kind is None or len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
             return m.group(0)
-        if len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
-            return m.group(0)
-        kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
         if skip_hex and kind == "hex":
             return m.group(0)
         return _placeholder(kind, m.group(0))
 
-    text = combined.sub(replace, text)
+    text = shapes.combined.sub(replace, text)
     # The letters rule writes token placeholders, so "token" turns it off too.
     return text if "token" in off else _redact_letters(text)
 
@@ -877,15 +902,13 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     clean = text
     if settings.env and "env" not in off:
         clean = _redact_env(clean, settings.env_names, settings.env_ignore)
-    for combined, kinds in passes:
+    for scan in passes:
 
-        def replace(m: re.Match, kinds=kinds) -> str:
-            if m.group("_mprkeep") is not None:
-                return m.group(0)
-            kind = next(k for i, k in enumerate(kinds) if m.group(f"_mpr{i}") is not None)
-            return _placeholder(kind, m.group(0))
+        def replace(m: re.Match, scan=scan) -> str:
+            kind = _kind_at(scan, m)
+            return m.group(0) if kind is None else _placeholder(kind, m.group(0))
 
-        clean = combined.sub(replace, clean)
+        clean = scan.combined.sub(replace, clean)
     for rule, rewrite in (
         ("pem", _redact_pem_tails),
         ("code", _redact_codes),
