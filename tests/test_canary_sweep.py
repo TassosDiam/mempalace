@@ -1,12 +1,16 @@
 """No fake secret fed into the palace is left in any file on disk.
 
-Each case runs one way content enters the palace (a transcript mine, a project
-mine, a group of MCP write tools, the session-end hook) under a fresh HOME, then
-reads every file under that HOME, under the input folder and under the HOME
-the suite set up in conftest, and looks for pieces of the fake secrets it fed
-in. The sweep does not need to know which stores exist: a file that holds a
-secret is found wherever it was written, including the ``-wal`` file of a
-SQLite database.
+Each case runs one way content enters the palace (the miners, the MCP write
+tools, the hooks, the daemon, a hub, the Hermes provider, a source adapter, a
+peer) under a fresh HOME, then reads every file under that HOME, under the input
+folder and under the HOME the suite set up in conftest, and looks for pieces of
+the fake secrets it fed in. The sweep does not need to know which stores exist:
+a file that holds a secret is found wherever it was written, including the
+``-wal`` file of a SQLite database. What leaves the machine (a hub, a peer) is
+written to a file under HOME by a stand-in, so the same sweep reads it.
+
+A path that starts a child process (the hooks) has the child's command held and
+run in this process, in the order the children would have run.
 
 With redaction turned off the same paths must leave the secrets on disk. That
 proves the sweep can see them, so a clean sweep means something.
@@ -17,16 +21,22 @@ the repository holds one and no file another test left behind can match.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
 import string
+import subprocess
+import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
+from _mcp_server_helpers import _keep_server_command_line_state
 
 # The HOME conftest set up for the whole session. Some modules fix their paths
 # under it at import time, so it is swept too.
@@ -91,6 +101,7 @@ class SweepEnv:
     config_dir: Path
     palace: Path
     canaries: dict[str, Canary] = field(repr=False)
+    monkeypatch: Any = field(default=None, repr=False)
     input_files: set[str] = field(default_factory=set, repr=False)
 
     def write_input(self, rel: str, text: str) -> Path:
@@ -160,6 +171,7 @@ def _make_env(tmp_path: Path, monkeypatch, *, redact: bool) -> SweepEnv:
 
     monkeypatch.setattr(hooks_cli, "PALACE_ROOT", config_dir)
     monkeypatch.setattr(hooks_cli, "STATE_DIR", config_dir / "hook_state")
+    monkeypatch.setattr(hooks_cli, "_MINE_PID_DIR", config_dir / "hook_state" / "mine_pids")
     monkeypatch.setattr(hooks_cli, "_state_dir_initialized", False)
 
     config = MempalaceConfig(config_dir=str(config_dir))
@@ -172,10 +184,12 @@ def _make_env(tmp_path: Path, monkeypatch, *, redact: bool) -> SweepEnv:
     from mempalace.palace_graph import invalidate_graph_cache
 
     invalidate_graph_cache()
+    # The daemon, the CLI and Hermes point the server at their palace for the rest of the process.
+    _keep_server_command_line_state(monkeypatch)
 
     canaries = _make_canaries()
     monkeypatch.setenv("CANARY_DEPLOY_TOKEN", canaries["env"].runs[0])
-    env = SweepEnv(tmp_path, home, inputs, config_dir, palace, canaries)
+    env = SweepEnv(tmp_path, home, inputs, config_dir, palace, canaries, monkeypatch)
     env._kg = kg  # closed by the fixture
     return env
 
@@ -456,6 +470,458 @@ def _run_session_end_hook(env: SweepEnv) -> None:
     env.payload_leaks = payload_leaks
 
 
+def _cli(*argv: str) -> None:
+    """Run ``mempalace <argv>`` in this process, as the console script would."""
+    from mempalace.cli import main
+
+    # main() drops PYTHONPATH from the environment; the rest of the session keeps it.
+    with patch.object(sys, "argv", ["mempalace", *argv]), patch.dict(os.environ):
+        try:
+            main()
+        except SystemExit as exc:
+            if exc.code not in (None, 0):
+                raise AssertionError(f"mempalace {argv[0]} exited with {exc.code}") from None
+
+
+def _project_files(env: SweepEnv, rel: str) -> Path:
+    """A small project whose settings and notes hold every canary."""
+    c = env.canaries
+    env.write_input(
+        f"{rel}/settings.yaml",
+        "service:\n"
+        f"  github_token: {c['github'].text}\n"
+        f"  aws_access_key_id: {c['aws'].text}\n"
+        "  region: eu-central-1\n",
+    )
+    env.write_input(
+        f"{rel}/notes.md",
+        "# Deploy notes\n\nAlice Johnson and Bob Stone run the Orion deploy. "
+        "Alice Johnson said the staging host reads its settings from the environment.\n\n"
+        f"```\n{c['assignment'].text}\n{c['loose'].text}\n{c['pem'].text}\n```\n\n"
+        "Rotate the deploy key after every release of the staging service.\n",
+    )
+    return env.inputs / rel
+
+
+def _run_format_mine(env: SweepEnv) -> None:
+    """An office document. Its converter is a stand-in: the optional readers are not installed."""
+    from mempalace import format_miner
+
+    c = env.canaries
+    filler = "Rotate the deploy key after every release of the staging service. " * 8
+    env.write_input(
+        "formats/handover.docx",
+        "Handover notes for the staging deploy.\n\n"
+        f"{c['assignment'].text}\nGITHUB_TOKEN={c['github'].text}\n{c['pem'].text}\n\n{filler}",
+    )
+    with patch.object(
+        format_miner,
+        "_extract_via_markitdown",
+        lambda path: Path(path).read_text(encoding="utf-8"),
+    ):
+        format_miner.mine_formats(str(env.inputs / "formats"), str(env.palace), wing="canary")
+
+
+def _run_diary_ingest(env: SweepEnv) -> None:
+    from mempalace.diary_ingest import ingest_diaries
+
+    c = env.canaries
+    env.write_input(
+        "diary/2026-12-18.md",
+        "# 2026-12-18\n\n## Deploy\n\n"
+        + "Worked on the staging deploy all morning. " * 4
+        + f"\n\nThe token was {c['github'].text} and the env had {c['assignment'].text}.\n\n"
+        + f"{c['pem'].text}\n",
+    )
+    ingest_diaries(str(env.inputs / "diary"), str(env.palace), wing="canary")
+
+
+def _run_sweeper(env: SweepEnv) -> None:
+    from mempalace.sweeper import sweep
+
+    records = []
+    for i, line in enumerate(_claude_code_transcript(env).splitlines()):
+        record = json.loads(line)
+        record.update(
+            uuid=f"00000000-0000-4000-8000-{i:012d}",
+            timestamp=f"2026-12-18T10:00:{i:02d}Z",
+            sessionId="canary",
+        )
+        records.append(json.dumps(record))
+    path = env.write_input("sweep/session.jsonl", "\n".join(records) + "\n")
+    sweep(str(path), str(env.palace))
+
+
+def _run_source_adapter(env: SweepEnv) -> None:
+    """A third-party source adapter run by ``mempalace mine --source``."""
+    from mempalace.sources import (
+        AdapterSchema,
+        BaseSourceAdapter,
+        DrawerRecord,
+        register,
+        unregister,
+    )
+
+    c = env.canaries
+
+    class CanaryAdapter(BaseSourceAdapter):
+        name = "canary"
+        adapter_version = "1.0.0"
+
+        def ingest(self, *, source, palace):
+            palace.knowledge_graph.add_triple("staging deploy", "uses_token", c["github"].text)
+            yield DrawerRecord(
+                content=f"Ticket: rotate the deploy key.\n{c['assignment'].text}\n{c['pem'].text}",
+                source_file="canary://tickets/1",
+                metadata={"title": f"key {c['aws'].text}"},
+            )
+
+        def describe_schema(self):
+            return AdapterSchema(version="1.0", fields={})
+
+    register("canary", CanaryAdapter)
+    try:
+        _cli("mine", str(env.inputs), "--source", "canary", "--wing", "canary")
+    finally:
+        unregister("canary")
+
+
+def _run_daemon_queue(env: SweepEnv) -> None:
+    """Jobs a palace daemon takes from its queue and runs.
+
+    They arrive unredacted, as from a client that skipped the MCP gate, so the
+    daemon's own queue and the tools it runs are what keep the secrets out.
+    """
+    from mempalace import daemon
+
+    c = env.canaries
+    transcript = env.write_input("daemon/session.jsonl", _claude_code_transcript(env))
+    runtime = daemon.DaemonRuntime(str(env.palace))
+    store = runtime.store
+    jobs = [
+        store.enqueue(
+            "mcp_tool",
+            {
+                "name": "mempalace_add_drawer",
+                "arguments": {
+                    "wing": "canary",
+                    "room": "deploy",
+                    "content": f"Deploy uses {c['github'].text} today.",
+                },
+            },
+        ),
+        store.enqueue(
+            "mcp_tool",
+            {
+                "name": "mempalace_kg_add",
+                "arguments": {
+                    "subject": "staging deploy",
+                    "predicate": "uses_key",
+                    "object": c["aws"].text,
+                },
+            },
+        ),
+        store.enqueue(
+            "diary_write",
+            {"agent_name": "claude", "entry": f"Configured the deploy with {env.all_secrets()}"},
+        ),
+        # What a hook submits when the daemon owns the palace.
+        store.enqueue("mine", {"source": str(transcript), "mode": "convos", "wing": "canary"}),
+    ]
+    runtime.start_worker()
+    try:
+        deadline = time.monotonic() + 120
+        while any(store.get(job.id).state not in daemon.TERMINAL_STATES for job in jobs):
+            assert time.monotonic() < deadline, "the daemon did not finish its jobs"
+            time.sleep(0.05)
+        states = [store.get(job.id).state for job in jobs]
+        assert states == ["succeeded"] * len(jobs), states
+    finally:
+        runtime.shutdown_event.set()
+        runtime.worker_wake.set()
+        runtime.worker_thread.join(timeout=30)
+
+
+def _run_hub_forward(env: SweepEnv) -> None:
+    """A live hub serving the palace, reached by the hook's diary checkpoint and the stdio proxy.
+
+    The hub is a stand-in that appends every request it receives to a file of
+    its own, as the real one stores what it is sent.
+    """
+    from mempalace import hooks_cli, mcp_proxy, server_registry
+    from tests._hub_fakes import LISTENER_KEY, ProvingHub
+
+    c = env.canaries
+    received = env.home / "hub-host" / "received.jsonl"
+    received.parent.mkdir()
+    tool_result = {"success": True, "entry_id": "diary_canary"}
+    reply = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"content": [{"type": "text", "text": json.dumps(tool_result)}]},
+        }
+    ).encode()
+
+    def answer(_token, body):
+        with open(received, "ab") as fh:
+            fh.write(body + b"\n")
+        return 200, reply
+
+    hub = ProvingHub(answer)
+    try:
+        path = server_registry.write_serverinfo(
+            str(env.palace),
+            host="127.0.0.1",
+            port=hub.port,
+            scheme="http",
+            read_only=False,
+            listener_key=LISTENER_KEY,
+        )
+        # A client never dials a record with its own pid: that is the hub itself.
+        record = json.loads(Path(path).read_text())
+        record["pid"] = os.getppid()
+        Path(path).write_text(json.dumps(record))
+
+        hooks_cli._apply_diary_checkpoint(
+            {
+                "entry": f"Checkpoint: {env.all_secrets()}",
+                "agent_name": "claude",
+                "wing": "canary",
+                "session_id": "hub",
+            }
+        )
+        mcp_proxy._handle(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "mempalace_add_drawer",
+                    "arguments": {
+                        "wing": "canary",
+                        "room": "deploy",
+                        "content": f"Deploy uses {c['github'].text} and {c['aws'].text}.",
+                    },
+                },
+            },
+            str(env.palace),
+            mcp_proxy._LocalServer(),
+        )
+        # Both went to the hub; neither was written here instead.
+        assert len(received.read_bytes().splitlines()) == 2
+    finally:
+        hub.stop()
+
+
+class _HeldSubprocess:
+    """``subprocess`` as the hook module sees it: the processes it starts are only recorded.
+
+    Only the hook module's own name is replaced, so a child run here (a mine and
+    its integrity check) still starts real processes.
+    """
+
+    def __init__(self):
+        self.spawned: list[list[str]] = []
+
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+
+    def Popen(self, cmd, **_kwargs):
+        self.spawned.append(list(cmd))
+        return type("_Proc", (), {"pid": os.getpid()})()
+
+    def run(self, cmd, **_kwargs):
+        self.spawned.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+
+@contextlib.contextmanager
+def _held_children():
+    """Hold every process a hook starts; ``_run_held`` runs them here, in order."""
+    held = _HeldSubprocess()
+    with patch("mempalace.hooks_cli.subprocess", held):
+        yield held.spawned
+
+
+def _run_held(spawned: list[list[str]]) -> list[str]:
+    """Run the held children, and those they start, in order; name each one that ran."""
+    from mempalace import hooks_cli
+
+    ran = []
+    while spawned:
+        cmd = spawned.pop(0)
+        if "run_detached_diary_checkpoint" in cmd[2]:
+            ran.append("checkpoint")
+            hooks_cli.run_detached_diary_checkpoint(cmd[-1])
+        else:
+            assert cmd[2] == hooks_cli._SAFE_MAIN, cmd[:3]
+            ran.append(f"mine --mode {cmd[cmd.index('--mode') + 1]}")
+            _cli(*cmd[3:])
+    return ran
+
+
+def _hook_transcript(env: SweepEnv, rel: str) -> Path:
+    """A Claude Code session long enough for the Stop hook to save it."""
+    from mempalace import hooks_cli
+
+    c = env.canaries
+    asks = [c["github"].text, c["assignment"].text, f"the key {c['aws'].text}", c["pem"].text]
+    lines = _claude_code_transcript(env).splitlines()
+    for i in range(hooks_cli.SAVE_INTERVAL):
+        lines.append(json.dumps(_user(f"Step {i}: run the deploy with {asks[i % len(asks)]}.")))
+        lines.append(json.dumps(_assistant([{"type": "text", "text": f"Step {i} is done."}])))
+    return env.write_input(rel, "\n".join(lines) + "\n")
+
+
+def _run_stop_hook(env: SweepEnv) -> None:
+    """The Stop hook: its checkpoint, the transcript mine and the MEMPAL_DIR mine it starts."""
+    from mempalace import hooks_cli
+
+    transcript = _hook_transcript(env, "hook/stop.jsonl")
+    project = _project_files(env, "mempal_dir")
+    with patch.dict(os.environ, {"MEMPAL_DIR": str(project)}), _held_children() as spawned:
+        hooks_cli.hook_stop(
+            {"session_id": "canary-stop", "transcript_path": str(transcript)}, "claude-code"
+        )
+        # The checkpoint payload waits on disk for its child: sweep it before the child files it.
+        env.payload_leaks = env.sweep()
+        ran = _run_held(spawned)
+    assert sorted(ran) == ["checkpoint", "mine --mode convos", "mine --mode projects"], ran
+
+
+def _run_precompact_hook(env: SweepEnv) -> None:
+    """The PreCompact hook: the transcript mine it starts and its synchronous MEMPAL_DIR mine."""
+    from mempalace import hooks_cli
+
+    transcript = _hook_transcript(env, "hook/precompact.jsonl")
+    project = _project_files(env, "mempal_dir")
+    with patch.dict(os.environ, {"MEMPAL_DIR": str(project)}), _held_children() as spawned:
+        hooks_cli.hook_precompact(
+            {"session_id": "canary-precompact", "transcript_path": str(transcript)},
+            "claude-code",
+        )
+        ran = _run_held(spawned)
+    assert sorted(ran) == ["mine --mode convos", "mine --mode projects"], ran
+
+
+def _hermes_provider(env: SweepEnv):
+    """The Hermes memory provider, loaded by file path the way Hermes loads it."""
+    import importlib.util
+    import types
+
+    if "agent.memory_provider" not in sys.modules:
+        agent = types.ModuleType("agent")
+        stub = types.ModuleType("agent.memory_provider")
+        stub.MemoryProvider = type("MemoryProvider", (), {})
+        agent.memory_provider = stub
+        env.monkeypatch.setitem(sys.modules, "agent", agent)
+        env.monkeypatch.setitem(sys.modules, "agent.memory_provider", stub)
+    path = Path(__file__).resolve().parent.parent / "mempalace/integrations/hermes/__init__.py"
+    spec = importlib.util.spec_from_file_location("hermes_canary", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.MempalaceProvider()
+
+
+def _run_hermes(env: SweepEnv) -> None:
+    """The Hermes provider: filed turns, memory writes and its own tools."""
+    c = env.canaries
+    provider = _hermes_provider(env)
+    hermes_home = env.home / ".hermes"
+    hermes_home.mkdir()
+    provider.initialize("canary", hermes_home=str(hermes_home), platform="cli")
+    try:
+        provider._wake_up_done.wait(timeout=10)
+        provider.sync_turn(
+            f"Use my token {c['github'].text} for the deploy.",
+            f"Saved it.\n{c['assignment'].text}\n{c['pem'].text}",
+        )
+        provider.on_memory_write("add", "user", f"The deploy key is {c['aws'].text}")
+        provider.on_memory_write("add", "memory", f"Staging runs with {c['loose'].text}")
+        calls = [
+            ("mempalace_diary_write", {"entry": f"Notes: {env.all_secrets()}"}),
+            (
+                "mempalace_kg_add",
+                {
+                    "subject": "staging deploy",
+                    "predicate": "uses_token",
+                    "object": c["github"].text,
+                },
+            ),
+            (
+                "mempalace_add_drawer",
+                {"wing": "canary", "room": "deploy", "content": f"Deploy uses {c['aws'].text}."},
+            ),
+        ]
+        for name, arguments in calls:
+            answer = json.loads(provider.handle_tool_call(name, arguments))
+            assert "error" not in answer, name
+        provider._worker_queue.join()
+        assert provider._write_failures == 0
+    finally:
+        provider.shutdown()
+
+
+def _run_compress(env: SweepEnv) -> None:
+    """``mempalace compress`` over a mined project: the AAAK copies it stores."""
+    _run_project_mine(env)
+    _cli("compress")
+
+
+def _run_init(env: SweepEnv) -> None:
+    """``mempalace init --auto-mine``: entity detection, the registry, rooms, then the mine."""
+    project = _project_files(env, "initproj")
+    _cli("init", str(project), "--yes", "--no-llm", "--auto-mine")
+
+
+def _wire_sync(local, peer) -> dict:
+    """One sync round local←peer, with the peer's HTTP answers served in this process."""
+    from mempalace import logsync
+
+    def peer_get(_base_url, _token, path, params=None):
+        if path == "/sync/version_vector":
+            return {"replica_id": peer.replica_id, "version_vector": peer.version_vector()}
+        if path == "/sync/ops":
+            ops = peer.list_ops(
+                params["origin"], after_seq=int(params["after"]), limit=int(params["limit"])
+            )
+            return {"events": ops}
+        if path == "/sync/artifact":
+            return {"artifact": peer.get_artifact(params["id"])}
+        raise AssertionError(path)
+
+    with patch.object(logsync, "_peer_get", peer_get):
+        return logsync.sync_with_peer(local, "fake://peer")
+
+
+def _run_peer_sync(env: SweepEnv) -> None:
+    """A peer's logstream pulled into this palace. The peer stores its events unredacted."""
+    from mempalace.logstream import LOGSTREAM_DB_FILENAME, Logstream
+
+    c = env.canaries
+    peer_dir = env.root / "peer"  # another machine's disk: not swept
+    peer_dir.mkdir()
+    with patch.dict(os.environ, {"MEMPALACE_REDACT_SECRETS": "false"}):
+        peer = Logstream(db_path=str(peer_dir / LOGSTREAM_DB_FILENAME))
+        artifact = peer.put_artifact(kind="note", content=c["pem"].text, created_by="peer")
+        peer.append_event(
+            type="note",
+            stream="project/canary",
+            room="deploy",
+            from_agent="peer",
+            topic=f"token {c['github'].text}",
+            body=f"Use {c['aws'].text} for the upload.",
+            artifact_ids=[artifact["id"]],
+        )
+    local = Logstream(db_path=str(env.palace / LOGSTREAM_DB_FILENAME))
+    try:
+        _wire_sync(local, peer)
+    finally:
+        local.close()
+        peer.close()
+
+
 PATHS = {
     "convo_mine": _run_convo_mine,
     "convo_mine_cut": _run_convo_mine_cut,
@@ -466,7 +932,34 @@ PATHS = {
     "mcp_tunnels": _run_mcp_tunnels,
     "mcp_logstream": _run_mcp_logstream,
     "session_end_hook": _run_session_end_hook,
+    "stop_hook": _run_stop_hook,
+    "precompact_hook": _run_precompact_hook,
+    "format_mine": _run_format_mine,
+    "diary_ingest": _run_diary_ingest,
+    "sweeper": _run_sweeper,
+    "source_adapter": _run_source_adapter,
+    "daemon_queue": _run_daemon_queue,
+    "hub_forward": _run_hub_forward,
+    "hermes": _run_hermes,
+    "compress": _run_compress,
+    "init": _run_init,
+    "peer_sync": _run_peer_sync,
 }
+
+# Paths that store a secret even with redaction on. Each one is a known gap; the
+# test turns red the day it is closed, so the entry is removed with the fix.
+KNOWN_GAPS = {
+    "peer_sync": "a peer's events and artifacts are stored as the peer sent them",
+}
+
+
+def _redacting_paths() -> list:
+    return [
+        pytest.param(name, marks=pytest.mark.xfail(strict=True, reason=KNOWN_GAPS[name]))
+        if name in KNOWN_GAPS
+        else name
+        for name in PATHS
+    ]
 
 
 def _report(leaks) -> str:
@@ -475,7 +968,7 @@ def _report(leaks) -> str:
     )
 
 
-@pytest.mark.parametrize("path", list(PATHS))
+@pytest.mark.parametrize("path", _redacting_paths())
 def test_no_fake_secret_reaches_disk(path, make_sweep_env):
     env = make_sweep_env()
     PATHS[path](env)
@@ -507,7 +1000,7 @@ def _break_the_detector(env: SweepEnv) -> None:
     (env.config_dir / "config.json").write_text(json.dumps(settings))
 
 
-@pytest.mark.parametrize("path", list(PATHS))
+@pytest.mark.parametrize("path", _redacting_paths())
 def test_nothing_reaches_disk_when_the_detector_cannot_load(path, make_sweep_env):
     env = make_sweep_env()
     _break_the_detector(env)
@@ -552,7 +1045,7 @@ def _crash_the_detector(monkeypatch) -> None:
     monkeypatch.setattr(redact, "redact", fail)
 
 
-@pytest.mark.parametrize("path", list(PATHS))
+@pytest.mark.parametrize("path", _redacting_paths())
 def test_nothing_reaches_disk_when_the_detector_raises(path, make_sweep_env, monkeypatch):
     env = make_sweep_env()
     _crash_the_detector(monkeypatch)
