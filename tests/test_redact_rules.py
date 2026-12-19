@@ -268,6 +268,21 @@ _PREFIXES = [
     "AI" + "za",
     "GOC" + "SPX-",
     "nt" + "n_",
+    "do" + "p_v1_",
+    "shp" + "at_",
+    "gl" + "pat-",
+    "sk" + "_live_",
+    "wh" + "sec_",
+    "SG" + ".",
+    "AGE-SECRET" + "-KEY-",
+    "sb" + "p_",
+    "NR" + "AK-",
+    "ls" + "v2_",
+    "sntr" + "yu_",
+    "ts" + "key-auth-",
+    "hv" + "s.",
+    "py" + "pi-AgE",
+    "dckr" + "_pat_",
 ]
 
 
@@ -290,6 +305,8 @@ def test_a_token_cut_by_a_length_limit_is_hidden(prefix, kept, cut):
         "Keys look like sk-... or sk-ant-...",
         "AKIA... is an access key id; ASIA... a temporary one.",
         "the task-list... and risk-free... stay",
+        "Shopify tokens start shp" + "at_... and GitLab ones gl" + "pat-...",
+        "Tailscale keys look like ts" + "key-client-... or ts" + "key-auth-k...",
     ],
 )
 def test_a_prefix_with_nothing_after_it_stays(text):
@@ -1110,6 +1127,222 @@ def test_flag_values_scale_linearly():
     # A long run of flag letters with no blank after it: each split of the run was tried.
     _scales_linearly(lambda n: "htpasswd -" + "bn" * n, 100)
     _scales_linearly(lambda n: "htpasswd -" + "b" * n, 1000)
+
+
+# ── Tokens of known vendors ──────────────────────────────────────────────
+# Each format was left in clear, or caught only by the prefix-free shapes, in the 2026-12-18
+# review. A vendor rule keys on the prefix, so it holds with every shape rule turned off.
+
+_HEX_LOWER = "0123456789abcdef"
+_BECH32_UPPER = "023456789ACDEFGHJKLMNPQRSTUVWXYZ"
+
+
+def _pick(n: int, alphabet: str) -> str:
+    return "".join(_rng.choice(alphabet) for _ in range(n))
+
+
+_VENDOR_TOKENS = [
+    ("digitalocean", lambda: "do" + "p_v1_" + _pick(64, _HEX_LOWER)),
+    ("digitalocean", lambda: "do" + "o_v1_" + _pick(64, _HEX_LOWER)),
+    ("digitalocean", lambda: "do" + "r_v1_" + _pick(64, _HEX_LOWER)),
+    ("shopify", lambda: "shp" + "at_" + _pick(32, _HEX_LOWER)),
+    ("shopify", lambda: "shp" + "ss_" + _pick(32, _HEX_LOWER)),
+    ("mailgun", lambda: "ke" + "y-" + _rand(32, LOW)),
+    ("agekey", lambda: "AGE-SECRET" + "-KEY-1" + _pick(58, _BECH32_UPPER)),
+    ("agekey", lambda: "AGE-SECRET" + "-KEY-PQ-1" + _pick(120, _BECH32_UPPER)),
+    ("gitlab", lambda: "gl" + "pat-" + _pick(20, string.ascii_letters + "_-")),
+    ("gitlab", lambda: "gl" + "pat-" + _rand(27) + ".01." + _rand(9, LOW)),
+    ("gitlab", lambda: "gl" + "rt-" + _rand(20)),
+    ("gitlab", lambda: "GR13" + "48941" + _rand(20)),
+    ("stripe", lambda: "sk" + "_live_" + _rand(24)),
+    ("stripe", lambda: "rk" + "_test_" + _pick(24, string.ascii_lowercase)),
+    ("stripe", lambda: "wh" + "sec_" + _rand(32)),
+    ("npm", lambda: "np" + "m_" + _pick(36, string.ascii_lowercase)),
+    ("sendgrid", lambda: "SG" + "." + _rand(22) + "." + _rand(43)),
+    ("telegram", lambda: "1234" + "56789:A" + _rand(34)),
+    ("huggingface", lambda: "h" + "f_" + _pick(34, string.ascii_lowercase)),
+    ("supabase", lambda: "sb" + "p_" + _pick(40, _HEX_LOWER)),
+    ("supabase", lambda: "sb_" + "secret_" + _rand(32)),
+    ("databricks", lambda: "da" + "pi" + _pick(32, _HEX_LOWER)),
+    ("pulumi", lambda: "pu" + "l-" + _pick(40, _HEX_LOWER)),
+    ("newrelic", lambda: "NR" + "AK-" + _pick(27, string.ascii_uppercase + string.digits)),
+    ("langsmith", lambda: "ls" + "v2_pt_" + _pick(32, _HEX_LOWER) + "_" + _pick(10, _HEX_LOWER)),
+    ("sentry", lambda: "sntr" + "yu_" + _pick(64, _HEX_LOWER)),
+    ("tailscale", lambda: "ts" + "key-auth-" + _rand(17) + "-" + _rand(32)),
+    ("hashicorp", lambda: "hv" + "s." + _rand(90)),
+    ("pypi", lambda: "py" + "pi-AgEIcHlwaS5vcmc" + _rand(120)),
+    ("docker", lambda: "dckr" + "_pat_" + _pick(27, string.ascii_letters)),
+]
+
+
+@pytest.mark.parametrize(
+    "layout",
+    ["seen {t} here", '{{"value": "{t}"}}', "[Bash] echo\n→ {t}\n→ done", "a\\n{t}\\nb"],
+)
+@pytest.mark.parametrize("kind, make", _VENDOR_TOKENS)
+def test_a_vendor_token_is_hidden_by_its_own_rule(kind, make, layout):
+    token = make()
+    out = _settled(layout.format(t=token), skip_shapes=True)
+    assert _hidden(token, out) and f"[redacted {kind} sha256:" in out
+
+
+def test_vendor_tokens_the_shapes_carried_stay_hidden_with_the_shapes_off(_config):
+    _settings(_config, secret_rules_off=["token", "hex", "quoted", "encoded"])
+    for kind, make in _VENDOR_TOKENS:
+        token = make()
+        assert f"[redacted {kind} sha256:" in redact(f"seen {token} here")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Shopify tokens start with shp" + "at_ and DigitalOcean ones with do" + "p_v1_.",
+        "An age identity starts AGE-SECRET" + "-KEY-1 and its recipient starts age1.",
+        "a key-value store, the key-rotation-policy, a monkey-" + "0a1b2c3d" * 4,
+        "File main.py:1234567:" + "AbstractSingletonProxyFactoryBeanXY",
+        "Run npm_config_cache=/tmp npm ci, then hf_hub_download(repo_id='x').",
+        "dapi" + "Client, dapi_version, a pul" + "-request typo, SG.Init() and NRAK-.",
+        "Set sk" + "_live_ and wh" + "sec_ in the dashboard; tskey-auth is a Tailscale key.",
+    ],
+)
+def test_text_that_only_names_a_vendor_prefix_stays(text):
+    assert redact(text) == text
+
+
+def test_vendor_tokens_scale_linearly():
+    _scales_linearly(lambda n: "1234567:" * n, 2000)
+    _scales_linearly(lambda n: "12345678901234567890" * n, 500)
+    _scales_linearly(lambda n: "AGE-SECRET" + "-KEY-" * n, 2000)
+    _scales_linearly(lambda n: "gl" + "pat-" + "a" * 30 + ".b" * n, 2000)
+
+
+# ── Keypair byte arrays ──────────────────────────────────────────────────
+
+
+def _bytes_list(n: int = 64) -> list:
+    while True:
+        items = [_rng.randrange(256) for _ in range(n)]
+        if len(set(items)) >= 40:
+            return items
+
+
+def _keypair_layouts(items):
+    compact = "[" + ",".join(map(str, items)) + "]"
+    spaced = "[" + ", ".join(map(str, items)) + "]"
+    rows = [", ".join(map(str, items[i : i + 12])) for i in range(0, 64, 12)]
+    node = "[\n→   " + ",\n→   ".join(rows) + "\n→ ]"
+    escaped = "[\\n  " + ",\\n  ".join(map(str, items)) + "\\n]"
+    return [
+        ("[Bash] cat ~/.config/solana/id.json\n→ ", compact, "\n"),
+        ("print(", spaced, ")"),
+        ("→ Uint8Array(64) ", node, "\n→ done"),
+        ('{"content": "', escaped, '"}'),
+    ]
+
+
+@pytest.mark.parametrize("case", range(4))
+def test_a_keypair_byte_array_is_one_placeholder(case):
+    import re
+
+    before, array, after = _keypair_layouts(_bytes_list())[case]
+    out = _settled(before + array + after)
+    placeholder = r"\[redacted keypair sha256:[0-9a-f]{8}\]"
+    assert re.fullmatch(re.escape(before) + placeholder + re.escape(after), out), out
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        _bytes_list(63),
+        _bytes_list(65),
+        _bytes_list(63) + [256],
+        [0] * 64,
+        [i % 16 for i in range(64)],
+    ],
+    ids=["63 items", "65 items", "a number over 255", "zeros", "16 values"],
+)
+def test_an_array_that_is_not_a_keypair_stays(items):
+    text = "data = [" + ", ".join(map(str, items)) + "]"
+    assert redact(text) == text
+
+
+def test_keypair_arrays_scale_linearly():
+    _scales_linearly(lambda n: "[" + "1," * n, 2000)
+    _scales_linearly(lambda n: ("[" + ",".join(["7"] * 63) + "] ") * n, 50)
+    _scales_linearly(lambda n: "[ " * n, 2000)
+
+
+# ── A URL password with no user ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize("scheme", ["redis", "rediss", "amqp", "postgres"])
+def test_a_url_password_with_no_user_is_hidden(scheme):
+    value = _rand(12, LOW)
+    out = _settled(f"connect to {scheme}://:{value}@localhost:6379/0 now", skip_shapes=True)
+    assert out == f"connect to {scheme}://:[redacted assignment]@localhost:6379/0 now"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "redis://:${REDIS_PASSWORD}@localhost:6379/0",
+        "redis://:$REDIS_PASSWORD@cache:6379",
+        "curl http://:8080/health and redis://localhost:6379/0",
+        "redis://:@localhost:6379",
+    ],
+)
+def test_a_url_with_no_user_and_no_password_stays(text):
+    assert redact(text) == text
+
+
+# ── .pgpass ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "db.example.com:5432:app:appuser:{v}",
+        "*:*:*:postgres:{v}",
+        "[Bash] cat ~/.pgpass\n→ localhost:5432:*:me:{v}\n→ 10.0.0.5:6432:app:app_rw:{v}",
+        "/var/run/postgresql:5432:app:me:{v}",
+        "  db.example.com:5432:app:appuser:{v}  \nnext line",
+        "a.example.com:5432:app:me:{v}\\nb.example.com:5432:app:me:{v}\\n",
+        "   12\tdb.example.com:5432:app:me@example:{v}",
+    ],
+)
+@pytest.mark.parametrize("shape", ["plain", "escaped colon", "blanks"])
+def test_a_pgpass_password_is_hidden_and_the_rest_stays(template, shape):
+    a, b = _rand(8, LOW), _rand(8, LOW)
+    value = {"plain": a + b, "escaped colon": a + "\\:" + b, "blanks": a + " " + b}[shape]
+    out = _settled(template.format(v=value), skip_shapes=True)
+    assert out == template.format(v="[redacted assignment]")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "10:15:32:007:boot",
+        "file.c:123:45: error: expected ';'",
+        "app.log:120:INFO:root:Started",
+        "app.log:120:root:ERROR:Failed",
+        'f.json:3:{"a":1,"b":2}',
+        "a.example.com:5432:app:me:x:y",
+        "INFO:root:message",
+        "db.example.com:5432:app:appuser:",
+        "db.example.com:port:app:appuser:value",
+        "root:*:19000:0:99999:7:::",
+        "postgres://u@db.example.com:5432/app",
+    ],
+)
+def test_a_line_that_is_not_a_pgpass_entry_stays(text):
+    assert redact(text) == text
+
+
+def test_pgpass_lines_scale_linearly():
+    _scales_linearly(lambda n: "h.example:5432:d:u:" + "x " * n + ":", 1000)
+    _scales_linearly(lambda n: " " * n + "h.example:5432:d:u:", 1000)
+    _scales_linearly(lambda n: "h.example:5432:d:u:p\n" * n, 500)
+    _scales_linearly(lambda n: "a:1:" * n, 1000)
 
 
 # ── Cases from an earlier upstream detector ──────────────────────────────

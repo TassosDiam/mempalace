@@ -36,7 +36,8 @@ Known limits. Vendor shapes catch tokens with a recognisable prefix. A bare
 password or a provider token without one is caught only beside a secret-ish
 name (``NEXTAUTH_SECRET=…``, ``"password": "…"``) or as a URL's password
 (``postgres://user:…@``), by :func:`_redact_assignments`, which keeps the
-name and writes ``[redacted assignment]``; one printed alone passes through.
+name and writes ``[redacted assignment]``; one printed alone passes through,
+and so does a secret written as a URL's user with no password (``https://…@host``).
 A quoted value, or one after a tight ``=``, is replaced whatever it looks
 like; a bare value after ``: `` or `` = `` (YAML, prose, code) only when it is
 8+ characters of two or more kinds, so ``password: hunter2`` stays readable.
@@ -80,8 +81,14 @@ Rules added after the port, each beside the text that showed the gap (comments b
 - a PEM key behind the Bash output arrow, and the tail of one whose BEGIN line was cut off
   (``pem``);
 - a provider token cut short by a length limit, with the ellipsis after it (``cut``);
-- the values under ``data:`` and ``stringData:`` of a Kubernetes Secret, and a ``.netrc``
-  password or account (``[redacted assignment]``);
+- tokens of more vendors, keyed on their prefix, each its own kind: DigitalOcean ``do?_v1_``,
+  Shopify, Mailgun, age (``agekey``), GitLab, Stripe, npm, SendGrid, Telegram, Hugging Face,
+  Supabase, Databricks, Pulumi, New Relic, LangSmith, Sentry, Tailscale, HashiCorp Vault
+  (``hashicorp``), PyPI and Docker Hub;
+- the values under ``data:`` and ``stringData:`` of a Kubernetes Secret, a ``.netrc``
+  password or account, the password of a ``.pgpass`` line, and a URL password with no user
+  (``redis://:…@``) (``[redacted assignment]``);
+- an array of exactly 64 integers from 0 to 255, a keypair's bytes (``keypair``);
 - twelve or more words of the BIP-39 list in a row, in any case and in list or table form
   (``mnemonic``);
 - ``0x`` and 64 hex digits, unless the words beside it say it is a hash and none says key
@@ -267,6 +274,22 @@ _PPK = (
     rf"(?:{_PEM_GAP}(?:{_PEM_B64}{{16,}}{_PEM_BL}*{_PEM_EOL}|{_PPK_SHORT}))*"
 )
 
+
+# Where a vendor token below starts and ends: not inside a run of [A-Za-z0-9_-], but right after a
+# raw JSONL escape (\n, \r, \t) or a URL escape (%XX). A literal "%" is no start: several prefixes
+# begin with a hex digit ("dop_", "dapi", "dckr_", "AGE-"), which right after "%" is an escape's.
+# The prefix's first character is matched BEFORE the start is checked, by lookbehinds that take it
+# in, so at nearly every position of a text the branch fails on one comparison. Checked first, the
+# start cost three lookbehinds per branch at every character, and doubled the cost of this pass.
+def _vendor(first: str, rest: str, before: str = r"[A-Za-z0-9_%-]") -> str:
+    """``first`` (one character or a class), then ``rest``, starting a token."""
+    return (
+        rf"{first}(?:(?<!{before}{first})|(?<=\\[nrt]{first})|(?<=%[0-9A-Fa-f]{{2}}{first})){rest}"
+    )
+
+
+_VENDOR_END = r"(?![A-Za-z0-9_-])"
+
 DEFAULT_PATTERNS: Dict[str, str] = {
     "anthropic": r"sk-ant-[A-Za-z0-9_-]{30,}",
     # A bare legacy key: 40+ letters and digits, then the rest of its token whatever follows, so a
@@ -286,7 +309,10 @@ DEFAULT_PATTERNS: Dict[str, str] = {
     # keep "%" in their left exclusion class, so an escape's digits are never taken as a key's first character.
     # A DigitalOcean GenAI / model-access key: "sk-do-" and a token. Its own kind, ahead of litellm, so
     # it is named for what it is and a body of letters in one case (which litellm leaves) is caught too.
-    "digitalocean": r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))sk-do-[A-Za-z0-9_-]{20,1000}(?![A-Za-z0-9_-])",
+    # Its API tokens (2026-12-18 review: left in clear, a hex body after "_"): personal access
+    # (dop_v1_), OAuth (doo_v1_) and refresh (dor_v1_), each 64 hex.
+    "digitalocean": r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))sk-do-[A-Za-z0-9_-]{20,1000}(?![A-Za-z0-9_-])"
+    r"|" + _vendor("d", r"o[opr]_v1_[a-f0-9]{64}") + _VENDOR_END,
     # A Canvas LMS access token: a numeric id (shard or global id: 1 to 20 decimal digits, enough for a
     # 64-bit id; the range itself is not checked), "~", exactly 64 alphanumerics, in any mix of letters
     # and digits (2026-12-11: one was pasted into a session). It also starts after a JSON escape (\n,
@@ -323,13 +349,67 @@ DEFAULT_PATTERNS: Dict[str, str] = {
     "google": r"AIza[0-9A-Za-z_-]{35}|GOCSPX-[0-9A-Za-z_-]{24,}",
     # No word boundary: a raw JSONL line holds a literal "\n" escape right before the token.
     "notion": r"ntn_[A-Za-z0-9]{40,}|secret_[A-Za-z0-9]{43}(?![A-Za-z0-9])",
+    # Vendor tokens keyed on their prefix (2026-12-18 review). Some were left in clear: a hex body
+    # after "_" or "-" (the hex shape refuses one there) in lower case (too few kinds for the token
+    # shape), an age key in upper case and digits. The others were caught only by the prefix-free
+    # shapes, so turning "token" off let them through. Each starts a token (see _vendor).
+    # DigitalOcean's kind is above. Shopify: access token, custom-app, private-app and shared secret.
+    "shopify": _vendor("s", r"hp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}") + _VENDOR_END,
+    # A Mailgun API key: "key-" and 32 of lower case and digits, holding a digit, so a word-slug
+    # ("key-rotation-…") is left. Accepted false positive: a cache key "key-<md5>" that starts a token.
+    "mailgun": _vendor("k", r"ey-(?=[a-z]{0,31}[0-9])[0-9a-z]{32}") + _VENDOR_END,
+    # An age identity: "AGE-SECRET-KEY-", an optional type ("PQ-"), "1" and bech32, in either case.
+    "agekey": _vendor("[Aa]", r"(?i:GE-SECRET-KEY-(?:[A-Z0-9]{1,10}-)?1[02-9AC-HJ-NP-Z]{40,})"),
+    # GitLab: personal, deploy, runner, trigger, CI job, OAuth, SCIM, feature-flag, incoming-mail,
+    # feed and agent tokens, and a runner registration token; a routable one carries ".<part>"s.
+    "gitlab": _vendor(
+        "g",
+        r"l(?:pat|dt|rt|ptt|cbt|oas|soat|ffct|imt|ft|agent)-[A-Za-z0-9_-]{20,}"
+        r"(?:\.[A-Za-z0-9_-]{1,64}){0,3}",
+    )
+    + "|"
+    + _vendor("G", r"R1348941[A-Za-z0-9_-]{20,}"),
+    # Stripe secret and restricted keys, live or test, and a webhook signing secret.
+    "stripe": _vendor("[sr]", r"k_(?:live|test)_[A-Za-z0-9]{20,}")
+    + "|"
+    + _vendor("w", r"hsec_[A-Za-z0-9+/=]{20,}"),
+    "npm": _vendor("n", r"pm_[A-Za-z0-9]{36}") + _VENDOR_END,
+    "sendgrid": _vendor("S", r"G\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}") + _VENDOR_END,
+    # A Telegram bot token: the bot's id, ":", "A" and 34 more. Not right after ":", so a
+    # "file:line:Name" reference is left.
+    "telegram": _vendor("[0-9]", r"[0-9]{4,15}:A[A-Za-z0-9_-]{34}", before=r"[A-Za-z0-9_:%-]")
+    + _VENDOR_END,
+    # Hugging Face user and organisation tokens: letters only, which the token shape does not take.
+    "huggingface": _vendor("h", r"f_[A-Za-z0-9]{30,}")
+    + _VENDOR_END
+    + "|"
+    + _vendor("a", r"pi_org_[A-Za-z0-9]{30,}")
+    + _VENDOR_END,
+    "supabase": _vendor("s", r"b(?:p_[a-f0-9]{40}|_secret_[A-Za-z0-9_-]{20,})") + _VENDOR_END,
+    "databricks": _vendor("d", r"api[a-f0-9]{32}(?:-[0-9]{1,2})?") + _VENDOR_END,
+    "pulumi": _vendor("p", r"ul-[a-f0-9]{40}") + _VENDOR_END,
+    "newrelic": _vendor("N", r"RAK-[A-Z0-9]{27}") + _VENDOR_END,
+    "langsmith": _vendor("l", r"sv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10}") + _VENDOR_END,
+    # Sentry user tokens (hex) and organisation tokens (base64 and a secret).
+    "sentry": _vendor("s", r"ntry(?:u_[a-f0-9]{64}" + _VENDOR_END + r"|s_[A-Za-z0-9+/=_]{30,})"),
+    "tailscale": _vendor("t", r"skey-[A-Za-z0-9-]{20,}"),
+    # HashiCorp Vault service, batch and recovery tokens.
+    "hashicorp": _vendor("h", r"v[sbr]\.[A-Za-z0-9_-]{24,}"),
+    "pypi": _vendor("p", r"ypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}"),
+    "docker": _vendor("d", r"ckr_pat_[A-Za-z0-9_-]{20,}"),
     # A token a length limit cut short: a mined transcript cuts a Bash command at 200 characters and
     # adds "...", and an unknown tool's output at 2048 bytes. The rest of the token is gone, so no
     # rule above matches, and what is left still narrows the key down: a provider prefix, 4 or more
-    # characters of its alphabet, and the ellipsis right after them. The prefix alone stays.
+    # characters of its alphabet, and the ellipsis right after them. The prefix alone stays. The
+    # vendor prefixes above are here too, but for the short or word-like ones ("key-", "hf_", "npm_",
+    # "dapi", "pul-"), which prose cut short by "..." could start; Tailscale's takes its type word
+    # too, so prose naming the format ("tskey-client-...") stays.
     "cut": r"(?<![A-Za-z0-9_-])(?:sk-ant-|sk-(?:proj|svcacct|admin|do)-|sk-(?!(?:ant|proj|svcacct|admin|do)-)"
     r"|gh[pousr]_|github_pat_"
-    r"|xox[abposre]-|xapp-|AKIA|ASIA|AIza|GOCSPX-|ntn_)[A-Za-z0-9_-]{4,}(?=\.\.\.|…)",
+    r"|xox[abposre]-|xapp-|AKIA|ASIA|AIza|GOCSPX-|ntn_"
+    r"|do[opr]_v1_|shp(?:at|ca|pa|ss)_|gl(?:pat|dt|rt|ptt|cbt|oas|soat|ffct|imt|ft|agent)-"
+    r"|(?:sk|rk)_(?:live|test)_|whsec_|SG\.|AGE-SECRET-KEY-|sbp_|sb_secret_|NRAK-|lsv2_|sntry[us]_"
+    r"|tskey-(?:auth|client|api|scim|webhook)-|hv[sbr]\.|pypi-AgE|dckr_pat_)[A-Za-z0-9_-]{4,}(?=\.\.\.|…)",
     # A signed JWT (2026-11-09: Home Assistant long-lived tokens, printed bare, were mined). The
     # header is compact JSON from a library, so it starts "eyJ"; the payload is any base64url JSON
     # object, so it starts "e" ("eyJ", "e30" for {}, "ewo" for pretty JSON). Each part is bounded,
@@ -421,7 +501,7 @@ class Pass(NamedTuple):
     A named group per kind made the regex engine open a group at every branch, at every character:
     it skips a branch on its first character only when no group opens it. Measured on mixed text
     (2026-12-19), the built-in scan cost 0.47 s per MB with its 18 kinds in groups and 0.23 s
-    without."""
+    without; with the 37 kinds of the vendor rules, 1.14 s and 0.30 s."""
 
     combined: re.Pattern
     kinds: List[str]
@@ -791,8 +871,10 @@ _PASS_RULES = frozenset(
         "ethkey",
         "http",
         "k8s",
+        "keypair",
         "mnemonic",
         "netrc",
+        "pgpass",
         "webhook",
     }
 )
@@ -915,7 +997,9 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
         ("http", _redact_http_credentials),
         ("k8s", _redact_k8s_secrets),
         ("netrc", _redact_netrc),
+        ("pgpass", _redact_pgpass),
         ("mnemonic", _redact_mnemonics),
+        ("keypair", _redact_keypairs),
     ):
         if rule not in off:
             clean = rewrite(clean)
@@ -1471,6 +1555,85 @@ def _redact_netrc(text: str) -> str:
     return _replace_spans(text, spans, ASSIGNMENT_PLACEHOLDER)
 
 
+# --- .pgpass ------------------------------------------------------------------------------------
+# A PostgreSQL password file holds host:port:database:user:password, one entry per line, with ":" and
+# "\" escaped by "\" inside a field. No name stands before the password, so the named-value pass never
+# saw it (2026-12-18 review: "cat ~/.pgpass" kept every one). A line of exactly five fields loses its
+# last to [redacted assignment]; host, port, database and user stay. It may start behind blanks, the
+# Bash output arrow or a line number, and lines may be split by raw or JSON-escaped line breaks.
+# Other colon-separated lines (times, compiler messages, grep output of a log) are kept out: the host
+# holds something other than digits (a name, an IPv4 address, "*" or a socket directory), the port
+# is 1-5 digits or "*", the database and user are names (letters, digits, "_.$*@+-", an escaped
+# ":") and neither is a log level, and the password runs to the end of its line with no unescaped
+# ":" (it may hold blanks). Each blank, and each lead, has one owner, so a long run cannot backtrack.
+_PGPASS_NAME = r"(?:[A-Za-z0-9_.$*@+-]|\\[:\\])+"
+_PGPASS_WORD = r"(?:[^\s:\\]|\\[:\\])+"
+_PGPASS_NOT_LEVEL = r"(?!(?i:debug|info|notice|warn|warning|error|critical|fatal|trace):)"
+_PGPASS = re.compile(
+    r"(?:^|(?<=[\r\n])|(?<=\\[nr]))[ \t]*(?:(?:\d{1,6}(?:\t|→)|→)[ \t]*)?"
+    r"(?=[^\s:]*[^\s:0-9])(?:[A-Za-z0-9._*-]+|/[A-Za-z0-9._/-]*):(?:[0-9]{1,5}|\*):"
+    + _PGPASS_NOT_LEVEL
+    + _PGPASS_NAME
+    + ":"
+    + _PGPASS_NOT_LEVEL
+    + _PGPASS_NAME
+    + ":(?P<v>"
+    + _PGPASS_WORD
+    + r"(?:[ \t]+"
+    + _PGPASS_WORD
+    + r")*)[ \t]*(?=[\r\n]|\\[nr]|$)"
+)
+
+
+def _redact_pgpass(text: str) -> str:
+    if ":" not in text:
+        return text
+    spans = [
+        m.span("v") for m in _PGPASS.finditer(text) if not m.group("v").startswith("[redacted")
+    ]
+    return _replace_spans(text, spans, ASSIGNMENT_PLACEHOLDER)
+
+
+# --- Keypair byte arrays ------------------------------------------------------------------------
+# A Solana keypair file (id.json) is a JSON array of the key's 64 bytes, and Python, Rust and Node
+# print a key's bytes the same way: numbers only, so no shape takes them (2026-12-18 review: "cat
+# id.json" kept one). An array of exactly 64 integers from 0 to 255 becomes one keypair placeholder,
+# brackets and all. Between items: a comma, and blanks, line breaks (raw or JSON-escaped) or the Bash
+# output arrow, as a print over several lines has. Random bytes hold about 57 different values in
+# 64, so an array with fewer than 32 (zeros, flags, small counts) is left. Each item is read one way
+# and a match holds at most 64, so the work is linear. Not caught: a print of one item per line
+# (jq), which the transcript miner cuts to its first and last 20 lines.
+_KEYPAIR_BYTE = r"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(?![0-9])"
+_KEYPAIR_GAP = r"(?:[ \t\r\n]|\\[nrt]|→)*"
+_KEYPAIR = re.compile(
+    r"\["
+    + _KEYPAIR_GAP
+    + r"(?:"
+    + _KEYPAIR_BYTE
+    + _KEYPAIR_GAP
+    + ","
+    + _KEYPAIR_GAP
+    + r"){63}"
+    + _KEYPAIR_BYTE
+    + _KEYPAIR_GAP
+    + r"\]"
+)
+_KEYPAIR_MIN_DISTINCT = 32
+_DIGITS = re.compile(r"[0-9]+")
+
+
+def _redact_keypairs(text: str) -> str:
+    if "[" not in text:
+        return text
+
+    def replace(m: re.Match) -> str:
+        if len(set(_DIGITS.findall(m.group(0)))) < _KEYPAIR_MIN_DISTINCT:
+            return m.group(0)
+        return _placeholder("keypair", m.group(0))
+
+    return _KEYPAIR.sub(replace, text)
+
+
 # --- Wallet recovery phrases --------------------------------------------------------------------
 # A BIP-39 recovery phrase (12 to 24 words of its 2048-word list) is a wallet's whole key, and is all
 # letters, so no shape takes it. Twelve or more listed words in a row, in any case (a phone
@@ -1719,7 +1882,8 @@ _BARE_LOOSE = re.compile(r"(?P<v>[^\s\"'\\,;)}\]\[<>(]+)(?P<after>[(\[]?)")
 _BLOCK = re.compile(r"[|>][-+]?[ \t]*(?=\n|$)")
 
 # The start of scheme://user: , where the password follows. The scheme is bounded and may not start
-# mid-word; the user may hold "@" and "'" (smtp://jp@example.org:…). The password itself runs to the
+# mid-word; the user may hold "@" and "'" (smtp://jp@example.org:…), or be empty, as a password-only
+# Redis or AMQP URL has it (redis://:…@host; 2026-12-18 review). The password itself runs to the
 # LAST "@" in its whitespace-delimited run, so one holding "@" or "/" is replaced whole. A path or
 # query holding "@" is replaced with it: over-redaction, never a leak (see _redact_url_passwords).
 # A backslash is part of the user and the run, as in _BARE_TIGHT ("pa\ss", "DOMAIN\user", "\\" in a
@@ -1727,7 +1891,7 @@ _BLOCK = re.compile(r"[|>][-+]?[ \t]*(?=\n|$)")
 # long run of them cannot backtrack exponentially.
 _URL_BACKSLASH = r"\\\\|\\(?![nrt\"\\])"
 _URL_HEAD = re.compile(
-    r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]{0,30}://(?:[^\s:/\"\\]|" + _URL_BACKSLASH + r")+:", re.I
+    r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]{0,30}://(?:[^\s:/\"\\]|" + _URL_BACKSLASH + r")*:", re.I
 )
 _URL_RUN = re.compile(r"(?:[^\s\"\\]|" + _URL_BACKSLASH + r")*")
 # A URL password kept as written: a reference or a placeholder, never a word.
