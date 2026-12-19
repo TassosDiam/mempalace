@@ -322,6 +322,8 @@ def test_an_unlisted_key_gets_every_rule():
 
 # A weak value, as a user writes one; no shape rule takes it.
 WEAK = "hunter" + "2pass"
+# A password's unsalted hash after its algorithm label, which alone keeps a digest in clear.
+PW_HASH = "sha256:" + "9f3c" * 8 + "1ab7" * 8
 
 
 @pytest.mark.parametrize(
@@ -338,6 +340,8 @@ WEAK = "hunter" + "2pass"
         ([{"secret": "x"}, {"note": WEAK}], [{"secret": A}, {"note": WEAK}]),
         ({"pin": "4821"}, {"pin": A}),
         ({"recovery_pin": "1234 5678"}, {"recovery_pin": A}),
+        ({"password_hash": PW_HASH}, {"password_hash": A}),
+        ({"user": {"adminPasswordHash": PW_HASH}}, {"user": {"adminPasswordHash": A}}),
     ],
 )
 def test_a_value_under_a_secret_named_key_is_hidden(value, expected):
@@ -387,6 +391,9 @@ def test_metadata_and_tool_arguments_lose_a_value_under_a_secret_named_key():
         {"secret_file": "/run/secrets/db"},
         {"pin": "pinned"},
         {"pin": "true"},
+        {"content_hash": PW_HASH[7:]},
+        {"password_hash_algorithm": "sha256"},
+        {"digest": PW_HASH},
     ],
 )
 def test_a_reference_or_a_key_that_names_no_secret_keeps_its_value(value):

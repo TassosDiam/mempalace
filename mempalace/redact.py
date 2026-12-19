@@ -96,8 +96,9 @@ Rules added after the port, each beside the text that showed the gap (comments b
 - the exact value of an exported variable whose name says secret (``[redacted env NAME]``).
 
 Values the shapes keep since the port, because they are public: an address in checksum case
-(``0x`` and exactly 40 hex digits), and a hex digest right after ``sha256:``, ``sha384:`` or
-``sha512:`` (also with a blank after the colon, in any case).
+(``0x`` and exactly 40 hex digits), and a hex digest of its algorithm's length right after its
+label: 64 digits after ``sha256:``, 96 after ``sha384:``, 128 after ``sha512:`` (also with a blank
+after the colon, in any case). Hex of another length after a label is redacted like any other.
 
 Settings in the palace config, beside ``secret_patterns``: ``secret_rules_off`` lists rules to
 turn off (:func:`rule_names`); ``secret_env`` (default on), ``secret_env_names`` and
@@ -437,6 +438,15 @@ DEFAULT_PATTERNS: Dict[str, str] = {
     "ppk": _PPK,
 }
 
+# Not a hex run that is a digest of its label's length right after the label ("sha256:", or with a
+# blank after the colon, in any case): 64 hex after sha256, 96 after sha384, 128 after sha512. The
+# run must end there, as the hex shape's does. It is tried only where a run starts and reads at most
+# 128 characters ahead, so the check stays linear.
+_LABELLED_DIGEST = "".join(
+    rf"(?!(?:(?<=(?i:{alg}):)|(?<=(?i:{alg}): ))[0-9a-fA-F]{{{n}}}(?![A-Za-z0-9_-]))"
+    for alg, n in (("sha256", 64), ("sha384", 96), ("sha512", 128))
+)
+
 # Prefix-free shapes. They run as their OWN pass after the assignment rule, so a value beside a
 # secret-ish name keeps "[redacted assignment]" and only a bare one reaches these kinds; and a value
 # with fewer than 8 distinct characters (a mask like "Ab1Ab1Ab1...", a repeated filler) is left,
@@ -456,10 +466,14 @@ SHAPE_PATTERNS: Dict[str, str] = {
     # secret (a legacy GitHub OAuth token) passes. A digest right after its algorithm label
     # ("@sha256:<hex>", "SHA256: <hex>") stays too: the label says what it is, and on real
     # transcripts these were over a third of the hex placeholders. Unlabelled digests are redacted.
+    # The label vouches for its own length only (2026-12-18 review: a key of any length written
+    # after "sha256:" stayed); on local transcripts 423 sha256 digests had their own length and 4
+    # another, cut ones.
     "hex": r"(?:(?<![A-Za-z0-9_\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))(?![0-9a-fA-F]{40}(?![A-Za-z0-9_-]))"
-    r"(?<!(?i:sha256|sha384|sha512):)(?<!(?i:sha256|sha384|sha512): )"
-    r"(?=[0-9]*[a-fA-F])"  # at least one letter: an all-digit run is a number, not hex (32 random hex
-    # digits hold no letter about 3 times in ten million)
+    + _LABELLED_DIGEST
+    # at least one letter: an all-digit run is a number, not hex (32 random hex digits hold no
+    # letter about 3 times in ten million)
+    + r"(?=[0-9]*[a-fA-F])"
     r"[0-9a-fA-F]{32,}(?![A-Za-z0-9_-])",
     # A quoted string of 17+ with no spaces, ONLY from the secret alphabet [A-Za-z0-9+/=_-], holding
     # upper+lower+digit, or two of them plus "+" or "=" (base64), and not starting "/". So quoted
@@ -1842,13 +1856,18 @@ def _redact_hex_keys(text: str) -> str:
 # German, Spanish and French. Each was counted on local transcripts first. Left out: "seed" (npm
 # scripts, seed=42), "pk" (a public key as often as a private one; a 0x key is the ethkey rule's)
 # and a bare "pat" (a regex in code).
+# A password's hash is one too (password_hash, pwHash, passwd_hashed, password_digest), as
+# hashed_password already was: an unsalted hash of a password is cracked offline, and its algorithm
+# label ("sha256:<hex>") would keep it from the hex shape (2026-12-18 review). No such key was
+# found on local transcripts. Names that only talk about hashing (password_hash_algorithm,
+# PASSWORD_HASHERS, password_hashing) do not end in the word, so they stay.
 _SECRET_QUALIFIER = (
     r"(?:[_.\-]?[0-9]{1,3}|[_.\-](?:prod|production|dev|staging|stage|test|old|new|base))?"
 )
 _SECRET_NAME = re.compile(
     r"(?:^|(?<=[_.\-])|(?<=[a-z0-9])(?=[A-Z]))"
     r"(?i:(?:pass(?:word|wd|phrase)?|pwd|secret|token|credentials?|t?otp|sk|mnemonic"
-    r"|seed[_\-]?phrase|"
+    r"|seed[_\-]?phrase|pass(?:word|wd|phrase)?[_\-]?(?:hash(?:ed)?|digest)|pwd?[_\-]?hash(?:ed)?|"
     r"(?:api|access|private|secret|encryption|signing|auth|master|client|aes|jwt|hmac|licen[cs]e"
     r"|webhook|session|deploy)[_\-]?key"
     r"|κωδικ[όο]ς(?:[_\-]?πρ[όο]σβασης)?|συνθηματικ[όο]|passwort|kennwort|contrase[ñn]a|clave"

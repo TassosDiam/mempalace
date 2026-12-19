@@ -892,6 +892,113 @@ def test_addresses_and_labelled_digests_scale_linearly():
     _scales_linearly(lambda n: "sha256:" * n + h, 300)
 
 
+# ── A digest label keeps its own length only ────────────────────────────
+# The label kept hex of any length after it, so a key written after "sha256:" stayed whatever its
+# length. Each label now keeps its algorithm's length alone: 64, 96, 128. On local transcripts 423
+# sha256 digests had their own length and 4 another (39 to 63 hex, cut ones). Exactly 40 hex stays
+# under any label, as everywhere: the shape of a git commit sha.
+
+
+@pytest.mark.parametrize(
+    "template, n",
+    [
+        ("sha256: {h}", 32),
+        ("sha256:{h}", 48),
+        ("sha256:{h}", 63),
+        ("sha256:{h}", 65),
+        ("sha256:{h}", 128),
+        ("SHA256: {h}", 96),
+        ("sha384:{h}", 64),
+        ("sha384:{h}", 128),
+        ("sha512:{h}", 64),
+        ("sha512: {h}", 96),
+        ("Sha512:{h}", 127),
+        ('{{"digest": "sha256:{h}"}}', 32),
+        ("docker pull ghcr.io/example/app@sha256:{h}", 128),
+    ],
+)
+def test_a_digest_label_keeps_only_its_own_length(template, n):
+    h = _rand(n, HEX)
+    out = _settled(template.format(h=h))
+    assert _hidden(h, out), out
+
+
+@pytest.mark.parametrize("upper", [False, True], ids=["lower-hex", "upper-hex"])
+@pytest.mark.parametrize(
+    "template, n",
+    [
+        ("sha256:{h}", 64),
+        ("SHA256: {h}", 64),
+        ("sha384: {h}", 96),
+        ("SHA384:{h}", 96),
+        ("sha512:{h}", 128),
+        ("Digest: SHA512: {h}", 128),
+    ],
+)
+def test_a_digest_of_its_labels_length_stays_in_either_case(template, n, upper):
+    h = _rand(n, HEX)
+    text = template.format(h=h.upper() if upper else h)
+    assert redact(text) == text
+
+
+def test_digest_labels_of_each_length_scale_linearly():
+    for label, n in (("sha256:", 64), ("sha384:", 96), ("sha512:", 128)):
+        own, other = _rand(n, HEX), _rand(n - 1, HEX)
+        _scales_linearly(lambda k, s=label + own + " ": s * k, 200)
+        _scales_linearly(lambda k, s=label + other + " ": s * k, 200)
+        _scales_linearly(lambda k, s=label, h=own: s * k + h, 300)
+
+
+# ── A key that names a password's hash ───────────────────────────────────
+# An unsalted hash of a password is cracked offline, not a checksum: "admin_password_hash:
+# sha256:<64 hex>" stayed, kept by the digest label. Such a key is now a secret name, as
+# "hashed_password" already was. Counted on local transcripts first: no such key in 63 million
+# characters. A crypt-style hash under any name is the bcrypt rule's.
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "admin_password_hash: sha256:{h}",
+        "PASSWORD_HASH=sha256:{h}",
+        "password_hash = '{h}'",
+        '{{"passwordHash": "sha256:{h}"}}',
+        "adminPasswordHash: {h}",
+        "pw_hash={h}",
+        "pwd_hash: {h}",
+        "passwd_hashed={h}",
+        "password_digest: sha256:{h}",
+        "passphrase_hash: sha256:{h}",
+        "ROOT_PASSWORD_HASH_1=sha256:{h}",
+    ],
+)
+def test_a_value_under_a_password_hash_name_is_hidden(template):
+    h = _rand(64, HEX)
+    out = _settled(template.format(h=h))
+    assert _hidden(h, out) and "[redacted assignment]" in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password_hash = generate_password_hash(pw)",
+        "password_hash: str",
+        "self.password_hash = bcrypt.hashpw(pw, salt)",
+        "if user.password_hash == candidate:",
+        "password_hash = Column(String(128))",
+        "password_hash VARCHAR(255) NOT NULL,",
+        "PASSWORD_HASHERS = [",
+        "password_hashing: bcrypt",
+        "password_hash_algorithm: sha256",
+        "password_hashed: true",
+        "password_hash: ${ADMIN_PASSWORD_HASH}",
+        "hash = pwhash.argon2id.str(pw)",
+    ],
+)
+def test_code_and_settings_about_a_password_hash_stay(text):
+    assert redact(text) == text
+
+
 # ── Secret names the named-value rule did not know ───────────────────────
 # Each addition was counted on local transcripts first; "seed", "pk" and a bare "pat" were left
 # out (npm scripts and code use "seed", "pk" is also a public key, "pat" a regex).
