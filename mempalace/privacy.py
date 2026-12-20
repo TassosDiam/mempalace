@@ -32,12 +32,17 @@ _PRIVATE_TAG_RE = re.compile(
 # A tag whose other half is missing (never written, or cut away when a long
 # tool output was shortened) still marks text as private, so it fails closed:
 # an opener hides to the end of its unit of text, a closer from its start. In
-# plain text (a note, a file, one message) the unit is the whole text. In a
-# transcript joined by the conversation miner it is narrower, so a session that
-# names the tag does not lose the rest of itself: a tool output whose lines all
-# carry the "→ " arrow (a shortened one included), else up to the next tool call
-# or the next user turn ("\n\n> ") and back to the previous one. A tag in
-# backticks or quotes with no partner names the tag rather than using it.
+# plain text (a note, a file, one message) the unit is the whole text. The
+# conversation miner's normalizer calls this on each message, tool call and
+# tool output of a parsed session before joining them, so there the unit is
+# the real one. A transcript that arrives already joined (plain text with "> "
+# turns) has only the shape of its lines to go by, so with ``transcript`` the
+# unit is narrower, and a session that names the tag does not lose the rest of
+# itself: a tool output whose lines all carry the "→ " arrow (a shortened one
+# included), else up to the next tool call or the next user turn ("\n\n> ")
+# and back to the previous one. A line of content can look like either, so
+# this is a fallback. A tag in backticks or quotes with no partner names the
+# tag rather than using it.
 _TURN = "\n\n> "
 _TOOL_CALL_RE = re.compile(r"\n\[[A-Za-z][\w.:-]*(?:\] |\]$|[ \t][^\]\n]*\]$)", re.MULTILINE)
 _ARROW = "→"

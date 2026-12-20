@@ -531,6 +531,246 @@ class TestMinersRedactPrivateSpans:
             kg.close()
 
 
+# ── Conversation miner: a message or a tool block is the unit ───────────────
+
+# The miner joins a session into one text, where a line of content can look like a user turn or a
+# tool call. The normalizer still knows where each message, tool call and tool output ends, so an
+# unpaired tag is bounded there, and a pair is hidden before a long tool output or input is cut.
+# Every marker word is invented and none is a secret the detector would take.
+_PUBLIC = [f"PUBLIC{i}" for i in range(1, 6)]
+_ZEBRAS = [f"zebra{i}" for i in range(40)]
+
+
+def _user_entry(text):
+    return {"type": "user", "message": {"role": "user", "content": text}}
+
+
+def _assistant_entry(text, tool=None, inp=None):
+    content = [{"type": "text", "text": text}]
+    if tool:
+        content.append({"type": "tool_use", "id": "t1", "name": tool, "input": inp})
+    return {"type": "assistant", "message": {"role": "assistant", "content": content}}
+
+
+def _tool_result_entry(text):
+    block = {"type": "tool_result", "tool_use_id": "t1", "content": text}
+    return {"type": "user", "message": {"role": "user", "content": [block]}}
+
+
+def _tool_session(tool, inp, output):
+    return [
+        _user_entry("Please run it and tell me what you see, PUBLIC1."),
+        _assistant_entry("Running it now, PUBLIC2.", tool, inp),
+        _tool_result_entry(output),
+        _assistant_entry("Done, the output is above, PUBLIC3."),
+        _user_entry("Thanks, the next question is about PUBLIC4."),
+        _assistant_entry("Sure, here is the answer about PUBLIC5."),
+    ]
+
+
+def _jsonl(entries) -> str:
+    return "\n".join(json.dumps(e) for e in entries) + "\n"
+
+
+def _mine_text(tmp_path, name: str, payload: str) -> str:
+    convo_dir = tmp_path / "convos"
+    convo_dir.mkdir()
+    (convo_dir / name).write_text(payload, encoding="utf-8")
+    palace_dir = tmp_path / "palace"
+    mine_convos(str(convo_dir), str(palace_dir), wing="test_wing")
+    docs = get_collection(str(palace_dir)).get(include=["documents"]).get("documents") or []
+    assert docs, "expected at least one mined drawer"
+    return "\n".join(docs)
+
+
+class TestConvoMinerPrivateUnits:
+    @pytest.fixture(autouse=True)
+    def _switch_on(self, monkeypatch):
+        monkeypatch.delenv("MEMPALACE_REDACT_PRIVATE_SPANS", raising=False)
+
+    @pytest.mark.parametrize(
+        "inside",
+        [
+            "first private line QUOKKA",
+            "first line\n[database]\nhost = db.internal QUOKKA",
+            "first line\n[INFO] started QUOKKA",
+            "[Unit]\nDescription=backup job QUOKKA\n[Service]\nExecStart=/usr/bin/true",
+            "first line\n\n> quoted reply QUOKKA\nmore",
+            "todo:\n[x] call the bank QUOKKA",
+            "todo:\n- [x] call the bank QUOKKA",
+        ],
+        ids=["plain", "ini-section", "log-line", "systemd-unit", "quote", "checkbox", "task-list"],
+    )
+    def test_a_cut_tool_output_hides_its_private_block_whatever_it_holds(self, tmp_path, inside):
+        # A tool the normalizer does not know keeps 2048 bytes of its output, so the closer is
+        # cut away; only the first line of such an output carries the arrow.
+        filler = "\n".join(f"private line {w} " + "lorem ipsum " * 4 for w in _ZEBRAS)
+        output = f"My notes PUBHEAD\n<private>\n{inside}\n{filler}\n</private>\npublic tail"
+        assert len(output) > 2048
+        session = _tool_session("mcp__notes__read", {"path": "notes.md"}, output)
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(session))
+        assert [w for w in ["QUOKKA", *_ZEBRAS] if w in docs] == []
+        assert [w for w in [*_PUBLIC, "PUBHEAD"] if w not in docs] == []
+        assert PRIVATE_MARKER in docs
+
+    @pytest.mark.parametrize("closer_kept", [True, False], ids=["closer-kept", "opener-cut"])
+    def test_a_bash_output_cut_in_the_middle_still_hides_its_block(self, tmp_path, closer_kept):
+        # Bash keeps 20 lines from each end. The pair is hidden before the cut either way.
+        if closer_kept:
+            output = "intro\n<private>\n" + "\n".join(f"line {w}" for w in _ZEBRAS)
+            output += "\n</private>\n" + "\n".join(f"tail {i}" for i in range(30))
+        else:
+            output = "\n".join(f"head {i}" for i in range(30)) + "\n<private>\n"
+            output += "\n".join(f"line {w}" for w in _ZEBRAS[:15]) + "\n</private>\nend"
+        session = _tool_session("Bash", {"command": "cat notes.md"}, output)
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(session))
+        assert [w for w in _ZEBRAS if w in docs] == []
+        assert [w for w in _PUBLIC if w not in docs] == []
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "keep this out <private>\nline zebra1\nline zebra2 zebra3",
+            "keep this out <private>\nmy notes zebra1\n[default]\n"
+            "region = eu-west-1 zebra2\noutput = json zebra3",
+            "keep this out <private>\nnote zebra1\n\n> she said zebra2\n\nand zebra3",
+            "note zebra1\n\n> she said zebra2\n\nand zebra3 </private> public",
+            "note zebra1\n[core]\neditor = vim zebra2 zebra3\n</private> public",
+        ],
+        ids=["opener", "opener-aws-file", "opener-quote", "closer-after-quote", "closer-ini"],
+    )
+    def test_an_unpaired_tag_in_a_user_message_is_bounded_by_that_message(self, tmp_path, text):
+        entries = [
+            _user_entry(text),
+            _assistant_entry("Noted, and here is my reply about PUBLIC2."),
+            _user_entry("Next question, this time about PUBLIC4."),
+            _assistant_entry("Sure, here is the answer about PUBLIC5."),
+        ]
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(entries))
+        assert [w for w in ("zebra1", "zebra2", "zebra3") if w in docs] == []
+        assert [w for w in ("PUBLIC2", "PUBLIC4", "PUBLIC5") if w not in docs] == []
+
+    @pytest.mark.parametrize(
+        "tool, inp, shown",
+        [
+            (
+                "Bash",
+                {"command": "printf '%s' \"<private>{z}</private>\" && echo PUBCMD"},
+                "PUBCMD",
+            ),
+            (
+                "mcp__notes__write",
+                {"body": "<private>{z}</private>", "title": "PUBTITLE"},
+                "PUBTITLE",
+            ),
+        ],
+        ids=["bash-command", "unknown-tool-input"],
+    )
+    def test_a_tool_call_is_hidden_before_its_input_is_cut(self, tmp_path, tool, inp, shown):
+        # The normalizer keeps 200 characters of a command or of an unknown tool's input.
+        words = " ".join(_ZEBRAS[:30])
+        inp = {k: v.replace("{z}", words) for k, v in inp.items()}
+        session = _tool_session(tool, inp, "saved, PUBOUT")
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(session))
+        assert [w for w in _ZEBRAS[:30] if w in docs] == []
+        assert [w for w in [*_PUBLIC, shown, "PUBOUT"] if w not in docs] == []
+
+    def test_an_unpaired_tag_in_an_assistant_record_is_bounded_by_that_record(self, tmp_path):
+        # Claude Code writes each block of an assistant turn as its own record; the tool call that
+        # follows and its output are records of their own.
+        entries = [
+            _user_entry("Please show me the config file, PUBLIC1."),
+            _assistant_entry("Here it is <private>\nnotes zebra1\n[database]\nhost zebra2 zebra3"),
+            _assistant_entry("Now checking it, PUBLIC2.", "Bash", {"command": "ls PUBCMD"}),
+            _tool_result_entry("config.ini PUBOUT"),
+            _user_entry("Next question, this time about PUBLIC4."),
+            _assistant_entry("Sure, here is the answer about PUBLIC5."),
+        ]
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(entries))
+        assert [w for w in ("zebra1", "zebra2", "zebra3") if w in docs] == []
+        expected = ["PUBLIC1", "PUBLIC2", "PUBCMD", "PUBOUT", "PUBLIC4", "PUBLIC5"]
+        assert [w for w in expected if w not in docs] == []
+
+    def test_a_system_reminder_that_names_the_tag_hides_nothing_of_the_message(self, tmp_path):
+        # Injected context is stripped before the message is read for tags, as before.
+        text = (
+            "<system-reminder>\nWrap text in <private> tags to keep it out.\n</system-reminder>\n"
+            "My real question is about PUBLIC1 and the deploy."
+        )
+        entries = [
+            _user_entry(text),
+            _assistant_entry("Here is my reply about PUBLIC2."),
+            _user_entry("Next question, this time about PUBLIC4."),
+            _assistant_entry("Sure, here is the answer about PUBLIC5."),
+        ]
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(entries))
+        assert [w for w in ("PUBLIC1", "PUBLIC2", "PUBLIC4", "PUBLIC5") if w not in docs] == []
+
+    @pytest.mark.parametrize(
+        "name, payload, public",
+        [
+            (
+                "claude.json",
+                json.dumps(
+                    [
+                        {
+                            "role": "user",
+                            "content": "keep this out <private>\nnotes zebra1\n"
+                            "[default]\nregion = eu zebra2",
+                        },
+                        {"role": "assistant", "content": "Noted, and here is my reply PUBLIC2."},
+                        {"role": "user", "content": "Next question, this time about PUBLIC4."},
+                        {"role": "assistant", "content": "Sure, here is the answer about PUBLIC5."},
+                    ]
+                ),
+                ["PUBLIC2", "PUBLIC4", "PUBLIC5"],
+            ),
+            (
+                "continue.json",
+                json.dumps(
+                    {
+                        "history": [
+                            {"role": "user", "content": "Please read my notes for me, PUBLIC1."},
+                            {"role": "assistant", "content": "Reading them now, PUBLIC2."},
+                            {
+                                "role": "tool",
+                                "content": "notes <private>\nzebra1\n[database]\nhost zebra2",
+                            },
+                            {"role": "assistant", "content": "Done, they are above, PUBLIC3."},
+                            {"role": "user", "content": "Thanks, next question about PUBLIC4."},
+                            {"role": "assistant", "content": "Sure, the answer about PUBLIC5."},
+                        ]
+                    }
+                ),
+                _PUBLIC,
+            ),
+        ],
+        ids=["claude-ai", "continue-tool-message"],
+    )
+    def test_other_formats_bound_a_tag_by_its_message(self, tmp_path, name, payload, public):
+        docs = _mine_text(tmp_path, name, payload)
+        assert [w for w in ("zebra1", "zebra2") if w in docs] == []
+        assert [w for w in public if w not in docs] == []
+
+    def test_switched_off_nothing_is_hidden_while_normalizing_either(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MEMPALACE_REDACT_PRIVATE_SPANS", "false")
+        output = "a <private>\n[database]\nQUOKKA\n</private> b"
+        session = _tool_session("mcp__notes__read", {"path": "notes.md"}, output)
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(session))
+        assert "<private>" in docs
+        assert "QUOKKA" in docs
+
+    def test_outside_the_miner_normalize_keeps_the_text(self, tmp_path):
+        from mempalace.normalize import normalize_conversations
+
+        path = tmp_path / "session.jsonl"
+        output = "a <private>\n[database]\nQUOKKA\n</private> b"
+        path.write_text(_jsonl(_tool_session("mcp__notes__read", {"p": "n"}, output)))
+        text = "\n\n".join(normalize_conversations(str(path)))
+        assert "<private>" in text
+        assert "QUOKKA" in text
+
+
 # ── Save/Stop/SessionEnd/PreCompact hook paths ──────────────────────────────
 
 

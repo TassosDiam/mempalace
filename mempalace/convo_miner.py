@@ -1218,7 +1218,9 @@ def _mine_convos_impl(
                 continue
 
             source_metadata: dict = {}
-            with recording_transforms(spellcheck=spellcheck) as normalize_run:
+            with recording_transforms(
+                spellcheck=spellcheck, redact_private=redact_private
+            ) as normalize_run:
                 normalized = _normalize_convo_conversations(
                     filepath,
                     source_file,
@@ -1235,7 +1237,10 @@ def _mine_convos_impl(
 
             # Each file keeps its own drawers even when another file holds the
             # same conversation: dropping the copy would hide it from anything
-            # scoped to this source.
+            # scoped to this source. A parsed format had its <private> spans
+            # replaced per message and tool block while normalizing; this pass
+            # covers plain-text transcripts, where only the shape of a line
+            # marks a turn, and runs the secret detector on the whole text.
             content = redact_private_spans(
                 "\n\n".join(conversations), enabled=redact_private, transcript=True
             )

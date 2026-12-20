@@ -29,6 +29,7 @@ from typing import Optional, Tuple
 
 from ._source_state import SourceChangedDuringReadError
 from .fsio import read_source_text
+from .privacy import _redact_private_spans_only
 
 
 class UnparsedCodexTranscriptError(ValueError):
@@ -51,6 +52,21 @@ def _record(transform: str) -> None:
     run = _NORMALIZE_RUN.get()
     if run is not None:
         run.applied.add(transform)
+
+
+def _hide_private(text):
+    """``<private>`` spans of one message, tool call or tool output become the marker, when the
+    open ``recording_transforms`` block asks for it.
+
+    Only the parser knows where a message or a tool block ends: once the conversation is joined, a
+    line of content can look like a user turn or a tool call. So an unpaired tag hides to the end
+    of its own unit (or from its start), and a pair is hidden before a long tool output or input
+    is cut, which would otherwise leave half of it unpaired.
+    """
+    run = _NORMALIZE_RUN.get()
+    if run is None or not run.redact_private or not text:
+        return text
+    return _redact_private_spans_only(text)
 
 
 # ─── Noise stripping ─────────────────────────────────────────────────────
@@ -428,6 +444,9 @@ def _try_claude_code_jsonl(content: str) -> Optional[str]:
             # message boundaries — prevents span-eating.
             if text:
                 text = strip_noise(text)
+            if not is_tool_only:
+                # Each tool output was read for tags on its own, before any cut.
+                text = _hide_private(text)
             if text:
                 if is_tool_only and messages and messages[-1][0] == "assistant":
                     # Append tool results to the previous assistant message
@@ -440,7 +459,7 @@ def _try_claude_code_jsonl(content: str) -> Optional[str]:
         elif msg_type == "assistant":
             text = _extract_content(msg_content, tool_use_map=tool_use_map)
             if text:
-                text = strip_noise(text)
+                text = _hide_private(strip_noise(text))
             if text:
                 # If previous message is also assistant (multi-turn tool loop),
                 # merge into the same assistant turn
@@ -451,7 +470,7 @@ def _try_claude_code_jsonl(content: str) -> Optional[str]:
                     messages.append(("assistant", text))
 
     if len(messages) >= 2:
-        return _messages_to_transcript(messages)
+        return _messages_to_transcript(messages, hidden=True)
     return None
 
 
@@ -1108,6 +1127,7 @@ def _try_continue_json(data) -> Optional[str]:
 
         if not text:
             continue
+        text = _hide_private(text)  # before a tool message joins the assistant turn
 
         if role == "user":
             messages.append(("user", text))
@@ -1126,7 +1146,7 @@ def _try_continue_json(data) -> Optional[str]:
             _record("conversations.content_block_drop")
 
     if len(messages) >= 2:
-        return _messages_to_transcript(messages)
+        return _messages_to_transcript(messages, hidden=True)
     return None
 
 
@@ -1175,7 +1195,7 @@ def _format_tool_use(block: dict) -> str:
         inp = {}
 
     if name == "Bash":
-        cmd = inp.get("command", "")
+        cmd = _hide_private(inp.get("command", ""))
         _note_input_left_out(inp, ("command",))
         if len(cmd) > 200:
             _record("conversations.tool_input_summarize")
@@ -1212,7 +1232,7 @@ def _format_tool_use(block: dict) -> str:
         return f"[{name} {path}]"
 
     # Unknown tool — serialize input, truncate
-    summary = json.dumps(inp, separators=(",", ":"))
+    summary = _hide_private(json.dumps(inp, separators=(",", ":")))
     if len(summary) > 200:
         _record("conversations.tool_input_summarize")
         summary = summary[:200] + "..."
@@ -1270,6 +1290,7 @@ def _format_tool_result(content, tool_name: str) -> str:
         _record("tool_result_omitted")
         return ""
 
+    text = _hide_private(text)  # before a cut can take one half of a pair away
     lines = text.split("\n")
 
     # Bash — head + tail
@@ -1311,8 +1332,9 @@ class NormalizeRun:
     transformations it applied (``applied``) and the codec its bytes decoded
     with (``encoding``)."""
 
-    def __init__(self, spellcheck: bool):
+    def __init__(self, spellcheck: bool, redact_private: bool = False):
         self.spellcheck = spellcheck
+        self.redact_private = redact_private
         self.applied: set = set()
         self.encoding = "utf-8"
 
@@ -1326,13 +1348,16 @@ class NormalizeRun:
 
 
 @contextmanager
-def recording_transforms(spellcheck: bool = False):
+def recording_transforms(spellcheck: bool = False, redact_private: bool = False):
     """Record the transformations applied to conversations parsed inside this
     block, and spell-correct their user messages when ``spellcheck`` is on.
 
+    With ``redact_private`` on, ``<private>`` spans are replaced one message,
+    tool call or tool output at a time, where each one's end is still known.
+
     Yields a ``NormalizeRun``. Turns are kept as written otherwise.
     """
-    run = NormalizeRun(spellcheck)
+    run = NormalizeRun(spellcheck, redact_private)
     token = _NORMALIZE_RUN.set(run)
     try:
         yield run
@@ -1340,14 +1365,17 @@ def recording_transforms(spellcheck: bool = False):
         _NORMALIZE_RUN.reset(token)
 
 
-def _messages_to_transcript(messages: list) -> str:
+def _messages_to_transcript(messages: list, *, hidden: bool = False) -> str:
     """Convert [(role, text), ...] to transcript format with > markers.
 
     Turns are kept as written unless the caller opted in to spell correction
     with ``recording_transforms(spellcheck=True)``, which only touches user
-    messages.
+    messages, or to ``<private>`` redaction, which reads each message on its
+    own. ``hidden`` says the parser already did that for each of its parts.
     """
     run = _NORMALIZE_RUN.get()
+    if not hidden:
+        messages = [(role, _hide_private(text)) for role, text in messages]
     lines = []
     i = 0
     while i < len(messages):
