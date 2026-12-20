@@ -61,53 +61,16 @@ def cmd_init(args):
                 ok = False
                 msg = "external openai-compat init requires explicit --llm-api-key"
                 print(f"  LLM skipped: {msg}")
+            elif candidate.is_external_service and not _external_llm_accepted(
+                candidate, provider_name, args
+            ):
+                ok, msg = False, None
             else:
                 ok, msg = candidate.check_available()
             if ok:
                 llm_provider = candidate
                 print(f"  LLM enabled: {provider_name}/{provider_model}")
-                # Privacy warning: if the configured endpoint
-                # sends data off the user's machine/network, surface that
-                # before init proceeds. URL-based — Ollama on localhost,
-                # LM Studio on LAN, etc. won't trigger; Anthropic /
-                # cloud OpenAI-compat / any non-local endpoint will.
-                if candidate.is_external_service:
-                    print(
-                        f"  ⚠ {provider_name} is an EXTERNAL API. Your folder "
-                        f"content will be sent to the provider during init. "
-                        f"MemPalace does not control how the provider logs, "
-                        f"retains, or uses your data. Pass --no-llm to keep "
-                        f"init fully local."
-                    )
-                    # Consent gate: block init when the api_key
-                    # was acquired via env-fallback (stray credential in
-                    # shell env). Explicit --llm-api-key (api_key_source ==
-                    # "flag") means the user already opted in.
-                    # --accept-external-llm bypasses for CI / non-interactive.
-                    from ..llm_client import require_external_consent
-
-                    api_key_source = getattr(candidate, "api_key_source", None)
-                    accept_flag = getattr(args, "accept_external_llm", False)
-                    if api_key_source == "env" and not accept_flag:
-                        allowed = require_external_consent(
-                            candidate,
-                            interactive=True,
-                            prompt=(
-                                "  Your API key was loaded from the environment "
-                                "(not passed via --llm-api-key). Continue with "
-                                "external LLM? [y/N] "
-                            ),
-                        )
-                        if not allowed:
-                            print(
-                                "  Declined — falling back to heuristics-only. "
-                                "Pass --llm-api-key explicitly or "
-                                "--accept-external-llm to skip this prompt."
-                            )
-                            llm_provider = None
-                    else:
-                        require_external_consent(candidate, accept=True)
-            else:
+            elif msg is not None:
                 print(
                     f"  No LLM provider reachable ({msg}). "
                     f"Running heuristics-only — pass --no-llm to silence this."
@@ -198,6 +161,43 @@ def cmd_init(args):
     # `--auto-mine` skips the prompt and mines automatically; `--yes` is
     # SCOPED to entity auto-accept and does NOT imply mining.
     _maybe_run_mine_after_init(args, cfg)
+
+
+def _external_llm_accepted(candidate, provider_name: str, args) -> bool:
+    """Warn that ``candidate`` is external and ask, before anything is sent to it.
+
+    Asked before the availability probe too, so the endpoint hears nothing,
+    not even the key, until there is a yes. The yes is needed wherever the key
+    came from (``--llm-api-key``, the environment, or none), as for `rooms` and
+    `kg normalize`; ``--accept-external-llm`` or ``MEMPALACE_ACCEPT_EXTERNAL_LLM``
+    give it ahead, for CI and other non-interactive runs, and no answer means
+    no.
+    """
+    from ..llm_client import require_external_consent
+
+    # Privacy warning: the configured endpoint sends data off the user's
+    # machine/network. URL-based — Ollama on localhost, LM Studio on LAN,
+    # etc. never get here; Anthropic / cloud OpenAI-compat / any non-local
+    # endpoint do.
+    print(
+        f"  ⚠ {provider_name} is an EXTERNAL API. Your folder "
+        f"content will be sent to the provider during init. "
+        f"MemPalace does not control how the provider logs, "
+        f"retains, or uses your data. Pass --no-llm to keep "
+        f"init fully local."
+    )
+    if require_external_consent(
+        candidate,
+        accept=bool(getattr(args, "accept_external_llm", False)),
+        interactive=True,
+        prompt="  Send excerpts of this folder to the external LLM? [y/N] ",
+    ):
+        return True
+    print(
+        "  Declined — falling back to heuristics-only. Pass --accept-external-llm "
+        "(or set MEMPALACE_ACCEPT_EXTERNAL_LLM=1) to skip this prompt."
+    )
+    return False
 
 
 def _record_env_backend(cfg) -> None:

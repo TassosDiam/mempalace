@@ -794,11 +794,26 @@ def discover_entities(
         drop_secondary_uncertain=has_real_signal and llm_provider is None,
     )
 
-    # Optional LLM refinement pass (when an llm_provider was supplied).
+    # Optional LLM refinement pass (when an llm_provider was supplied). Its
+    # context lines are quoted from the corpus, which is redacted first; when
+    # the detector cannot run, nothing goes to the model.
+    corpus = None
     if llm_provider is not None:
-        from mempalace.llm_refine import collect_corpus_text, refine_entities
+        from mempalace.llm_refine import collect_corpus_text
+        from mempalace.redact import SecretPatternsUnavailable
 
-        corpus = collect_corpus_text(str(project_dir))
+        try:
+            corpus = collect_corpus_text(str(project_dir))
+        except SecretPatternsUnavailable as exc:
+            import sys as _sys
+
+            print(
+                f"  LLM refine skipped: secret redaction is unavailable ({exc})",
+                file=_sys.stderr,
+            )
+    if corpus is not None:
+        from mempalace.llm_refine import refine_entities
+
         result = refine_entities(
             merged,
             corpus,

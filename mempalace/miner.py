@@ -1949,12 +1949,15 @@ def scan_project(
     respect_gitignore: bool = True,
     include_ignored: list = None,
     exclude_patterns: list = None,
+    quiet: bool = False,
 ) -> list:
     """Return list of all readable file paths under ``project_dir``.
 
     Skips symlinks and oversized files. Each skipped symlink is logged to
     ``sys.stderr`` with a ``  SKIP: <relative-path> (symlink)`` line so the
-    caller can tell why a directory looks empty after walking.
+    caller can tell why a directory looks empty after walking. ``quiet``
+    leaves the ``SKIP:`` lines out, for a caller that only samples the files
+    and leaves reporting them to the mine.
 
     When ``respect_gitignore`` is set, both per-directory ``.gitignore``
     files AND the repository-level ``<project>/.git/info/exclude`` are
@@ -2042,7 +2045,8 @@ def scan_project(
             if filepath.is_symlink():
                 rel = filepath.relative_to(project_path).as_posix()
                 try:
-                    print(f"  SKIP: {rel} (symlink)", file=sys.stderr)
+                    if not quiet:
+                        print(f"  SKIP: {rel} (symlink)", file=sys.stderr)
                 except OSError:
                     pass
                 continue
@@ -2059,18 +2063,20 @@ def scan_project(
                 # decides by name, so ``notes.md`` can be a named pipe.
                 # stat() itself never blocks on one; opening it can.
                 if not stat.S_ISREG(file_stat.st_mode):
-                    print(
-                        f"  SKIP: {filepath.name} (not a regular file)",
-                        file=sys.stderr,
-                    )
+                    if not quiet:
+                        print(
+                            f"  SKIP: {filepath.name} (not a regular file)",
+                            file=sys.stderr,
+                        )
                     continue
                 file_size = file_stat.st_size
                 if file_size > MAX_FILE_SIZE:
-                    print(
-                        f"  SKIP: {filepath.name} ({file_size / (1024 * 1024):.1f} MB)"
-                        f" exceeds {MAX_FILE_SIZE // (1024 * 1024)} MB limit",
-                        file=sys.stderr,
-                    )
+                    if not quiet:
+                        print(
+                            f"  SKIP: {filepath.name} ({file_size / (1024 * 1024):.1f} MB)"
+                            f" exceeds {MAX_FILE_SIZE // (1024 * 1024)} MB limit",
+                            file=sys.stderr,
+                        )
                     continue
             except OSError as exc:
                 # Prefer ``exc.strerror`` so the path isn't duplicated in the
@@ -2078,10 +2084,11 @@ def scan_project(
                 # ``[Errno 13] Permission denied: '<path>'`` and the path is
                 # already in the SKIP prefix). Falls back to the default repr
                 # when strerror is unset.
-                print(
-                    f"  SKIP: {filepath.name} (stat error: {exc.strerror or exc})",
-                    file=sys.stderr,
-                )
+                if not quiet:
+                    print(
+                        f"  SKIP: {filepath.name} (stat error: {exc.strerror or exc})",
+                        file=sys.stderr,
+                    )
                 continue
             files.append(filepath)
     return files

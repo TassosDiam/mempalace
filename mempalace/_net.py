@@ -9,6 +9,13 @@ for it to ``elsewhere``. Nothing MemPalace talks to legitimately redirects a
 credentialed call, so this opener follows none: a 3xx is raised as the
 ``HTTPError`` it is, naming the target that was not followed.
 
+A request to an endpoint judged local (``llm_client.endpoint_is_local``)
+ignores the proxy variables. Such an endpoint is given content without the
+question an external one needs, so it must be where the request goes: with
+``http_proxy`` set and no ``no_proxy`` entry for it, urllib would hand
+``http://localhost:11434`` and everything sent there to the proxy, on whatever
+host the proxy runs. Any other endpoint keeps the proxy the user set.
+
 Also the bind step the HTTP servers share, which skips the reverse DNS lookup
 ``http.server`` would do on the bind address.
 """
@@ -38,22 +45,42 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 _opener = None
+_direct_opener = None
 
 
-def _no_redirect_opener():
-    """Built on first use: building it loads ``ssl``, which most commands never need."""
-    global _opener
+def _no_redirect_opener(direct: bool = False):
+    """Built on first use: building one loads ``ssl``, which most commands never need.
+
+    ``direct`` gives the opener with no proxy, for an endpoint judged local.
+    """
+    global _opener, _direct_opener
+    if direct:
+        if _direct_opener is None:
+            _direct_opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), NoRedirectHandler
+            )
+        return _direct_opener
     if _opener is None:
         _opener = urllib.request.build_opener(NoRedirectHandler)
     return _opener
 
 
+def _is_local_endpoint(url) -> bool:
+    """Whether ``url`` (a string or a ``Request``) names an endpoint judged local."""
+    # Imported here: llm_client imports this module.
+    from .llm_client import endpoint_is_local
+
+    full_url = url.full_url if isinstance(url, urllib.request.Request) else url
+    return bool(full_url) and endpoint_is_local(full_url)
+
+
 def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
     """``urllib.request.urlopen`` that never follows a redirect.
 
-    Same arguments and return value; a 3xx reply raises ``HTTPError``.
+    Same arguments and return value; a 3xx reply raises ``HTTPError``. An
+    endpoint judged local is reached without a proxy.
     """
-    return _no_redirect_opener().open(url, data, timeout)
+    return _no_redirect_opener(direct=_is_local_endpoint(url)).open(url, data, timeout)
 
 
 def bind_without_reverse_dns(server: socketserver.TCPServer) -> None:

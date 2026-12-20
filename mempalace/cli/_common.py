@@ -56,7 +56,14 @@ def _resolve_cli_write_routing_or_exit(args, operation: str):
         raise SystemExit(2) from exc
 
 
-def _gather_origin_samples(project_dir) -> list:
+def _origin_sample_files(project_dir) -> list:
+    """The files corpus-origin detection reads, prose first (``scan_for_detection``)."""
+    from ..entity_detector import scan_for_detection
+
+    return scan_for_detection(project_dir, max_files=_PASS_ZERO_MAX_FILES)
+
+
+def _gather_origin_samples(project_dir, files=None) -> list:
     """Collect Tier-1 samples for corpus-origin detection.
 
     Reads FULL file content (capped at ``_PASS_ZERO_PER_FILE_CAP`` per file
@@ -69,11 +76,11 @@ def _gather_origin_samples(project_dir) -> list:
     Tier-1 density math stays the same.
 
     Returns a list of strings (one per readable file). Empty list when
-    the project has no readable text.
+    the project has no readable text. ``files`` is the list
+    :func:`_origin_sample_files` gives, when the caller already has it.
     """
-    from ..entity_detector import scan_for_detection
-
-    files = scan_for_detection(project_dir, max_files=_PASS_ZERO_MAX_FILES)
+    if files is None:
+        files = _origin_sample_files(project_dir)
     samples: list = []
     total_chars = 0
     for filepath in files:
@@ -98,14 +105,29 @@ def _gather_origin_samples(project_dir) -> list:
     return samples
 
 
-def _trim_samples_for_llm(samples: list) -> list:
-    """Reduce Tier-1 full-content samples to LLM-friendly size.
+def _model_origin_samples(files) -> list:
+    """Tier-2 samples: what the model is given of ``files``.
 
-    Tier 2 hits an LLM with a finite context window — we trim each sample
-    to ``_PASS_ZERO_LLM_PER_SAMPLE`` chars and cap the overall sample
-    count at ``_PASS_ZERO_LLM_MAX_SAMPLES``.
+    Prose only, with no fallback to config or code files, at most
+    ``_PASS_ZERO_LLM_MAX_SAMPLES`` of ``_PASS_ZERO_LLM_PER_SAMPLE`` chars each,
+    every one redacted before it is cut (``llm_refine.read_for_model``), the
+    local model's included. Raises
+    :class:`~mempalace.redact.SecretPatternsUnavailable` when the detector
+    cannot run.
     """
-    return [s[:_PASS_ZERO_LLM_PER_SAMPLE] for s in samples[:_PASS_ZERO_LLM_MAX_SAMPLES]]
+    from ..entity_detector import PROSE_EXTENSIONS
+    from ..llm_refine import read_for_model
+
+    samples: list = []
+    for filepath in files:
+        if len(samples) >= _PASS_ZERO_LLM_MAX_SAMPLES:
+            break
+        if filepath.suffix.lower() not in PROSE_EXTENSIONS:
+            continue
+        text = read_for_model(filepath, _PASS_ZERO_LLM_PER_SAMPLE)
+        if text:
+            samples.append(text)
+    return samples
 
 
 def _run_pass_zero(project_dir, palace_dir, llm_provider) -> dict:
@@ -120,12 +142,15 @@ def _run_pass_zero(project_dir, palace_dir, llm_provider) -> dict:
     File-write failures (e.g. read-only palace) are caught and reported on
     stderr; init never blocks on them.
     """
-    import json
     from pathlib import Path
 
+    from .. import redact_gates
+    from ..fsio import atomic_write_json
+    from ..redact import SecretPatternsUnavailable
     from ..timeutil import utc_now_iso
 
-    samples = _gather_origin_samples(project_dir)
+    files = _origin_sample_files(project_dir)
+    samples = _gather_origin_samples(project_dir, files=files)
     if not samples:
         print("  Skipping corpus-origin detection -- no readable samples.")
         return None
@@ -145,9 +170,17 @@ def _run_pass_zero(project_dir, palace_dir, llm_provider) -> dict:
     # likely_ai_dialogue + confidence
     # (don't let a weak LLM flip a confident regex answer), and merge in
     # LLM's persona-related fields + combined evidence.
+    model_samples: list = []
     if llm_provider is not None:
         try:
-            llm_result = detect_origin_llm(_trim_samples_for_llm(samples), llm_provider)
+            model_samples = _model_origin_samples(files)
+        except SecretPatternsUnavailable as exc:
+            print(
+                f"  Skipping the LLM corpus-origin tier: secret redaction is unavailable ({exc})."
+            )
+    if model_samples:
+        try:
+            llm_result = detect_origin_llm(model_samples, llm_provider)
             # Heuristic owns: likely_ai_dialogue, confidence (do NOT touch).
             # LLM contributes: primary_platform, user_name, agent_persona_names
             # (heuristic doesn't extract any of these).
@@ -175,17 +208,28 @@ def _run_pass_zero(project_dir, palace_dir, llm_provider) -> dict:
         except Exception as exc:  # noqa: BLE001 — never block init on LLM failure
             print(f"  LLM corpus-origin tier failed ({exc}); using heuristic only.")
 
-    wrapped = {
-        "schema_version": 1,
-        "detected_at": utc_now_iso(),
-        "result": result.to_dict(),
-    }
-
     origin_path = Path(palace_dir).expanduser() / paths.DIRNAME / "origin.json"
+    # The model's answer can repeat what it read, so the result passes the
+    # detector before it is kept, printed or handed on; without a detector
+    # nothing is kept.
+    try:
+        wrapped = redact_gates.redact_value(
+            {
+                "schema_version": 1,
+                "detected_at": utc_now_iso(),
+                "result": result.to_dict(),
+            }
+        )
+    except SecretPatternsUnavailable as exc:
+        print(
+            f"  Not writing {origin_path}: secret redaction is unavailable ({exc})",
+            file=sys.stderr,
+        )
+        return None
+
     try:
         origin_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(origin_path, "w", encoding="utf-8") as f:
-            json.dump(wrapped, f, indent=2, ensure_ascii=False)
+        atomic_write_json(origin_path, wrapped)
     except OSError as exc:
         print(f"  Could not write {origin_path}: {exc}", file=sys.stderr)
         # Return the wrapped dict anyway so the in-memory pipeline still
@@ -193,14 +237,15 @@ def _run_pass_zero(project_dir, palace_dir, llm_provider) -> dict:
         return wrapped
 
     # Banner — one line, two-space indent matching existing init style.
-    res = result
-    if res.likely_ai_dialogue:
-        platform = res.primary_platform or "AI dialogue (platform unidentified)"
-        user = res.user_name or "—"
-        agents = ", ".join(res.agent_persona_names) if res.agent_persona_names else "—"
+    res = wrapped["result"]
+    if res.get("likely_ai_dialogue"):
+        platform = res.get("primary_platform") or "AI dialogue (platform unidentified)"
+        user = res.get("user_name") or "—"
+        personas = res.get("agent_persona_names")
+        agents = ", ".join(personas) if personas else "—"
         print(f"  Detected: {platform} (user: {user}, agents: {agents})")
     else:
-        print(f"  Corpus origin: not AI-dialogue (confidence: {res.confidence:.2f})")
+        print(f"  Corpus origin: not AI-dialogue (confidence: {res.get('confidence', 0.0):.2f})")
 
     return wrapped
 

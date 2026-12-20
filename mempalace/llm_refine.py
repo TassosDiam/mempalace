@@ -13,6 +13,9 @@ Design constraints:
 - Don't feed the raw corpus to the LLM — feed candidates + a few sampled
   context lines each. Keeps total input to ~50-100K tokens even for huge
   prose corpora.
+- The corpus text passes the secret detector before any of it is quoted to
+  the model, local or not, and the model's reasons pass it before they are
+  shown or kept (``read_for_model``, ``_parse_response``).
 
 Public:
     refine_entities(detected, corpus_text, provider, ...) -> dict
@@ -29,6 +32,9 @@ from mempalace.llm_client import LLMError, LLMProvider, parse_json_reply
 BATCH_SIZE = 25  # candidates per LLM call; tuned for 4B local models
 CONTEXT_LINES_PER_CANDIDATE = 3
 CONTEXT_WINDOW_CHARS = 240  # max chars per context line to keep tokens bounded
+# How far past a cut the detector reads, so a secret the cut falls inside is
+# still replaced whole: a key cut in two matches no rule.
+REDACT_LOOKAHEAD_CHARS = 4096
 
 # Valid labels the LLM is allowed to return. Anything else is treated as
 # AMBIGUOUS so the user reviews it.
@@ -134,8 +140,22 @@ def _parse_response(text: str, expected_names: list[str]) -> dict[str, tuple[str
         lbl = label.strip().upper()
         if lbl not in VALID_LABELS:
             lbl = "AMBIGUOUS"
-        name_to_label[canonical] = (lbl, reason.strip()[:120])
+        name_to_label[canonical] = (lbl, _redacted_reason(reason.strip())[:120])
     return name_to_label
+
+
+def _redacted_reason(reason: str) -> str:
+    """A model's reason as it may be printed and kept: a model can repeat a secret it read.
+
+    Redacted before it is cut, and dropped when the detector cannot run.
+    """
+    from mempalace import redact_gates
+    from mempalace.redact import SecretPatternsUnavailable
+
+    try:
+        return redact_gates.redact_text(reason)
+    except SecretPatternsUnavailable:
+        return ""
 
 
 def _apply_classifications(
@@ -394,6 +414,31 @@ def refine_entities(
     )
 
 
+def read_for_model(path, limit: int):
+    """The first ``limit`` characters of ``path`` as a model may be given them, else ``None``.
+
+    The text passes the secret detector before it is cut, with
+    ``REDACT_LOOKAHEAD_CHARS`` more read past the cut, so a key that straddles
+    the cut is replaced whole rather than left half there. Raises
+    :class:`~mempalace.redact.SecretPatternsUnavailable` when the detector
+    cannot run: the caller then sends nothing. ``None`` for a file that cannot
+    be read or is not a regular file.
+    """
+    from mempalace import redact_gates
+
+    try:
+        # Selected by suffix, so a FIFO named ``notes.md`` can get here, and a
+        # blocking open of one waits for a writer that may never come.
+        # Inside the try: is_file() raises on an unreadable directory.
+        if not path.is_file():
+            return None
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read(limit + REDACT_LOOKAHEAD_CHARS)
+    except OSError:
+        return None
+    return redact_gates.redact_text(text)[:limit]
+
+
 def collect_corpus_text(
     project_dir: str,
     max_files: int = 30,
@@ -404,53 +449,35 @@ def collect_corpus_text(
     Stratified: reads up to ``max_files`` prose files (``.md``, ``.txt``,
     ``.rst``), preferring recently-modified. Each file capped at
     ``max_bytes_per_file`` to bound total input.
+
+    Only prose that ``mempalace mine`` would read is a candidate (see
+    ``entity_detector.scan_for_detection``), and each file's text is redacted
+    before it is cut (:func:`read_for_model`). Raises
+    :class:`~mempalace.redact.SecretPatternsUnavailable` when the detector
+    cannot run.
     """
     from pathlib import Path
 
-    from mempalace.entity_detector import PROSE_EXTENSIONS, SKIP_DIRS
+    from mempalace.entity_detector import scan_for_detection
 
     root = Path(project_dir).expanduser().resolve()
     if not root.is_dir():
         return ""
     candidates: list[tuple[float, Path]] = []
-    for dirpath, _dirs, files in _walk_prose(root, SKIP_DIRS):
-        for fname in files:
-            p = dirpath / fname
-            if p.suffix.lower() not in PROSE_EXTENSIONS:
-                continue
-            try:
-                mtime = p.stat().st_mtime
-            except OSError:
-                continue
-            candidates.append((mtime, p))
+    for p in scan_for_detection(str(root), max_files=sys.maxsize, prose_only=True):
+        # Hidden folders hold tool state, not the user's prose.
+        if any(part.startswith(".") for part in p.relative_to(root).parts[:-1]):
+            continue
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            continue
+        candidates.append((mtime, p))
     candidates.sort(reverse=True)
     selected = [p for _, p in candidates[:max_files]]
     chunks: list[str] = []
     for p in selected:
-        try:
-            # ``_walk_prose`` selects by suffix and the stat above reads only
-            # st_mtime, so a FIFO named ``notes.md`` reaches this loop and a
-            # blocking open of one waits for a writer that may never come.
-            # Inside the try: is_file() raises on an unreadable directory,
-            # which the open below already absorbed.
-            if not p.is_file():
-                continue
-            with open(p, encoding="utf-8", errors="replace") as f:
-                chunks.append(f.read(max_bytes_per_file))
-        except OSError:
-            continue
+        text = read_for_model(p, max_bytes_per_file)
+        if text is not None:
+            chunks.append(text)
     return "\n".join(chunks)
-
-
-def _walk_prose(root, skip_dirs):
-    """Walk a directory yielding (Path, dirs, files), pruning skip_dirs.
-
-    Inlined from ``project_scanner._walk`` to avoid a private-name import
-    coupling. Functionality is intentionally narrow: prose collection only.
-    """
-    import os
-    from pathlib import Path
-
-    for dirpath, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".")]
-        yield Path(dirpath), dirs, files

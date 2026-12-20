@@ -875,6 +875,84 @@ def _run_init(env: SweepEnv) -> None:
     _cli("init", str(project), "--yes", "--no-llm", "--auto-mine")
 
 
+def _run_init_llm(env: SweepEnv) -> None:
+    """``mempalace init --auto-mine`` with its model: a local Ollama stand-in.
+
+    The stand-in appends every request body to a file under HOME, so what reached the
+    model is swept like any stored file. Its answers quote the fake secrets, as a model
+    may repeat what it was given, and ``init`` keeps the origin answer in ``origin.json``.
+    """
+    import re
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    c = env.canaries
+    received = env.home / "llm-host" / "received.jsonl"
+    received.parent.mkdir()
+    quote = f"the notes hold {c['github'].text} and {c['assignment'].text}"
+
+    class Ollama(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self._reply({"models": [{"name": "gemma4:e4b"}]})
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            with open(received, "ab") as fh:
+                fh.write(body + b"\n")
+            user = json.loads(body)["messages"][-1]["content"]
+            if user.startswith("CANDIDATES:"):
+                names = re.findall(r"^\d+\. (.+?)  \(currently", user, re.MULTILINE)
+                answer = {
+                    "classifications": [
+                        {"name": n, "label": "PERSON", "reason": quote} for n in names
+                    ]
+                }
+            else:
+                answer = {
+                    "is_ai_dialogue_corpus": True,
+                    "confidence": 0.9,
+                    "primary_platform": quote,
+                    "user_name": None,
+                    "agent_persona_names": [],
+                    "evidence": [quote],
+                }
+            self._reply({"message": {"content": json.dumps(answer)}})
+
+        def _reply(self, payload):
+            data = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Ollama)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        project = _project_files(env, "initproj")
+        # Names said often enough to be candidates, each beside a secret on its line: the
+        # lines the name question quotes to the model.
+        env.write_input(
+            "initproj/team.md",
+            "# Team\n\n"
+            f"Alice Johnson said the Orion deploy token is {c['github'].text} for now.\n"
+            f"Alice Johnson asked Bob Stone to set {c['assignment'].text} on staging.\n"
+            f"Bob Stone said he will rotate {c['aws'].text} after the release.\n"
+            "She wrote the runbook. Alice Johnson told me she keeps the key in the vault.\n"
+            "Bob Stone laughed. Bob Stone said hello to Alice Johnson.\n",
+        )
+        endpoint = f"http://127.0.0.1:{server.server_port}"
+        _cli("init", str(project), "--yes", "--llm-endpoint", endpoint, "--auto-mine")
+    finally:
+        server.shutdown()
+        server.server_close()
+    # Both questions reached the model, so a clean sweep says what they carried.
+    assert len(received.read_bytes().splitlines()) >= 2
+
+
 def _wire_sync(local, peer) -> dict:
     """One sync round local←peer, with the peer's HTTP answers served in this process."""
     from mempalace import logsync
@@ -943,6 +1021,7 @@ PATHS = {
     "hermes": _run_hermes,
     "compress": _run_compress,
     "init": _run_init,
+    "init_llm": _run_init_llm,
     "peer_sync": _run_peer_sync,
 }
 

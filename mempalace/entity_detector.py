@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import functools
 import json
-import os
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -935,32 +934,62 @@ def confirm_entities(detected: dict, yes: bool = False) -> dict:
 # ==================== SCAN HELPER ====================
 
 
-def scan_for_detection(project_dir: str, max_files: int = 10) -> list:
+def _files_mine_would_read(project_path: Path) -> list:
+    """The files ``mempalace mine`` would read under ``project_path``, in walk order.
+
+    The miner's own scan: ``.gitignore``, ``.git/info/exclude``, the
+    ``exclude_patterns`` of the project's ``mempalace.yaml``, links, files that
+    are not regular and oversized files are left out as they are for the mine.
+    A ``mempalace.yaml`` the mine cannot load stops the mine, so then nothing is
+    read here either.
+    """
+    import yaml
+
+    from .miner import load_config, scan_project
+    from .project_config import find_project_config
+
+    exclude_patterns: list = []
+    if find_project_config(project_path) is not None:
+        try:
+            exclude_patterns = load_config(str(project_path)).get("exclude_patterns") or []
+        except (OSError, ValueError, AttributeError, yaml.YAMLError):
+            return []
+    return scan_project(str(project_path), exclude_patterns=exclude_patterns, quiet=True)
+
+
+def scan_for_detection(project_dir: str, max_files: int = 10, *, prose_only: bool = False) -> list:
     """
     Collect prose file paths for entity detection.
     Prose only (.txt, .md, .rst, .csv) — code files produce too many false positives.
     Falls back to all readable files if no prose found. MemPalace's own
     project files are never sampled, so a re-run of ``mempalace init`` does
     not read back the rooms and entities the first run wrote.
+
+    Only files ``mempalace mine`` would read are candidates, so init reads
+    nothing the mine leaves out (a git-ignored file, a link). ``prose_only``
+    drops the fallback: what a model is given is prose or nothing.
     """
     project_path = Path(project_dir).expanduser().resolve()
     prose_files = []
     all_files = []
 
-    for root, dirs, filenames in os.walk(project_path):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-        for filename in filenames:
-            filepath = Path(root) / filename
-            if filepath.stem.lower() in SKIP_FILENAMES or filename in MEMPALACE_PROJECT_FILES:
-                continue
-            ext = filepath.suffix.lower()
-            if ext in PROSE_EXTENSIONS:
-                prose_files.append(filepath)
-            elif ext in READABLE_EXTENSIONS:
-                all_files.append(filepath)
+    for filepath in _files_mine_would_read(project_path):
+        if any(part in SKIP_DIRS for part in filepath.relative_to(project_path).parts[:-1]):
+            continue
+        filename = filepath.name
+        if filepath.stem.lower() in SKIP_FILENAMES or filename in MEMPALACE_PROJECT_FILES:
+            continue
+        ext = filepath.suffix.lower()
+        if ext in PROSE_EXTENSIONS:
+            prose_files.append(filepath)
+        elif ext in READABLE_EXTENSIONS:
+            all_files.append(filepath)
 
     # Prefer prose files — fall back to all readable if too few prose files
-    files = prose_files if len(prose_files) >= 3 else prose_files + all_files
+    if prose_only or len(prose_files) >= 3:
+        files = prose_files
+    else:
+        files = prose_files + all_files
     return files[:max_files]
 
 

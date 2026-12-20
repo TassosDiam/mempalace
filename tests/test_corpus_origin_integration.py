@@ -672,6 +672,7 @@ def test_init_default_attempts_llm_provider(ai_dialogue_corpus: Path, tmp_path: 
 
     fake_provider = MagicMock()
     fake_provider.check_available.return_value = (True, "ok")
+    fake_provider.is_external_service = False  # the default: Ollama on localhost
     # refine_entities will run; mock the provider's classify so it returns
     # an empty classification list (no candidate reclassification happens).
     fake_provider.classify.return_value = MagicMock(text='{"classifications": []}')
@@ -729,6 +730,7 @@ def test_init_graceful_fallback_when_provider_unavailable(
     args = _init_args(ai_dialogue_corpus)
 
     fake_provider = MagicMock()
+    fake_provider.is_external_service = False  # the default: Ollama on localhost
     fake_provider.check_available.return_value = (False, "Ollama not reachable at localhost:11434")
 
     with (
@@ -786,6 +788,7 @@ def test_init_legacy_llm_flag_compatible(ai_dialogue_corpus: Path, tmp_path: Pat
 
     fake_provider = MagicMock()
     fake_provider.check_available.return_value = (True, "ok")
+    fake_provider.is_external_service = False  # the default: Ollama on localhost
     fake_provider.classify.return_value = MagicMock(text='{"classifications": []}')
 
     with (
@@ -827,6 +830,7 @@ def test_end_to_end_init_with_llm_separates_personas(ai_dialogue_corpus: Path, t
 
     fake_provider = MagicMock()
     fake_provider.check_available.return_value = (True, "ok")
+    fake_provider.is_external_service = False  # the default: Ollama on localhost
     # refine_entities classify call — return empty so the LLM doesn't
     # reclassify candidates; we just need it not to crash.
     fake_provider.classify.return_value = MagicMock(text='{"classifications": []}')
@@ -1169,6 +1173,7 @@ def test_integration_entities_json_includes_topics_excludes_personas(
 
     fake_provider = MagicMock()
     fake_provider.check_available.return_value = (True, "ok")
+    fake_provider.is_external_service = False  # the default: Ollama on localhost
     # llm_refine returns nothing (no reclassifications) — keeps test deterministic
     fake_provider.classify.return_value = MagicMock(text='{"classifications": []}')
 
@@ -1225,6 +1230,7 @@ def test_integration_add_to_known_entities_called_with_wing(
 
     fake_provider = MagicMock()
     fake_provider.check_available.return_value = (True, "ok")
+    fake_provider.is_external_service = False  # the default: Ollama on localhost
     fake_provider.classify.return_value = MagicMock(text='{"classifications": []}')
 
     fake_origin = CorpusOriginResult(
@@ -1751,6 +1757,8 @@ def test_init_prints_privacy_warning_when_provider_is_external(
         patch("mempalace.cli.get_provider", return_value=fake_provider),
         patch("mempalace.cli._maybe_run_mine_after_init"),
         patch("mempalace.room_detector_local.detect_rooms_local"),
+        # The question an external endpoint now always gets; the warning comes first.
+        patch("builtins.input", return_value="n"),
     ):
         cmd_init(args)
 
@@ -1830,13 +1838,12 @@ def test_init_no_privacy_warning_with_no_llm_flag(ai_dialogue_corpus: Path, tmp_
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# Consent gate for stray env-fallback API keys (issue #26).
+# Consent gate for an external endpoint (issue #26).
 #
 # The #1224 warning is informational — init keeps going. That's
 # "warning theater" if a user wasn't paying attention. #26 adds a
-# blocking [y/N] prompt when the api_key was acquired via env fallback
-# (OPENAI_API_KEY / ANTHROPIC_API_KEY) AND the endpoint is external.
-# Explicit --llm-api-key (api_key_source == "flag") = user opted in.
+# blocking [y/N] prompt when the endpoint is external, whatever the
+# source of the api_key: the environment, --llm-api-key, or none.
 # --accept-external-llm bypasses for CI / non-interactive.
 # ─────────────────────────────────────────────────────────────────────────
 
@@ -1929,12 +1936,12 @@ def test_init_consent_prompt_n_falls_back_to_heuristic(
     )
 
 
-def test_init_no_consent_prompt_when_api_key_from_flag(
+def test_init_consent_prompt_also_when_api_key_from_flag(
     ai_dialogue_corpus: Path, tmp_path: Path, capsys
 ):
-    """Explicit --llm-api-key means user already opted in. The consent
-    prompt MUST NOT fire when api_key_source == 'flag', even if the
-    endpoint is external."""
+    """A key passed with --llm-api-key says which key to use, not that the
+    folder may leave the machine: the prompt fires for an external endpoint
+    whatever the key's source, and a 'n' keeps the content local."""
     from mempalace.cli import cmd_init
 
     palace = tmp_path / "palace"
@@ -1942,7 +1949,7 @@ def test_init_no_consent_prompt_when_api_key_from_flag(
     fake_provider = MagicMock()
     fake_provider.check_available.return_value = (True, "ok")
     fake_provider.is_external_service = True
-    fake_provider.api_key_source = "flag"  # explicit flag = no gate
+    fake_provider.api_key_source = "flag"
     fake_provider.classify.return_value = MagicMock(text='{"classifications": []}')
 
     with (
@@ -1950,14 +1957,14 @@ def test_init_no_consent_prompt_when_api_key_from_flag(
         patch("mempalace.cli.get_provider", return_value=fake_provider),
         patch("mempalace.cli._maybe_run_mine_after_init"),
         patch("mempalace.room_detector_local.detect_rooms_local"),
-        patch("builtins.input") as mock_input,
+        patch("builtins.input", return_value="n") as mock_input,
     ):
         cmd_init(args)
 
-    assert not mock_input.called, (
-        "Explicit --llm-api-key (api_key_source='flag') must NOT trigger "
-        "the consent prompt. User already opted in by passing the flag."
+    assert mock_input.called, (
+        "Explicit --llm-api-key on an external endpoint must still trigger the consent prompt."
     )
+    assert not fake_provider.classify.called, "A 'n' must keep the content local."
 
 
 def test_init_accept_external_llm_flag_bypasses_consent_prompt(
