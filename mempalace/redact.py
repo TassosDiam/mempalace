@@ -2050,7 +2050,7 @@ _SECRET_NAME = re.compile(
 # The separator may be full-width (＝, ：) and the blanks around it any Unicode space.
 _SEP_BLANK = "[ \\t\u00a0\u2000-\u200a\u202f\u205f\u3000]"
 _KEY = re.compile(
-    r"(?<![\w.])(?P<name>[^\W\d][\w.\-]{0,80})(?:\\?[\"'])?"
+    r"(?<![\w.])(?P<name>[^\W\d][\w.\-]{0,80})(?:\\?[\"']|\*\*)?"
     rf"(?P<sep>{_SEP_BLANK}*[=:＝：]{_SEP_BLANK}*)"
 )
 _TIGHT_SEPS = ("=", "＝")
@@ -2265,7 +2265,34 @@ def _quoted(text: str, at: int):
 #   names a secret held elsewhere (!secret, !Ref, ...) with its argument. A block header after a tag
 #   ("!vault |") reads the block as "password: |" does;
 # - a type word alone, or followed by "|" or "=" (a union or a default), not by "!ngPassw0rd".
-_CONFIG_LEAD = re.compile(r"(?:[ \t]*(?:\d{1,6}(?:\t|→)|→|>))?[ \t]*(?:[-*][ \t]+)?[\"']?")
+# More shapes of the same line (2026-12-19 review, N23), each of which kept its value:
+# - the lead may hold a diff's "+" or "-", a comment mark ("#", ";", "//", and "--" as a diff mark
+#   before a list mark), a numbered item ("1.", "12)"), a bullet ("•", "+") and a bold label in
+#   Markdown, with the colon inside or outside the stars;
+# - a trailing comment is not a second pair: "password: x  # TODO: rotate" and "# see https://…"
+#   are read up to the comment, and the comment goes with a value that goes;
+# - a pair inside a YAML flow mapping after a key or a list mark ("db: {user: app, password: x}",
+#   "- {password: x}") is read up to its "," or "}" (_flow_pair_value); a line that starts with
+#   "{" is an object of code;
+# - code is what code writes: a member before "," or ";" only when code would write it
+#   (_code_member), so "My.Secret.Pass1," goes and "process.env.DB_PASSWORD," stays; and a call of
+#   one capitalised word on a number ("Summer(2026)") is not a call;
+# - on a comment line or after a bold label, a value that starts with two words of letters is
+#   prose ("# password: see the vault", "**Credentials:** use the admin account"), judged as a
+#   bare value after a key is: one word goes ("# password: x"), and so does a value with a digit,
+#   a symbol or a shell tail among its first two words ("x (old)", "x && echo ok"); a passphrase
+#   of plain words in a comment stays. After a bold label the same holds inside quotes
+#   ('**Credentials:** "use the admin account"'); a quoted value after a plain key or on a
+#   comment line is judged as before. On the local transcripts, every value these two shapes
+#   newly hid was prose.
+_LINE_PREFIX = (
+    r"(?:[ \t]*(?:\d{1,6}(?:\t|→)|→|>))?"  # a line number of the Read tool, the Bash arrow, a quote
+    r"[ \t]*(?:[+\-][ \t]*)?"  # a line of a diff
+    r"(?P<comment>(?:#+|;+|//+)[ \t]*)?"  # a comment
+)
+_LIST_MARK = r"(?:(?:[-*+•◦▪‣]|\d{1,3}[.)])[ \t]+)"  # a list or numbered item
+_LINE_MARKS = _LINE_PREFIX + _LIST_MARK + "?"
+_CONFIG_LEAD = re.compile(_LINE_MARKS + r"(?P<bold>\*\*)?[\"']?")
 _CONFIG_END = re.compile(r"[\r\n]|\\[nr\"]")
 _CONFIG_REACH = 64  # how far back a line may start: the lead is short
 _CONFIG_VALUE_REACH = 400
@@ -2276,8 +2303,50 @@ _CONFIG_CODE = re.compile(
     r"|SecretBytes)(?:[ \t]*[|=].*)?"
     r"|[A-Za-z_][\w.]*(?:\(.*\)|\[.*\])"  # a call or a subscript
 )
+_WORD_ON_NUMBER = re.compile(r"[A-Z][a-z]+[0-9]*(?:\([0-9]+\)|\[[0-9]+\])")  # "Summer(2026)"
 _CONFIG_COMMENT = re.compile(r"(?:#|//)(?:[ \t]|$)")
 _CONFIG_TAIL_COMMENT = re.compile(r"[ \t]+(?:#|//)")
+_BOLD_GAP = re.compile(rf"{_SEP_BLANK}*")
+_PROSE_WORD = r"[^\W\d_]+(?:['’\-][^\W\d_]+)*"  # "see", "per-audience", "don't"
+# The first word may be this module's placeholder: the bare-value rule hides only a prose value's
+# first word ("CorrectHorse battery"), and a second pass must read the result as prose again.
+_PROSE_START = re.compile(
+    rf"(?:{_PROSE_WORD}|{_PLACEHOLDER})[.,:;!?]?{_SEP_BLANK}+{_PROSE_WORD}(?:[.,:;!?]|(?!\S))"
+)
+# A member is code when it starts with an object code reads from (a known name or one letter), or
+# when its last name is written the way code writes names (with "_", in camelCase, in capitals) or
+# is a whole secret word in lower case ("result.token", "u1.password"). Dotted words are not
+# ("My.Secret.Pass1", "my.secret.pass", "My.Secret"). The same test keeps a member that ends its
+# line (N24). On the local transcripts, 8 of 13 newly hidden members before "," were of the two
+# shapes added after the first draft (a receiver outside the list, a whole secret word), and the
+# last one was "session.id,".
+_CODE_RECEIVERS = frozenset(
+    "self this cls super cfg conf config configs settings options opts args argv kwargs params"
+    " env environ process os sys request req res response ctx context app props state data body"
+    " form payload input values user auth credentials creds secrets vault session module exports"
+    " window global globalThis import".split()
+)
+_CAMEL_NAME = re.compile(r"[a-z][a-z0-9]*(?:[A-Z][a-z0-9]*)+")
+_CONSTANT_NAME = re.compile(r"[A-Z]{2,}")
+_SECRET_WORD = re.compile(r"[a-z]{5,}")  # and _SECRET_NAME: "token", "password", not "pass"
+# A pair inside a flow mapping of a config line: the head from the line's start to the key holds
+# the lead, then an outer key ("db: {") or a YAML list item ("- {"), "{" and items closed by ",";
+# an item holds no bracket, comma or backslash, except whole quoted strings and ${…} references.
+# The value runs to its "," or "}". A line that starts with "{" is an object of code (on the local
+# transcripts, "{ testPassword: PASSWORD }," in JavaScript), not YAML, so it is not read.
+_FLOW_REACH = 400
+_FLOW_ITEM = r"(?:[^{}\[\],\n\r\"'\\$]|\$\{[^{}\n\r]{0,200}\}|\$|\"[^\"\n\r\\]*\"|'[^'\n\r\\]*')*"
+_FLOW_HEAD = re.compile(
+    _LINE_PREFIX
+    + r"(?:"
+    + _LIST_MARK
+    + r"?[^\W\d][\w.\-]{0,80}[\"']?"
+    + rf"{_SEP_BLANK}*:{_SEP_BLANK}*|-[ \t]+)"
+    + r"\{(?:"
+    + _FLOW_ITEM
+    + r",)*[ \t]*"
+)
+_FLOW_VALUE = re.compile(r"(?:[^,{}\[\]\n\r\"'\\$]|\$\{[^{}\n\r]{0,200}\}|\$)*(?=[,}])")
 _YAML_PROPERTY = r"(?:&[^\s,\[\]{}]+|![^\s,\[\]{}]*)"
 _YAML_PROPERTIES = re.compile(rf"(?:{_YAML_PROPERTY}(?:[ \t]+|$))+")
 _YAML_ALIAS = re.compile(r"\*([^\s,\[\]{}]+)")
@@ -2360,31 +2429,66 @@ def _config_judge(text, key, line_start, at, bare, value, stop, anchors):
         # A closed bracket is a flow collection only when it holds a pair or an item separator:
         # "{get: vault}", not "{Summer2026xy}".
         or (head[0] + head[-1] in ("[]", "{}") and (":" in head or "," in head))
-        or _CONFIG_CODE.fullmatch(head)
-        or (bare != value and _DOTTED_IDENTIFIER.match(bare))
+        or (_CONFIG_CODE.fullmatch(head) and not _WORD_ON_NUMBER.fullmatch(head))
+        or (bare != value and _code_member(bare))
         or head.lower() == key.group("name").lower()
     ):
         return False
     return start, end
 
 
-def _config_line_value(text: str, key: re.Match, anchors: "_Anchors"):
-    """For a key that starts its line, with its value running to the line's end: the value's span,
-    or False to keep it. None when the line is not such a line."""
-    start = key.start()
-    lo = max(0, start - _CONFIG_REACH)
+def _code_member(value: str) -> bool:
+    """Whether a dotted name reads as a member that code reads (see _CODE_RECEIVERS)."""
+    if not _DOTTED_IDENTIFIER.match(value):
+        return False
+    first, last = value.split(".", 1)[0], value.rsplit(".", 1)[1]
+    return (
+        first in _CODE_RECEIVERS
+        or len(first) == 1
+        or "_" in last
+        or bool(_CAMEL_NAME.fullmatch(last) or _CONSTANT_NAME.fullmatch(last))
+        or bool(_SECRET_WORD.fullmatch(last) and _SECRET_NAME.search(last))
+    )
+
+
+def _reads_as_prose(value: str) -> bool:
+    """Whether a value starts with two words of letters, as prose does ("see the vault")."""
+    return _PROSE_START.match(value) is not None
+
+
+def _line_start(text: str, start: int, reach: int):
+    """Where the line holding ``start`` begins (after a raw or JSON-escaped line break), or None
+    when it begins more than ``reach`` characters back."""
+    lo = max(0, start - reach)
     head = text[lo:start]
     brk = max(head.rfind("\n"), head.rfind("\r"))
     esc = max(head.rfind("\\n"), head.rfind("\\r"))
     if brk == -1 and esc == -1:
-        if lo:
-            return None
-        line_start = 0
-    else:
-        line_start = lo + max(brk + 1, esc + 2 if esc != -1 else 0)
-    if not _CONFIG_LEAD.fullmatch(text, line_start, start):
+        return None if lo else 0
+    return lo + max(brk + 1, esc + 2 if esc != -1 else 0)
+
+
+def _config_line_value(text: str, key: re.Match, anchors: "_Anchors"):
+    """For a key that starts its line, with its value running to the line's end: the value's span,
+    or False to keep it. None when the line is not such a line."""
+    start = key.start()
+    line_start = _line_start(text, start, _CONFIG_REACH)
+    if line_start is None:
+        return None
+    lead = _CONFIG_LEAD.fullmatch(text, line_start, start)
+    if not lead:
         return None
     at = key.end()
+    if lead.group("bold") and text.startswith("**", at):
+        at = _BOLD_GAP.match(text, at + 2).end()  # "**Password:** x"
+        q = _quoted(text, at)
+        if q:
+            if _reads_as_prose(text[q[0] : q[1]]):
+                return None  # a quoted phrase: '**Credentials:** "use the admin account"'
+            verdict = _reference_verdict(text, *q)
+            return q if verdict is None else verdict
+        if q is False:
+            return None
     end = _CONFIG_END.search(text, at, at + _CONFIG_VALUE_REACH + 1)
     if end is None:
         if len(text) - at > _CONFIG_VALUE_REACH:
@@ -2394,9 +2498,38 @@ def _config_line_value(text: str, key: re.Match, anchors: "_Anchors"):
         stop = end.start()
     value = text[at:stop].rstrip(" \t\u00a0")
     bare = value.rstrip(",;")
-    if not bare or _CONFIG_PAIR.search(bare):
+    if not bare:
         return None
+    tail = _CONFIG_TAIL_COMMENT.search(bare)
+    head_end = tail.start() if tail else len(bare)
+    if _CONFIG_PAIR.search(bare, 0, head_end):
+        return None  # another pair before any comment: "password: x  token = y"
+    if (lead.group("comment") or lead.group("bold")) and _reads_as_prose(bare):
+        return None  # prose: "# password: see the vault", "**Credentials:** use the admin account"
     return _config_judge(text, key, line_start, at, bare, value, stop, anchors)
+
+
+def _flow_pair_value(text: str, key: re.Match, anchors: "_Anchors"):
+    """For a key inside a YAML flow mapping on a config line ("db: {user: app, password: x}"):
+    the value's span up to its "," or "}", or False to keep it. None when it is not such a pair."""
+    start = key.start()
+    if key.group("sep") in _TIGHT_SEPS or not (":" in key.group("sep") or "：" in key.group("sep")):
+        return None
+    line_start = _line_start(text, start, _FLOW_REACH)
+    if line_start is None or "{" not in text[line_start:start]:
+        return None
+    head = _FLOW_HEAD.fullmatch(text, line_start, start)
+    if not head:
+        return None
+    at = key.end()
+    v = _FLOW_VALUE.match(text, at, min(len(text), at + _CONFIG_VALUE_REACH + 1))
+    if v is None:
+        return None
+    bare = v.group(0).rstrip(" \t\u00a0")
+    if not bare or (head.group("comment") and _reads_as_prose(bare)):
+        return None
+    # The "," or "}" after the value reads as the "," after a member on a line of its own.
+    return _config_judge(text, key, line_start, at, bare, bare + ",", v.end(), anchors)
 
 
 def _value_span(text: str, key: re.Match, anchors: "_Anchors"):
@@ -2410,6 +2543,8 @@ def _value_span(text: str, key: re.Match, anchors: "_Anchors"):
     at = key.end()
     q = _quoted(text, at)
     if q:
+        if "**" in key.group(0) and _reads_as_prose(text[q[0] : q[1]]):
+            return None  # a quoted phrase after a bold label: '**Password**: "see the vault"'
         verdict = _reference_verdict(text, *q)
         return q if verdict is None else verdict or None
     if q is False:
@@ -2429,6 +2564,8 @@ def _value_span(text: str, key: re.Match, anchors: "_Anchors"):
     if (":" in key.group("sep") or "：" in key.group("sep")) and _BLOCK.match(text, at):
         return _block_span(text, key.start(), at)
     line = _config_line_value(text, key, anchors)
+    if line is None:
+        line = _flow_pair_value(text, key, anchors)
     if line is not None:
         return line or None
     v = _BARE_LOOSE.match(text, at)

@@ -1338,6 +1338,226 @@ def test_config_line_structure_scales_linearly():
     _scales_linearly(lambda n: "password: !!str " + "&a " * n, 200)
 
 
+# Config lines the first version of the rule did not read (2026-12-19 review, N23): a trailing
+# comment that holds "word:" or a URL read as a second pair; a commented-out line, a numbered or
+# bulleted item, a line of a diff and a bold label did not start the line the rule's way; a pair
+# inside a YAML flow mapping was not at the line's start at all; and a value with dots before a
+# "," or a call of one word on a number read as code.
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # The comment goes with the value, as it does after a plain comment.
+        ("DB_PASSWORD: mysecretpassword  # TODO: rotate", "DB_PASSWORD: [redacted assignment]"),
+        (
+            "password: mysecretpassword # see https://wiki.example.com/db",
+            "password: [redacted assignment]",
+        ),
+        ("  token: mysecretpassword  // note: old", "  token: [redacted assignment]"),
+        # Commented-out lines.
+        ("# password: mysecretpassword", "# password: [redacted assignment]"),
+        ("#password: mysecretpassword", "#password: [redacted assignment]"),
+        (
+            "    # POSTGRES_PASSWORD: mysecretpassword",
+            "    # POSTGRES_PASSWORD: [redacted assignment]",
+        ),
+        ("## password: mysecretpassword", "## password: [redacted assignment]"),
+        ("; password = mysecretpassword", "; password = [redacted assignment]"),
+        ("// password: mysecretpassword", "// password: [redacted assignment]"),
+        ("#   - password: mysecretpassword", "#   - password: [redacted assignment]"),
+        ("-- password: mysecretpassword", "-- password: [redacted assignment]"),
+        ("     12→# password: mysecretpassword", "     12→# password: [redacted assignment]"),
+        ("→ ; password = mysecretpassword", "→ ; password = [redacted assignment]"),
+        # Numbered and bulleted items.
+        # One word on a comment line goes, and so does a comment after it.
+        (
+            "# password: mysecretpassword  # old: rotate",
+            "# password: [redacted assignment]",
+        ),
+        ("1. password: mysecretpassword", "1. password: [redacted assignment]"),
+        ("12) password: mysecretpassword", "12) password: [redacted assignment]"),
+        ("• password: mysecretpassword", "• password: [redacted assignment]"),
+        ("+ password: mysecretpassword", "+ password: [redacted assignment]"),
+        # A line of a diff.
+        ("+POSTGRES_PASSWORD: mysecretpassword", "+POSTGRES_PASSWORD: [redacted assignment]"),
+        ("-POSTGRES_PASSWORD: mysecretpassword", "-POSTGRES_PASSWORD: [redacted assignment]"),
+        (
+            "+      POSTGRES_PASSWORD: mysecretpassword",
+            "+      POSTGRES_PASSWORD: [redacted assignment]",
+        ),
+        # A bold label in Markdown.
+        ("**Password:** mysecretpassword", "**Password:** [redacted assignment]"),
+        ("**Password**: mysecretpassword", "**Password**: [redacted assignment]"),
+        ("- **Password:** mysecretpassword", "- **Password:** [redacted assignment]"),
+        ('**Password:** "mysecretpassword"', '**Password:** "[redacted assignment]"'),
+        ('**Password**: "mysecretpassword"', '**Password**: "[redacted assignment]"'),
+        # A quoted value after a plain key or on a comment line is judged as before.
+        ('password: "correct horse battery"', 'password: "[redacted assignment]"'),
+        ('# password: "correct horse battery"', '# password: "[redacted assignment]"'),
+        # Several words go on a line that is neither a comment nor a bold label.
+        ("- password: correct horse battery", "- password: [redacted assignment]"),
+        ("1. password: correct horse battery", "1. password: [redacted assignment]"),
+        # On a comment line, two words of letters are judged as prose: a mixed one still goes.
+        ("# password: CorrectHorse battery", "# password: [redacted assignment] battery"),
+        # A value with a note or a shell tail is not prose.
+        ("# password: mysecret2 (old)", "# password: [redacted assignment]"),
+        ("# token: abc123 rotated", "# token: [redacted assignment]"),
+        ("**Password:** mysecretpassword (staging)", "**Password:** [redacted assignment]"),
+        ("# password: correcthorsebattery && echo ok", "# password: [redacted assignment]"),
+        # A pair inside a YAML flow mapping.
+        (
+            "db: {user: app, password: mysecretpassword}",
+            "db: {user: app, password: [redacted assignment]}",
+        ),
+        (
+            "environment: {POSTGRES_USER: app, POSTGRES_PASSWORD: mysecretpassword}",
+            "environment: {POSTGRES_USER: app, POSTGRES_PASSWORD: [redacted assignment]}",
+        ),
+        (
+            "- {name: db, password: mysecretpassword, port: 5432}",
+            "- {name: db, password: [redacted assignment], port: 5432}",
+        ),
+        ("db: { password: mysecretpassword }", "db: { password: [redacted assignment] }"),
+        (
+            "  - db: {user: app, password: mysecretpassword}",
+            "  - db: {user: app, password: [redacted assignment]}",
+        ),
+        ("  - {password: mysecretpassword}", "  - {password: [redacted assignment]}"),
+        ("+- {password: mysecretpassword}", "+- {password: [redacted assignment]}"),
+        (
+            "+  - db: {user: app, password: mysecretpassword}",
+            "+  - db: {user: app, password: [redacted assignment]}",
+        ),
+        (
+            "env: {USER: ${USER}, PASSWORD: mysecretpassword}",
+            "env: {USER: ${USER}, PASSWORD: [redacted assignment]}",
+        ),
+        (
+            'db: {user: "app", password: mysecretpassword}',
+            'db: {user: "app", password: [redacted assignment]}',
+        ),
+        (
+            "db: {password: mysecretpassword, token: mysecretpassword}",
+            "db: {password: [redacted assignment], token: [redacted assignment]}",
+        ),
+        (
+            "# db: {user: app, password: mysecretpassword}",
+            "# db: {user: app, password: [redacted assignment]}",
+        ),
+        # The same lines inside a raw JSONL string.
+        (
+            '{"stdout": "x\\n# password: mysecretpassword\\nuser: app"}',
+            '{"stdout": "x\\n# password: [redacted assignment]\\nuser: app"}',
+        ),
+        (
+            '{"stdout": "x\\ndb: {user: app, password: mysecretpassword}\\n"}',
+            '{"stdout": "x\\ndb: {user: app, password: [redacted assignment]}\\n"}',
+        ),
+    ],
+)
+def test_config_lines_of_more_shapes_are_read(text, expected):
+    assert _settled(text, skip_shapes=True) == expected
+
+
+@pytest.mark.parametrize(
+    "text, secret",
+    [
+        # A value that reads as code only at a glance: a call of one capitalised word on a number,
+        # dotted words that no code would write before a "," or a ";".
+        ("password: Summer(2026)", "Summer(2026)"),
+        ("password: Summer[2026]", "Summer[2026]"),
+        ("password: My.Secret.Pass1,", "My.Secret.Pass1"),
+        ("password: my.secret.pass,", "my.secret.pass"),
+        ("password: Hello.World;", "Hello.World"),
+        ("password: My.Secret,", "My.Secret"),
+        ("db: {password: My.Secret.Pass1}", "My.Secret.Pass1"),
+    ],
+)
+def test_a_config_line_value_that_only_looks_like_code_is_hidden(text, secret):
+    out = _settled(text, skip_shapes=True)
+    assert secret not in out and "[redacted assignment]" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Code stays: a member written the way code names things, before "," or ";".
+        "  password: process.env.DB_PASSWORD,",
+        "  password: this.password,",
+        "  password: user.password,",
+        "  token: config.apiKey,",
+        "  secret: settings.SECRET_KEY,",
+        "  password: self._password;",
+        "  password: u.password,",
+        "  password: u1.password,",
+        "  token: result.token,",
+        "  secret: record.secret;",
+        "  password: e.target,",
+        # One rule each: a receiver, "_", camelCase, capitals.
+        "  password: ctx.value,",
+        "  password: db.db_pass,",
+        "  token: db.authToken,",
+        "  password: db.PASSWORD,",
+        "  continuationToken: session.id,",
+        "  secret: session.key;",
+        "  auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },",
+        # Calls that are code: empty, dotted, with a name of code, quoted or lowercase.
+        "    password = getpass.getpass()",
+        "    password: secrets.token_hex(32)",
+        "    password: generate(16)",
+        '    password: env("DB_PASSWORD")',
+        "    token: token_hex(32)",
+        # References, types and placeholders, on the new shapes too.
+        "password: ${DB_PASSWORD}  # TODO: rotate",
+        "password: ${DB_PASSWORD} # see https://wiki.example.com/db",
+        "# password: str",
+        "// token: string;",
+        "# password: ${DB_PASSWORD}",
+        "1. password: <your password>",
+        "**Password:** ********",
+        "db: {user: app, password: ${DB_PASSWORD}}",
+        "db: {password: {get: vault}}",
+        # Not a config line: an object outside one, and prose after a lead.
+        "x = {password: pw}",
+        "const opts = {user: app, password: pw};",
+        # A flow mapping only after "key: {" or "- {": a line that starts with "{" is an object.
+        "{password: mysecretpassword}",
+        "  { adminPassword: PASSWORD },",
+        "+{password: mysecretpassword}",
+        "# {password: mysecretpassword}",
+        "-{password: mysecretpassword}",
+        # Several words on a comment line or after a bold label are prose.
+        "# password: see below",
+        "# password: shared service account in the team vault",
+        "// Reset-password: shared service + per-audience adapters.",
+        "; password = ask the admin",
+        "**Credentials:** use the admin account from the team vault",
+        "- **Password**: the one in the team vault",
+        '- **Credentials:** "use the admin account from the team vault" for staging',
+        '**Password**: "see the vault"',
+        "# db: {user: app, password: see the vault}",
+        "# see token: abc and more",
+        "1. The password: hunter in the docs is fake.",
+        "**Note:** the password: x is fake",
+        "The **Password:** hunter in the docs is fake.",
+    ],
+)
+def test_code_references_and_prose_on_the_new_config_shapes_stay(text):
+    assert redact(text, skip_shapes=True) == text
+
+
+def test_the_new_config_shapes_scale_linearly():
+    _scales_linearly(lambda n: "# password: x\n" * n, 2000)
+    _scales_linearly(lambda n: "**Password:** x\n" * n, 2000)
+    _scales_linearly(lambda n: "# password: see the vault\n" * n, 2000)
+    _scales_linearly(lambda n: "db: {" + "a: b, " * n + "password: x}", 2000)
+    _scales_linearly(lambda n: "db: {" + "password: x, " * n + "}", 2000)
+    _scales_linearly(lambda n: "{password: x, " * n, 2000)
+    _scales_linearly(lambda n: "password: x  # a: b" * n, 1000)
+    _scales_linearly(lambda n: "#" * n + " password: x", 2000)
+
+
 # ── Secrets after a command-line flag ────────────────────────────────────
 
 
