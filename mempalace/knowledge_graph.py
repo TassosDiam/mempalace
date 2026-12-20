@@ -65,6 +65,83 @@ def _redact_kg(kg, *values):
     return tuple(redact_private_text(v, config=cfg) if isinstance(v, str) else v for v in values)
 
 
+def _redact_keyed(**fields) -> dict:
+    """Each field as the MCP gate reads a tool argument of the same name: a path keeps a
+    directory named like a token and an id keeps its hex, but a key or a password in either is
+    still replaced; a field the gate does not list gets every rule."""
+    from .redact_gates import redact_value
+
+    return redact_value(fields)
+
+
+def _redact_properties(kg, properties):
+    """Entity properties at any depth: ``<private>`` spans and secrets in every string, then
+    each string by the rule of the key it sits under, as in a tool argument, so the value of a
+    ``password`` key is replaced whatever its shape."""
+    from .redact_gates import redact_value
+
+    cfg = getattr(kg, "_config", None)
+
+    def spans(value):
+        if isinstance(value, str):
+            return redact_private_text(value, config=cfg)
+        if isinstance(value, dict):
+            return {k: spans(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [spans(v) for v in value]
+        return value
+
+    return redact_value(spans(properties))
+
+
+def _redact_properties_text(kg, text: str) -> str:
+    """A stored ``properties`` column redacted as :func:`_redact_properties`; the same text when
+    nothing changed, and every rule on the whole text when it is not JSON."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return _redact_kg(kg, text)[0]
+    clean = _redact_properties(kg, value)
+    return text if clean == value else json.dumps(clean)
+
+
+# How each column of a stored row passes the detector on its way in, as add_entity and
+# add_triple store it. Names, a predicate and free text get <private> spans and every rule. A
+# path, an id or a date is read as the tool argument of the same name. Properties go by their
+# own keys. The ids are not listed: each is made from its row's names.
+_TEXT_COLUMNS = {
+    "entities": ("name", "type"),
+    "triples": ("predicate", "source_closet", "adapter_name"),
+}
+_KEYED_COLUMNS = {
+    "entities": ("created_at",),
+    "triples": (
+        "source_file",
+        "source_drawer_id",
+        "valid_from",
+        "valid_to",
+        "extracted_at",
+        "confidence",
+    ),
+}
+
+
+def _redacted_row(kg, table: str, row: dict) -> dict:
+    """A stored ``row`` of ``table`` with every column but its ids passed through the detector,
+    as the write methods store them; equal to ``row`` when the detector changes nothing."""
+    out = dict(row)
+    for col in _TEXT_COLUMNS[table]:
+        if col in out:
+            out[col] = _redact_kg(kg, out[col])[0]
+    out.update(_redact_keyed(**{c: out[c] for c in _KEYED_COLUMNS[table] if c in out}))
+    if table == "entities" and isinstance(out.get("properties"), str):
+        out["properties"] = _redact_properties_text(kg, out["properties"])
+    if table == "triples" and out.get("predicate") != row.get("predicate"):
+        # add_triple stores a predicate it redacted in the same form as any other.
+        out["predicate"] = out["predicate"].lower().replace(" ", "_")
+    return out
+
+
 DEFAULT_KG_PATH = paths.legacy_knowledge_graph_path()
 _MIN_ENTITY_CANDIDATE_LEN = 3
 
@@ -107,8 +184,14 @@ def _read_only(path: str) -> sqlite3.Connection:
     return conn
 
 
-def _import_graph_entities(source, target):
-    """Map source IDs by canonical name without following legacy lookup aliases."""
+def _import_graph_entities(source, target, kg):
+    """Map source IDs by canonical name without following legacy lookup aliases.
+
+    Each row passes the secret detector before it is matched, as ``add_entity`` would store it,
+    so a name that holds a secret is matched, stored and reported as its placeholder. ``shown``
+    maps each source ID to the one to report or build on: a name the detector changed gets the
+    ID of its redacted name, since the old one was made from the secret.
+    """
     names = {}
     occupied = {}
     for row in target.execute("SELECT id, name FROM entities"):
@@ -117,25 +200,30 @@ def _import_graph_entities(source, target):
     available = {r["name"] for r in source.execute("PRAGMA table_info(entities)")}
     columns = [c for c in KnowledgeGraph._REPLICATION_TABLES["entities"] if c in available]
     mapping = {}
-    counts = {"added": 0, "present": 0, "conflicts": []}
+    shown = {}
+    counts = {"added": 0, "present": 0, "conflicts": [], "redacted": 0}
     if "id" not in columns:
-        return mapping, counts
+        return mapping, shown, counts
     insert = (
         f"INSERT INTO entities ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})"
     )
     for record in source.execute(f"SELECT {', '.join(columns)} FROM entities"):
-        row = dict(record)
+        stored = dict(record)
+        row = _redacted_row(kg, "entities", stored)
+        source_id = stored["id"]
+        renamed = row.get("name") != stored.get("name")
+        shown[source_id] = entity_id_for_name(row["name"]) if renamed else source_id
         canonical = canonical_entity_name(row["name"])
         matches = names.get(canonical, [])
         if len(matches) == 1:
-            mapping[row["id"]] = matches[0]
+            mapping[source_id] = matches[0]
             counts["present"] += 1
             continue
         desired = entity_id_for_name(row["name"])
         if matches or desired in occupied:
             counts["conflicts"].append(
                 {
-                    "id": row["id"],
+                    "id": shown[source_id],
                     "name": row["name"],
                     "target_names": [occupied[eid] for eid in matches]
                     if matches
@@ -143,17 +231,18 @@ def _import_graph_entities(source, target):
                 }
             )
             continue
-        source_id = row["id"]
         row["id"] = desired
         if target.execute(insert, tuple(row[c] for c in columns)).rowcount != 1:
             raise sqlite3.IntegrityError(
-                f"knowledge graph import did not insert entity {source_id!r}"
+                f"knowledge graph import did not insert entity {shown[source_id]!r}"
             )
         mapping[source_id] = desired
         names[canonical] = [desired]
         occupied[desired] = row["name"]
         counts["added"] += 1
-    return mapping, counts
+        if any(row[c] != stored[c] for c in columns if c != "id"):
+            counts["redacted"] += 1
+    return mapping, shown, counts
 
 
 def import_graph_rows(source_path: str, target_path: str, apply: bool = False) -> dict:
@@ -170,6 +259,13 @@ def import_graph_rows(source_path: str, target_path: str, apply: bool = False) -
     the target and listed under ``id_conflicts``. With ``apply`` false the
     import runs against an in-memory snapshot: no stored facts change and a
     missing target is not created. The counts say what would be copied.
+
+    Every column copied passes the secret detector as ``add_entity`` and
+    ``add_triple`` store it, before anything is matched or reported, so an older
+    graph written without the detector brings no secret in. A fact whose names
+    or predicate the detector changed gets a new id, since the old one was made
+    from them. ``redacted`` counts the rows copied with text replaced. Without
+    the detector nothing is copied.
     """
     if paths.same_path(source_path, target_path):
         raise ValueError("the source and the target are the same knowledge graph")
@@ -198,7 +294,7 @@ def import_graph_rows(source_path: str, target_path: str, apply: bool = False) -
                 kg._init_db()
         target = kg._conn()
         target.execute("BEGIN IMMEDIATE")
-        entity_ids, counts["entities"] = _import_graph_entities(source, target)
+        entity_ids, shown, counts["entities"] = _import_graph_entities(source, target, kg)
         available = {r["name"] for r in source.execute("PRAGMA table_info(triples)")}
         cols = [c for c in KnowledgeGraph._REPLICATION_TABLES["triples"] if c in available]
         numbers = {
@@ -207,6 +303,7 @@ def import_graph_rows(source_path: str, target_path: str, apply: bool = False) -
             "conflicts": [],
             "id_conflicts": [],
             "entity_conflicts": [],
+            "redacted": 0,
         }
         counts["triples"] = numbers
         if "id" not in cols:
@@ -215,12 +312,27 @@ def import_graph_rows(source_path: str, target_path: str, apply: bool = False) -
             return counts
         insert = f"INSERT INTO triples ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})"
         for record in source.execute(f"SELECT {', '.join(cols)} FROM triples"):
-            row = dict(record)
-            if row["subject"] not in entity_ids or row["object"] not in entity_ids:
+            stored = dict(record)
+            row = _redacted_row(kg, "triples", stored)
+            sub, obj = stored["subject"], stored["object"]
+            if (
+                shown.get(sub, sub) != sub
+                or shown.get(obj, obj) != obj
+                or row["predicate"] != stored["predicate"]
+            ):
+                # The old id was made from the names the detector changed.
+                row["id"] = make_triple_id(
+                    entity_ids.get(sub, shown.get(sub, sub)),
+                    row["predicate"],
+                    entity_ids.get(obj, shown.get(obj, obj)),
+                    row.get("valid_from"),
+                    row.get("extracted_at") or "",
+                )
+            if sub not in entity_ids or obj not in entity_ids:
                 numbers["entity_conflicts"].append(row["id"])
                 continue
-            row["subject"] = entity_ids[row["subject"]]
-            row["object"] = entity_ids[row["object"]]
+            row["subject"] = entity_ids[sub]
+            row["object"] = entity_ids[obj]
             fact = (row["subject"], row["predicate"], row["object"])
             window = (row["valid_from"], row["valid_to"])
             if found(
@@ -257,6 +369,8 @@ def import_graph_rows(source_path: str, target_path: str, apply: bool = False) -
                     f"knowledge graph import did not insert fact {row['id']!r}"
                 )
             numbers["added"] += 1
+            if any(row[c] != stored[c] for c in cols if c not in ("subject", "object")):
+                numbers["redacted"] += 1
         if apply:
             target.commit()
     finally:
@@ -652,13 +766,11 @@ class KnowledgeGraph:
         ``unknown`` replaces the stored one, and properties merge key by key.
         A ``None`` value leaves the stored key as it is. A legacy row keeps
         its stored name: renaming it would change which spellings reach it.
+        The name, the type and the properties at any depth pass the secret
+        detector first.
         """
-        cfg = getattr(self, "_config", None)
-        name = redact_private_text(name, config=cfg)
-        clean_props = {
-            k: (redact_private_text(v, config=cfg) if isinstance(v, str) else v)
-            for k, v in (properties or {}).items()
-        }
+        name, entity_type = _redact_kg(self, name, entity_type)
+        clean_props = _redact_properties(self, properties or {})
         props = json.dumps(_drop_none(clean_props))
         with self._lock, self._write_txn() as conn:
             eid = self._resolve_entity_id(conn, name)
@@ -705,12 +817,13 @@ class KnowledgeGraph:
             add_triple("Alice", "worried_about", "Max injury", valid_from="2026-01-01")
         """
 
-        cfg = getattr(self, "_config", None)
-        subject = redact_private_text(subject, config=cfg)
-        obj = redact_private_text(obj, config=cfg)
-        if isinstance(source_closet, str):
-            source_closet = redact_private_text(source_closet, config=cfg)
-        (predicate,) = _redact_kg(self, predicate)
+        # Every text the fact carries passes the secret detector, its provenance too.
+        subject, obj, predicate, source_closet, adapter_name = _redact_kg(
+            self, subject, obj, predicate, source_closet, adapter_name
+        )
+        provenance = _redact_keyed(source_file=source_file, source_drawer_id=source_drawer_id)
+        source_file = provenance["source_file"]
+        source_drawer_id = provenance["source_drawer_id"]
 
         valid_from = sanitize_iso_temporal(valid_from, "valid_from")
         valid_to = sanitize_iso_temporal(valid_to, "valid_to")
@@ -1415,24 +1528,34 @@ class KnowledgeGraph:
         return [dict(row) | {"_rowid": row["rowid"]} for row in rows]
 
     @_sqlite_retry()
-    def apply_row(self, table: str, row: dict) -> None:
+    def apply_row(self, table: str, row: dict) -> bool:
         """Fold one replicated KG row in, keyed by id (INSERT OR REPLACE).
 
         REPLACE makes invalidations (valid_to updates) and entity edits
         converge on re-pull; rows are never deleted by replication.
+
+        A row the secret detector would change, in any column or id, is
+        refused whole: its ids are made from its names, so a rewritten row
+        would no longer match them, and a peer that sends it again must find
+        the row it sent. Returns True when the row was written and False when
+        it was refused, for the caller to count.
         """
         columns = self._REPLICATION_TABLES.get(table)
         if columns is None:
             raise ValueError(f"table must be one of {sorted(self._REPLICATION_TABLES)}")
         if not row.get("id"):
             raise ValueError("replicated row is missing 'id'")
-        values = [row.get(col) for col in columns]
+        picked = {col: row.get(col) for col in columns}
+        ids = [picked["id"]] + ([picked["subject"], picked["object"]] if table == "triples" else [])
+        if _redacted_row(self, table, picked) != picked or _redact_keyed(ids=ids)["ids"] != ids:
+            return False
         with self._lock, self._write_txn() as conn:
             conn.execute(
                 f"INSERT OR REPLACE INTO {table} ({', '.join(columns)}) "
                 f"VALUES ({', '.join('?' for _ in columns)})",
-                values,
+                list(picked.values()),
             )
+        return True
 
     @_sqlite_retry()
     def stats(self):

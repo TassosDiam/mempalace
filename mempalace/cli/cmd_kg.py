@@ -80,6 +80,7 @@ def cmd_kg(args):
 def _kg_import_legacy(args, config):
     """Copy another graph file's facts into this palace's own graph, on request only."""
     from ..knowledge_graph import import_graph_rows
+    from ..redact import SecretPatternsUnavailable, SecretRedactionFailed
 
     source = os.path.expanduser(args.source) if args.source else paths.legacy_knowledge_graph_path()
     target = os.path.join(config.palace_path, paths.KNOWLEDGE_GRAPH_FILENAME)
@@ -90,19 +91,35 @@ def _kg_import_legacy(args, config):
         print(f"  {source} is already this palace's knowledge graph.")
         sys.exit(1)
     apply = bool(getattr(args, "yes", False))
-    if apply:
-        # The same cross-process writer lock as normalize: a hub or another
-        # CLI must not write facts while rows are copied in.
-        with _repair_lock(config.palace_path):
-            counts = import_graph_rows(source, target, apply=True)
-    else:
-        counts = import_graph_rows(source, target)
+    # Every row passes the secret detector on its way in; without it nothing is copied.
+    try:
+        if apply:
+            # The same cross-process writer lock as normalize: a hub or another
+            # CLI must not write facts while rows are copied in.
+            with _repair_lock(config.palace_path):
+                counts = import_graph_rows(source, target, apply=True)
+        else:
+            counts = import_graph_rows(source, target)
+    except SecretRedactionFailed as exc:
+        print(f"mempalace: {exc}; nothing was copied", file=sys.stderr)
+        sys.exit(1)
+    except SecretPatternsUnavailable:
+        print(
+            "mempalace: secret redaction is unavailable (fix config.json); nothing was copied",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     verb = "Copied" if apply else "Would copy"
     for table, numbers in counts.items():
         print(
             f"  {verb} {numbers['added']} {table} from {source}; "
             f"{numbers['present']} already in {target} were kept as they are."
         )
+        if numbers["redacted"]:
+            print(
+                f"    {numbers['redacted']} of those {table} "
+                f"{'had' if apply else 'would have'} secrets replaced, as a new write would."
+            )
     entity_conflicts = counts["entities"]["conflicts"]
     if entity_conflicts:
         print(f"\n  {len(entity_conflicts)} entity conflict(s) require review:")

@@ -1,8 +1,8 @@
 """No fake secret fed into the palace is left in any file on disk.
 
 Each case runs one way content enters the palace (the miners, the MCP write
-tools, the hooks, the daemon, a hub, the Hermes provider, a source adapter, a
-peer) under a fresh HOME, then reads every file under that HOME, under the input
+tools, the hooks, the daemon, a hub, the Hermes provider, a source adapter, an
+older knowledge graph, a peer) under a fresh HOME, then reads every file under that HOME, under the input
 folder and under the HOME the suite set up in conftest, and looks for pieces of
 the fake secrets it fed in. The sweep does not need to know which stores exist:
 a file that holds a secret is found wherever it was written, including the
@@ -1028,6 +1028,30 @@ def _run_search_embedder(env: SweepEnv) -> None:
     assert len(received.read_bytes().splitlines()) > before
 
 
+def _run_kg_import_legacy(env: SweepEnv) -> None:
+    """``mempalace kg import-legacy``: an older graph, written before the detector ran, copied in.
+
+    The old file sits outside the swept folders, as a peer's disk does: it holds the secrets by
+    construction, and the command only reads it. A fact's id is made from its names, so the old
+    ids hold the secrets too.
+    """
+    from mempalace.knowledge_graph import KnowledgeGraph
+
+    c = env.canaries
+    legacy = env.root / "legacy" / "knowledge_graph.sqlite3"
+    with patch.dict(os.environ, {"MEMPALACE_REDACT_SECRETS": "false"}):
+        with KnowledgeGraph(db_path=str(legacy)) as kg:
+            kg.add_triple(
+                "staging deploy",
+                "uses " + c["github"].text,
+                c["aws"].text,
+                source_closet=c["loose"].text,
+            )
+            kg.add_triple(c["assignment"].text, "configures", "staging")
+            kg.add_entity("vault", "store", {"key": c["pem"].text, "note": c["env"].text})
+    _cli("kg", "import-legacy", "--from", str(legacy), "--yes")
+
+
 def _wire_sync(local, peer) -> dict:
     """One sync round local←peer, with the peer's HTTP answers served in this process."""
     from mempalace import logsync
@@ -1098,6 +1122,7 @@ PATHS = {
     "init": _run_init,
     "init_llm": _run_init_llm,
     "search_embedder": _run_search_embedder,
+    "kg_import_legacy": _run_kg_import_legacy,
     "peer_sync": _run_peer_sync,
 }
 

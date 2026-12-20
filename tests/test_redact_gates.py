@@ -787,6 +787,354 @@ def test_the_knowledge_graph_stores_no_secret_and_finds_its_facts_again(tmp_path
         assert value not in dump
 
 
+# ── The knowledge graph's write layer: every field, the legacy import, replication ──
+
+
+def _graph_text(db) -> str:
+    """Every row of a graph file, lower-cased, with its WAL folded in."""
+    import sqlite3
+
+    conn = sqlite3.connect(str(db))
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return "\n".join(conn.iterdump()).lower()
+    finally:
+        conn.close()
+
+
+def _needle(value: str) -> str:
+    """16 characters from the middle of ``value``, lower-cased. An id holds a name lower-cased,
+    with an underscore written as %5F, so the whole value would not be found there."""
+    mid = len(value) // 2
+    return value[mid - 8 : mid + 8].lower()
+
+
+def _found(text: str, *names: str) -> list:
+    return [name for name in names if _needle(FAKE[name]) in text]
+
+
+def test_every_text_field_of_a_fact_passes_the_detector(tmp_path):
+    from mempalace.knowledge_graph import KnowledgeGraph
+
+    db = tmp_path / "kg.sqlite3"
+    kept_path = "/home/u/My Work/Ab12Cd34Ef56Gh78Ij90Kl.md"
+    with KnowledgeGraph(db_path=str(db)) as kg:
+        kg.add_triple(
+            "staging deploy",
+            "uses",
+            "the vault",
+            source_closet=f"closet {FAKE['slack']}",
+            source_file=f"/home/u/{FAKE['github']}/notes.md",
+            source_drawer_id=f"drawer {FAKE['aws']}",
+            adapter_name=f"adapter {FAKE['anthropic']}",
+        )
+        kg.add_triple(
+            "staging deploy",
+            "reads",
+            "the notes",
+            source_file=kept_path,
+            source_drawer_id="Ab12Cd34Ef56Gh78Ij90Kl",
+        )
+        kept = kg._conn().execute(
+            "SELECT source_file, source_drawer_id FROM triples WHERE predicate = 'reads'"
+        )
+        kept = tuple(kept.fetchone())
+    assert _found(_graph_text(db), "slack", "github", "aws", "anthropic") == []
+    # A path and an id are read as the tool argument of the same name is: a name shaped like a
+    # token stays, or the provenance would point at nothing.
+    assert kept == (kept_path, "Ab12Cd34Ef56Gh78Ij90Kl")
+
+
+def test_an_entity_keeps_no_secret_in_its_type_or_its_nested_properties(tmp_path):
+    import json
+
+    from mempalace.knowledge_graph import KnowledgeGraph
+
+    db = tmp_path / "kg.sqlite3"
+    with KnowledgeGraph(db_path=str(db)) as kg:
+        kg.add_entity(
+            "vault",
+            f"store {FAKE['github']}",
+            {
+                "note": f"key {FAKE['aws']}",
+                "nested": {"password": "correct-horse-7", "keys": [FAKE["slack"]]},
+            },
+        )
+        (props,) = kg._conn().execute("SELECT properties FROM entities").fetchone()
+    assert _found(_graph_text(db), "github", "aws", "slack") == []
+    # A key that names a secret decides that its value is one, as in a tool argument.
+    assert json.loads(props)["nested"]["password"] == A
+
+
+def test_a_replicated_row_the_detector_would_change_is_refused_whole(tmp_path):
+    from mempalace.knowledge_graph import KnowledgeGraph
+
+    db = tmp_path / "kg.sqlite3"
+    with KnowledgeGraph(db_path=str(db)) as kg:
+        assert kg.apply_row("entities", {"id": "ops", "name": "ops"}) is True
+        fact = {"subject": "ops", "predicate": "holds", "object": "ops"}
+        assert kg.apply_row("triples", {**fact, "id": "t_ops_holds_ops_1"}) is True
+        refused = [
+            ("entities", {"id": "token", "name": f"token {FAKE['github']}"}),
+            ("entities", {"id": "vault", "name": "vault", "properties": f'{{"k": "{BARE}"}}'}),
+            ("triples", {**fact, "id": "t2", "predicate": f"uses {FAKE['aws']}"}),
+            ("triples", {**fact, "id": "t3", "source_file": f"/x/{FAKE['slack']}/notes.md"}),
+            ("triples", {**fact, "id": f"t_ops_{FAKE['anthropic']}"}),
+        ]
+        # Refused, not rewritten: an entity's id is made from its name and a fact's from its
+        # names, and a peer that sends the row again must find the same row.
+        assert [kg.apply_row(table, row) for table, row in refused] == [False] * len(refused)
+        conn = kg._conn()
+        stored = [
+            r[0] for r in conn.execute("SELECT id FROM entities UNION ALL SELECT id FROM triples")
+        ]
+    assert stored == ["ops", "t_ops_holds_ops_1"]
+    assert _found(_graph_text(db), "github", "aws", "slack", "anthropic") == []
+    assert _needle(BARE) not in _graph_text(db)
+
+
+def test_replication_writes_nothing_when_the_detector_cannot_load(tmp_path, _config):
+    from mempalace.knowledge_graph import KnowledgeGraph
+
+    (_config / "config.json").write_text('{"secret_patterns": ["("]}')
+    with KnowledgeGraph(db_path=str(tmp_path / "kg.sqlite3")) as kg:
+        with pytest.raises(SecretPatternsUnavailable):
+            kg.apply_row("entities", {"id": "ops", "name": "ops"})
+        assert kg._conn().execute("SELECT COUNT(*) FROM entities").fetchone()[0] == 0
+
+
+def _legacy_graph(path, monkeypatch) -> None:
+    """A graph written before the detector ran, or with it off: every value as it was typed,
+    and each fact's id made from those names."""
+    from mempalace.knowledge_graph import KnowledgeGraph
+
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "false")
+    with KnowledgeGraph(db_path=str(path)) as kg:
+        kg.add_triple(
+            f"token {FAKE['github']}",
+            "unlocks",
+            "staging deploy",
+            valid_from="2024-01-01",
+            source_file=f"/home/u/{FAKE['slack']}/notes.md",
+        )
+        kg.add_triple("staging deploy", f"signs with {FAKE['anthropic']}", "release")
+        kg.add_triple(
+            "ops", "rotated", f"key {FAKE['aws']}", valid_from="2023-01-01", valid_to="2024-01-01"
+        )
+        kg.add_triple("ops", "owns", "release")
+        kg.add_entity("vault", "store", {"note": f"key {FAKE['google']}"})
+    monkeypatch.delenv("MEMPALACE_REDACT_SECRETS")
+
+
+_LEGACY_SECRETS = ("github", "slack", "anthropic", "aws", "google")
+
+
+def test_import_legacy_stores_no_secret_and_finds_the_facts_again(tmp_path, monkeypatch):
+    from mempalace.knowledge_graph import KnowledgeGraph, import_graph_rows
+    from mempalace.redact_gates import redact_text
+
+    source = tmp_path / "legacy.sqlite3"
+    target = tmp_path / "palace" / "knowledge_graph.sqlite3"
+    _legacy_graph(source, monkeypatch)
+    # The old graph holds every one, in its names and in its fact ids, so a clean copy means something.
+    assert _found(_graph_text(source), *_LEGACY_SECRETS) == list(_LEGACY_SECRETS)
+
+    preview = import_graph_rows(str(source), str(target))
+    applied = import_graph_rows(str(source), str(target), apply=True)
+
+    assert _found(_graph_text(target), *_LEGACY_SECRETS) == []
+    assert applied == preview
+    assert (applied["entities"]["added"], applied["entities"]["redacted"]) == (6, 3)
+    assert (applied["triples"]["added"], applied["triples"]["redacted"]) == (4, 3)
+    token = redact_text(f"token {FAKE['github']}")
+    with KnowledgeGraph(db_path=str(target)) as kg:
+        # Stored as add_triple stores it, so the placeholder a query is redacted to finds it.
+        [fact] = kg.query_entity(token)
+        assert (fact["predicate"], fact["object"]) == ("unlocks", "staging deploy")
+        # The same fact written now is the one imported, not a second copy.
+        kg.add_triple(f"token {FAKE['github']}", "unlocks", "staging deploy")
+        assert len(kg.query_entity(token)) == 1
+    replay = import_graph_rows(str(source), str(target), apply=True)
+    assert (replay["triples"]["added"], replay["triples"]["present"]) == (0, 4)
+
+
+def test_import_legacy_rebuilds_only_the_ids_made_from_a_secret(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from mempalace.ids import make_triple_id
+    from mempalace.knowledge_graph import import_graph_rows
+
+    source = tmp_path / "legacy.sqlite3"
+    target = tmp_path / "target.sqlite3"
+    _legacy_graph(source, monkeypatch)
+    with closing(sqlite3.connect(source)) as conn:
+        old = dict(conn.execute("SELECT predicate, id FROM triples"))
+    import_graph_rows(str(source), str(target), apply=True)
+    with closing(sqlite3.connect(target)) as conn:
+        conn.row_factory = sqlite3.Row
+        new = {r["predicate"]: dict(r) for r in conn.execute("SELECT * FROM triples")}
+    # A fact with clean names keeps the id it had, so a later import still sees it as the same.
+    assert new["owns"]["id"] == old["owns"]
+    rebuilt = new["unlocks"]
+    assert rebuilt["id"] != old["unlocks"]
+    assert rebuilt["id"] == make_triple_id(
+        rebuilt["subject"],
+        "unlocks",
+        rebuilt["object"],
+        rebuilt["valid_from"],
+        rebuilt["extracted_at"],
+    )
+
+
+_ENTITY_COLUMNS = ("name", "type", "properties", "created_at")
+_FACT_COLUMNS = (
+    "predicate",
+    "source_closet",
+    "source_file",
+    "source_drawer_id",
+    "adapter_name",
+    "valid_from",
+    "valid_to",
+    "extracted_at",
+    "confidence",
+)
+
+
+@pytest.mark.parametrize(
+    "table, column",
+    [("entities", c) for c in _ENTITY_COLUMNS] + [("triples", c) for c in _FACT_COLUMNS],
+)
+def test_import_legacy_passes_every_column_it_copies_through_the_detector(tmp_path, table, column):
+    import json
+
+    from mempalace.knowledge_graph import KnowledgeGraph, import_graph_rows
+
+    source = tmp_path / "legacy.sqlite3"
+    target = tmp_path / "target.sqlite3"
+    value = f"note {FAKE['github']}"
+    if column == "properties":
+        value = json.dumps({"note": value})
+    with KnowledgeGraph(db_path=str(source)) as kg:
+        kg.add_triple("ops", "holds", "vault")
+        conn = kg._conn()
+        where = "id = 'ops'" if table == "entities" else "predicate = 'holds'"
+        conn.execute(f"UPDATE {table} SET {column} = ? WHERE {where}", (value,))
+        conn.commit()
+
+    counts = import_graph_rows(str(source), str(target), apply=True)
+
+    assert _found(_graph_text(target), "github") == []
+    assert counts[table]["added"] >= 1
+    assert counts[table]["redacted"] == 1
+
+
+def _import_cli(source, target, apply):
+    import argparse
+
+    from mempalace.cli import cmd_kg
+
+    cmd_kg(
+        argparse.Namespace(
+            kg_action="import-legacy", palace=str(target.parent), source=str(source), yes=apply
+        )
+    )
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_import_legacy_prints_no_secret(tmp_path, monkeypatch, capsys, apply):
+    from mempalace.knowledge_graph import KnowledgeGraph, legacy_entity_id
+    from mempalace.redact_gates import redact_text
+
+    source = tmp_path / "legacy.sqlite3"
+    target = tmp_path / "palace" / "knowledge_graph.sqlite3"
+    _legacy_graph(source, monkeypatch)
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "false")
+    with KnowledgeGraph(db_path=str(source)) as kg:
+        kg.add_triple(f"OBrien {FAKE['aws']}", "knows", "Paris")
+        kg.add_triple("ops", "uses", f"vault {FAKE['google']}")
+    monkeypatch.delenv("MEMPALACE_REDACT_SECRETS")
+    # The target holds a fact that differs from the old graph's, and an entity whose legacy id is
+    # the one the redacted "OBrien …" would take: a conflict and a fact that cannot be resolved,
+    # each printed with its name or id.
+    taken = "O'Brien " + redact_text(FAKE["aws"])
+    with KnowledgeGraph(db_path=str(target)) as kg:
+        kg.add_triple("ops", "uses", "the old vault")
+        conn = kg._conn()
+        conn.execute(
+            "INSERT INTO entities (id, name) VALUES (?, ?)", (legacy_entity_id(taken), taken)
+        )
+        conn.commit()
+
+    _import_cli(source, target, apply)
+
+    out = capsys.readouterr().out.lower()
+    assert _found(out, *_LEGACY_SECRETS) == []
+    assert "1 entity conflict(s)" in out
+    assert "1 fact(s) not copied because their entities could not be resolved" in out
+    assert "1 current fact(s) not copied" in out
+    assert "secrets replaced" in out
+    assert "[redacted aws hmac:" in out
+
+
+def test_an_imported_predicate_reads_as_add_triple_writes_it(tmp_path, monkeypatch):
+    from mempalace.knowledge_graph import KnowledgeGraph, import_graph_rows
+
+    source = tmp_path / "legacy.sqlite3"
+    target = tmp_path / "target.sqlite3"
+    # Lower case already, and its placeholder carries no hash: the case the old graph lost
+    # does not matter, so the imported fact and one written now must be the same fact.
+    predicate = "set DB_PASSWORD=" + "s3cr3t" + "passw0rd" + "x9q"
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "false")
+    with KnowledgeGraph(db_path=str(source)) as kg:
+        kg.add_triple("ops", predicate, "vault")
+    monkeypatch.delenv("MEMPALACE_REDACT_SECRETS")
+
+    import_graph_rows(str(source), str(target), apply=True)
+
+    with KnowledgeGraph(db_path=str(target)) as kg:
+        kg.add_triple("ops", predicate, "vault")
+        facts = kg.query_entity("ops")
+    assert [f["predicate"] for f in facts] == ["set_db_password=[redacted_assignment]"]
+
+
+def _crash_the_detector(monkeypatch) -> None:
+    from mempalace import redact as _redact
+
+    def fail(text, *args, **kwargs):
+        raise ValueError(f"could not scan {text!r}")
+
+    monkeypatch.setattr(_redact, "redact", fail)
+
+
+@pytest.mark.parametrize(
+    "broken, message",
+    [
+        ("config", "secret redaction is unavailable (fix config.json); nothing was copied"),
+        ("crash", "the secret detector raised ValueError; nothing was copied"),
+    ],
+)
+def test_import_legacy_copies_nothing_when_the_detector_cannot_run(
+    tmp_path, monkeypatch, capsys, _config, broken, message
+):
+    source = tmp_path / "legacy.sqlite3"
+    target = tmp_path / "palace" / "knowledge_graph.sqlite3"
+    _legacy_graph(source, monkeypatch)
+    if broken == "config":
+        (_config / "config.json").write_text('{"secret_patterns": ["("]}')
+    else:
+        _crash_the_detector(monkeypatch)
+
+    with pytest.raises(SystemExit) as exc:
+        _import_cli(source, target, apply=True)
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert message in err
+    assert _found(err.lower(), *_LEGACY_SECRETS) == []
+    assert not target.exists() or _found(_graph_text(target), *_LEGACY_SECRETS) == []
+
+
 def test_the_wal_line_holds_no_secret_and_keeps_its_lookup_keys(tmp_path, monkeypatch):
     import json
 
