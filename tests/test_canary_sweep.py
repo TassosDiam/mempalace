@@ -6,8 +6,10 @@ peer) under a fresh HOME, then reads every file under that HOME, under the input
 folder and under the HOME the suite set up in conftest, and looks for pieces of
 the fake secrets it fed in. The sweep does not need to know which stores exist:
 a file that holds a secret is found wherever it was written, including the
-``-wal`` file of a SQLite database. What leaves the machine (a hub, a peer) is
-written to a file under HOME by a stand-in, so the same sweep reads it.
+``-wal`` file of a SQLite database. What leaves the process (a hub, a peer, a
+model, an embedding endpoint) is written to a file under HOME by a stand-in, so
+the same sweep reads it, even text that is sent and never stored, such as a
+search query.
 
 A path that starts a child process (the hooks) has the child's command held and
 run in this process, in the order the children would have run.
@@ -38,9 +40,25 @@ from unittest.mock import patch
 import pytest
 from _mcp_server_helpers import _keep_server_command_line_state
 
+from mempalace import embedding as _embedding
+from mempalace.backends import chroma as _chroma, embedding_wrapper as _embedding_wrapper
+
 # The HOME conftest set up for the whole session. Some modules fix their paths
 # under it at import time, so it is swept too.
 _SESSION_HOME = os.environ.get("HOME", "")
+
+# The real embedding hooks, read at import, before conftest puts its stable test
+# function in their place for every test. The path that sends text to an embedding
+# endpoint puts them back.
+_REAL_EMBEDDING_HOOKS = (
+    (_embedding, "get_embedding_function", _embedding.get_embedding_function),
+    (
+        _chroma.ChromaBackend,
+        "_resolve_embedding_function",
+        _chroma.ChromaBackend.__dict__["_resolve_embedding_function"],
+    ),
+    (_embedding_wrapper, "_embed_texts", _embedding_wrapper._embed_texts),
+)
 
 _ALNUM = string.ascii_letters + string.digits
 _UPPER_DIGITS = string.ascii_uppercase + string.digits
@@ -953,6 +971,63 @@ def _run_init_llm(env: SweepEnv) -> None:
     assert len(received.read_bytes().splitlines()) >= 2
 
 
+def _run_search_embedder(env: SweepEnv) -> None:
+    """``mempalace search`` with an OpenAI-compatible embedding endpoint: a stand-in.
+
+    The stand-in appends every request body to a file under HOME, so every text that
+    reached the endpoint is swept like any stored file. A project holding the fake
+    secrets is mined through it, then the terminal search asks for them: the query
+    goes to the endpoint without being stored.
+    """
+    import hashlib
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    received = env.home / "embedding-host" / "received.jsonl"
+    received.parent.mkdir()
+
+    class Embeddings(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            with open(received, "ab") as fh:
+                fh.write(body + b"\n")
+            rows = [
+                {"index": i, "embedding": [1 + b for b in hashlib.sha256(text.encode()).digest()]}
+                for i, text in enumerate(json.loads(body)["input"])
+            ]
+            data = json.dumps({"data": rows}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Embeddings)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for owner, name, real in _REAL_EMBEDDING_HOOKS:
+        env.monkeypatch.setattr(owner, name, real)
+    env.monkeypatch.setattr(_embedding, "_EF_CACHE", {})
+    env.monkeypatch.setattr(_embedding, "_DIM_CACHE", {})
+    env.monkeypatch.setenv("MEMPALACE_EMBEDDING_MODEL", "openai-compat")
+    env.monkeypatch.setenv("MEMPALACE_EMBEDDING_API_URL", f"http://127.0.0.1:{server.server_port}")
+    env.monkeypatch.setenv("MEMPALACE_EMBEDDING_API_MODEL", "canary-embed")
+    try:
+        _run_project_mine(env)
+        before = len(received.read_bytes().splitlines())
+        # Every one-line canary, short enough that the query sanitizer keeps it whole.
+        c = env.canaries
+        one_line = ("github", "aws", "assignment", "loose", "env")
+        _cli("search", "which deploy uses " + " ".join(c[name].text for name in one_line))
+    finally:
+        server.shutdown()
+        server.server_close()
+    # The query reached the endpoint, so a clean sweep says what it carried.
+    assert len(received.read_bytes().splitlines()) > before
+
+
 def _wire_sync(local, peer) -> dict:
     """One sync round local←peer, with the peer's HTTP answers served in this process."""
     from mempalace import logsync
@@ -1022,6 +1097,7 @@ PATHS = {
     "compress": _run_compress,
     "init": _run_init,
     "init_llm": _run_init_llm,
+    "search_embedder": _run_search_embedder,
     "peer_sync": _run_peer_sync,
 }
 

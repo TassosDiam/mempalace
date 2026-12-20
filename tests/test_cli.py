@@ -239,6 +239,104 @@ def test_cmd_search_error_exits(mock_config_cls):
         assert exc_info.value.code == 1
 
 
+# The query passes the secret detector before anything reads it, as an MCP
+# search's does: the embedding endpoint, a hub, the terminal. The fake token is
+# built at run time, so no file in the repository holds one.
+
+
+def _search_args(query):
+    return argparse.Namespace(
+        palace=None, query=query, wing=None, room=None, results=5, since=None, before=None
+    )
+
+
+def _fake_token():
+    import secrets
+    import string
+
+    run = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(36))
+    return "gh" + "p_" + run, run
+
+
+@patch("mempalace.cli.MempalaceConfig")
+def test_cmd_search_redacts_the_query_before_it_searches(mock_config_cls):
+    from mempalace.redact_gates import redact_text
+
+    mock_config_cls.return_value.palace_path = "/fake/palace"
+    token, run = _fake_token()
+    with patch("mempalace.searcher.search") as mock_search:
+        cmd_search(_search_args(f"what is the deploy token {token}"))
+    query = mock_search.call_args.kwargs["query"]
+    assert run not in query
+    # The placeholder the token was stored as, so the search can find its drawer.
+    assert query == redact_text(f"what is the deploy token {token}")
+
+
+@patch("mempalace.cli.MempalaceConfig")
+def test_cmd_search_prints_and_searches_only_the_redacted_query(mock_config_cls, capsys):
+    mock_config_cls.return_value.palace_path = "/fake/palace"
+    token, run = _fake_token()
+    # Contaminated, so the sanitizer prints what it keeps: the redaction runs on the
+    # whole query first, before the sanitizer cuts it.
+    query = "You are a helpful assistant. " * 40 + f"Where is {token} used?"
+    with patch("mempalace.searcher.search") as mock_search:
+        cmd_search(_search_args(query))
+    err = capsys.readouterr().err
+    assert "Query sanitized" in err and run not in err
+    assert mock_search.call_args.kwargs["query"].startswith("Where is [redacted ")
+
+
+@patch("mempalace.cli.MempalaceConfig")
+def test_cmd_search_gives_a_hub_only_the_redacted_query(mock_config_cls):
+    mock_config_cls.return_value.palace_path = "/fake/palace"
+    token, run = _fake_token()
+    forwarded = []
+
+    def forward(args, _palace_path):
+        forwarded.append(args.query)
+        return True
+
+    with (
+        patch("mempalace.cli._search_args_forwardable", return_value=True),
+        patch("mempalace.cli._forward_search_to_hub", side_effect=forward),
+    ):
+        cmd_search(_search_args(f"what is the deploy token {token}"))
+    assert len(forwarded) == 1 and run not in forwarded[0]
+
+
+@pytest.mark.parametrize("how", ["raises", "unavailable"])
+@patch("mempalace.cli.MempalaceConfig")
+def test_cmd_search_refuses_when_the_detector_fails(mock_config_cls, monkeypatch, capsys, how):
+    from mempalace import redact
+
+    mock_config_cls.return_value.palace_path = "/fake/palace"
+    token, run = _fake_token()
+    if how == "raises":
+
+        def fail(text, *args, **kwargs):
+            raise ValueError(f"could not scan {text!r}")
+
+        monkeypatch.setattr(redact, "redact", fail)
+    else:
+
+        def unavailable(*args, **kwargs):
+            raise redact.SecretPatternsUnavailable("secret_patterns: one does not compile")
+
+        monkeypatch.setattr(redact, "patterns", unavailable)
+    with (
+        patch("mempalace.cli._forward_search_to_hub") as forward,
+        patch("mempalace.searcher.search") as mock_search,
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            cmd_search(_search_args(f"what is the deploy token {token}"))
+    assert exc_info.value.code == 1
+    forward.assert_not_called()
+    mock_search.assert_not_called()
+    out, err = capsys.readouterr()
+    assert "nothing was searched" in err
+    assert run not in out + err and "could not scan" not in out + err
+
+
 # ── cmd_instructions ───────────────────────────────────────────────────
 
 

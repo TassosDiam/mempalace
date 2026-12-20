@@ -7,6 +7,8 @@ endpoint settings. No server required — ``llm_client``'s ``urlopen`` is mocked
 """
 
 import json
+import secrets
+import string
 
 import pytest
 
@@ -170,6 +172,114 @@ def test_raises_on_transport_error(monkeypatch):
     ef = embedding.OpenAICompatEmbeddingFunction("http://127.0.0.1", "m")
     with pytest.raises(RuntimeError, match="failed"):
         ef(["a"])
+
+
+# ── What the endpoint is sent ─────────────────────────────────────────────
+#
+# Every text the endpoint embeds (documents, search queries, the dimension
+# probe's word) passes the secret detector first, whatever the endpoint, so a
+# caller that does not redact cannot send a secret. The fake secrets are built
+# at run time, so no file in the repository holds one.
+
+
+def _fake_secrets() -> tuple[str, str, str, str]:
+    """A GitHub token and an AWS key id, each with the random run that gives it away."""
+    token_run = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(36))
+    aws_run = "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(16))
+    return "gh" + "p_" + token_run, token_run, "AK" + "IA" + aws_run, aws_run
+
+
+def _sent_texts(captured) -> list:
+    return [text for req in captured for text in json.loads(req.data)["input"]]
+
+
+@pytest.mark.parametrize("url", ["https://api.example.com/v1", "http://127.0.0.1:8420"])
+def test_secrets_are_redacted_before_they_are_sent(monkeypatch, url):
+    token, token_run, aws, aws_run = _fake_secrets()
+    captured = []
+    monkeypatch.setattr("mempalace.llm_client.urlopen", _fake_urlopen(captured=captured))
+    ef = embedding.OpenAICompatEmbeddingFunction(url, "m")
+
+    out = ef([f"deploy with {token}", "plain notes", f"the key id is {aws}"])
+
+    assert len(out) == 3
+    sent = _sent_texts(captured)
+    assert token_run not in "\n".join(sent) and aws_run not in "\n".join(sent)
+    assert sent[0].startswith("deploy with [redacted ")
+    assert sent[1] == "plain notes"
+    assert sent[2].startswith("the key id is [redacted ")
+
+
+def test_a_search_query_is_redacted_before_it_is_sent(monkeypatch):
+    token, token_run, _aws, _aws_run = _fake_secrets()
+    captured = []
+    monkeypatch.setattr("mempalace.llm_client.urlopen", _fake_urlopen(captured=captured))
+    ef = embedding.OpenAICompatEmbeddingFunction("https://api.example.com/v1", "m")
+
+    ef.embed_query([f"what is the deploy token {token}"])
+
+    (sent,) = _sent_texts(captured)
+    assert token_run not in sent
+    assert sent.startswith("what is the deploy token [redacted ")
+
+
+def test_text_stored_redacted_is_sent_as_stored(monkeypatch):
+    from mempalace.redact_gates import redact_text
+
+    token, _run, _aws, _aws_run = _fake_secrets()
+    stored = redact_text(f"deploy with {token}")
+    captured = []
+    monkeypatch.setattr("mempalace.llm_client.urlopen", _fake_urlopen(captured=captured))
+
+    embedding.OpenAICompatEmbeddingFunction("https://api.example.com/v1", "m")([stored])
+
+    # A drawer's vector is the vector of the text the drawer holds.
+    assert _sent_texts(captured) == [stored]
+
+
+def _break_detector(monkeypatch, how: str) -> None:
+    from mempalace import redact
+
+    if how == "raises":
+
+        def fail(text, *args, **kwargs):
+            raise ValueError(f"could not scan {text!r}")
+
+        monkeypatch.setattr(redact, "redact", fail)
+    else:
+
+        def unavailable(*args, **kwargs):
+            raise redact.SecretPatternsUnavailable("secret_patterns: one does not compile")
+
+        monkeypatch.setattr(redact, "patterns", unavailable)
+
+
+@pytest.mark.parametrize("how", ["raises", "unavailable"])
+def test_nothing_is_sent_when_the_detector_fails(monkeypatch, how):
+    from mempalace.redact import SecretPatternsUnavailable
+
+    token, token_run, _aws, _aws_run = _fake_secrets()
+    captured = []
+    monkeypatch.setattr("mempalace.llm_client.urlopen", _fake_urlopen(captured=captured))
+    ef = embedding.OpenAICompatEmbeddingFunction("https://api.example.com/v1", "m")
+    _break_detector(monkeypatch, how)
+
+    with pytest.raises(SecretPatternsUnavailable) as excinfo:
+        ef([f"deploy with {token}"])
+
+    assert captured == []
+    assert token_run not in str(excinfo.value)
+
+
+def test_with_redaction_off_the_text_is_sent_as_it_is(monkeypatch):
+    token, _run, _aws, _aws_run = _fake_secrets()
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "0")
+    captured = []
+    monkeypatch.setattr("mempalace.llm_client.urlopen", _fake_urlopen(captured=captured))
+
+    embedding.OpenAICompatEmbeddingFunction("https://api.example.com/v1", "m")([token])
+
+    assert _sent_texts(captured) == [token]
 
 
 # ── get_embedding_function selection branch ───────────────────────────────

@@ -5,8 +5,24 @@ if __name__ != "mempalace.cli":
 
 def cmd_search(args):
     from ..query_sanitizer import sanitize_query, sanitizer_report
+    from ..redact import SecretPatternsUnavailable, SecretRedactionFailed
+    from ..redact_gates import redact_text
 
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
+    # The whole query passes the secret detector before anything reads it (the
+    # sanitizer, a hub, the embedding endpoint, the terminal), as an MCP search's
+    # does, so a secret in it matches the placeholder it was stored as.
+    try:
+        args.query = redact_text(args.query)
+    except SecretRedactionFailed as exc:
+        print(f"mempalace: {exc}; nothing was searched", file=sys.stderr)
+        sys.exit(1)
+    except SecretPatternsUnavailable:
+        print(
+            "mempalace: secret redaction is unavailable (fix config.json); nothing was searched",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     report = sanitizer_report(sanitize_query(args.query))
     if report:
         args.query = report["clean_query"]

@@ -18,6 +18,10 @@ which every door that runs an MCP tool goes through (:func:`redact_tool_argument
 are the knowledge graph's writes, the WAL, the revision journal, the logstream, the daemon's job
 queue and tunnel labels, each calling :func:`redact_text` or :func:`redact_value`.
 
+Text that is sent and never stored needs a gate of its own, since no store gate sees it: the
+excerpts ``init`` gives its model, the terminal ``search`` query, and every text the
+OpenAI-compatible embedding function sends to its endpoint, whoever passed it.
+
 Values are judged by the key they sit under (:data:`LOOKUP_KEYS`, :data:`PATH_KEYS`), one table
 for drawer metadata, tool arguments, WAL lines, logstream metadata and the daemon's queue, so a
 filter redacted on the way in matches what was stored.

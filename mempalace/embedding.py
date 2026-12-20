@@ -1035,7 +1035,8 @@ class OpenAICompatEmbeddingFunction:
     the same dimension is therefore accepted silently; run ``mempalace
     repair rebuild-index`` yourself after changing the model or endpoint.
     (Recording the endpoint model in the identity is follow-up item D.)
-    stdlib ``urllib`` only, no new dependency.
+    Every text it sends has passed the secret detector
+    (:mod:`mempalace.redact_gates`). stdlib ``urllib`` only, no new dependency.
     """
 
     def __init__(self, base_url: str, model: str, api_key: Optional[str] = None):
@@ -1064,6 +1065,7 @@ class OpenAICompatEmbeddingFunction:
 
     def __call__(self, input):  # noqa: A002 — ChromaDB EF protocol uses `input`
         from mempalace.llm_client import LLMError, post_json
+        from mempalace.redact_gates import redact_documents
 
         # Some hosted (Cloudflare-fronted) endpoints 403 the default
         # ``Python-urllib`` User-Agent — send our own.
@@ -1072,7 +1074,12 @@ class OpenAICompatEmbeddingFunction:
             headers["Authorization"] = f"Bearer {self._api_key}"
 
         out: list = []
-        texts = as_text_batch(input)
+        # Every text passes the secret detector before it is sent, whatever the
+        # endpoint, so no caller can send a secret by not redacting it first: a
+        # search query loses its secrets here, and stored text comes back as
+        # stored, since a placeholder is never matched again. When the detector
+        # cannot run, this raises SecretPatternsUnavailable and nothing is sent.
+        texts = redact_documents(as_text_batch(input))
         for start in range(0, len(texts), _EF_API_BATCH):
             batch = texts[start : start + _EF_API_BATCH]
             # encoding_format=float is explicit so a server that defaults to
