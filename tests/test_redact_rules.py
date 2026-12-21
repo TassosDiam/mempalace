@@ -1805,6 +1805,282 @@ def test_flag_values_scale_linearly():
     _scales_linearly(lambda n: "htpasswd -" + "b" * n, 1000)
 
 
+# A command reads to its end, not to the first "&", ";" or "|" in its quotes, and over the lines a
+# trailing "\" continues; more commands know their password flags; htpasswd takes its words by
+# position whatever the order of its flags; a word that starts with "$" is judged as a config line
+# judges it, so only a whole reference stays (2026-12-19 review, N22).
+_PW = "hunter2pass"
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        # The end of the command, past quotes and continued lines.
+        'curl "https://api.example.com/v1/items?a=1&b=2" -u admin:{v}',
+        "curl -s -H 'Accept: text/html;q=0.9' -u admin:{v} https://x.example.com",
+        "curl -X POST -d '" + "x" * 320 + "' -u admin:{v} https://x.example.com",
+        'mysql -h db -e "select 1; select 2" -p{v}',
+        "openssl enc -aes-256-cbc -in 'a&b.txt' -k {v}",
+        "curl -X POST https://api.example.com/v1 \\\n  -H 'Content-Type: application/json' \\\n"
+        "  -u admin:{v}",
+        "curl -X POST https://api.example.com/v1 \\\r\n  -u admin:{v}",
+        # A raw JSONL line: quotes are \", a continued line is \\ then \n.
+        '{{\\"command\\": \\"curl \\\\\\"https://x.example.com/?a=1&b=2\\\\\\" -u admin:{v}\\"}}',
+        '{{\\"command\\": \\"curl -X POST https://x.example.com \\\\\\n  -u admin:{v}\\"}}',
+        # Another command's word in an argument does not end the command.
+        "curl -o mysql.tar.gz -u admin:{v} https://x.example.com/dump",
+        "curl -o backup.zip -u admin:{v} https://x.example.com/backup",
+        # Commands the table did not know.
+        "mongosh -u admin -p {v} --host db",
+        "mongodump --host db -u admin -p {v} --out dump",
+        "ldapsearch -x -D cn=admin -w {v} -b dc=example",
+        "ldapmodify -D cn=admin,dc=example -w {v} -f change.ldif",
+        "unzip -P {v} archive.zip",
+        "zip -P {v} -r out.zip dir",
+        "7z x -p{v} archive.7z",
+        "curl -U proxy:{v} -x http://proxy:3128 https://x.example.com",
+        "curl --user=admin:{v} https://api.example.com/v1",
+        "http -a admin:{v} https://api.example.com",
+        "https --auth admin:{v} api.example.com/v1/me",
+        "http --auth=admin:{v} https://api.example.com",
+        "rabbitmqctl add_user app {v}",
+        "rabbitmqctl -n rabbit@host change_password app '{v}'",
+        "smbclient //srv/share -U me%{v}",
+        "rpcclient -U me%{v} 10.0.0.5",
+        # An argument list, as code or JSON writes a command.
+        "subprocess.run(['mysql', '--password', '{v}'])",
+        '["deploy", "--api-key", "{v}", "--env", "prod"]',
+        '{{\\"args\\": [\\"vault\\", \\"--token\\", \\"{v}\\"]}}',
+        # htpasswd: flags in any order, -C takes a number, -n has no file.
+        "htpasswd -c -b .htpasswd admin {v}",
+        "htpasswd -b -c .htpasswd admin {v}",
+        "htpasswd -B -C 10 -b .htpasswd admin {v}",
+        "htpasswd -bBC 12 /etc/nginx/.htpasswd admin {v}",
+        "htpasswd -n -b admin {v}",
+        "htpasswd -b -n admin {v} > out.txt",
+        'htpasswd -cb "/srv/my site/.htpasswd" admin {v}',
+    ],
+)
+def test_a_secret_flag_is_read_to_the_end_of_its_command(template):
+    out = _settled(template.format(v=_PW), skip_shapes=True)
+    assert _PW not in out and "[redacted assignment]" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "curl -u admin:{v} -U proxy:{w} -x http://proxy:3128 https://x.example.com",
+        "ldappasswd -D cn=admin -w {v} -a {w} -s {x} uid=me,dc=example",
+    ],
+)
+def test_a_command_with_several_password_flags_loses_each(text):
+    values = ("hunter2pass", "s3condPass9", "th1rdPassX")
+    out = _settled(text.format(v=values[0], w=values[1], x=values[2]), skip_shapes=True)
+    assert not any(v in out for v in values)
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "htpasswd -b -c .htpasswd admin hunter2pass",
+            "htpasswd -b -c .htpasswd admin [redacted assignment]",
+        ),
+        (
+            "htpasswd -B -C 10 -b .htpasswd admin hunter2pass",
+            "htpasswd -B -C 10 -b .htpasswd admin [redacted assignment]",
+        ),
+        ("htpasswd -nb admin hunter2pass", "htpasswd -nb admin [redacted assignment]"),
+        (
+            "rabbitmqctl add_user app hunter2pass",
+            "rabbitmqctl add_user app [redacted assignment]",
+        ),
+        (
+            "smbclient //srv/share -U me%hunter2pass",
+            "smbclient //srv/share -U me%[redacted assignment]",
+        ),
+        (
+            "tool --token ${API_X:-hunter2pass}",
+            "tool --token ${API_X:-[redacted assignment]}",
+        ),
+        (
+            'tool --token "${API_X:-hunter2pass}"',
+            'tool --token "${API_X:-[redacted assignment]}"',
+        ),
+        (
+            "curl -u admin:${PASS:-hunter2pass} https://x.example.com",
+            "curl -u admin:${PASS:-[redacted assignment]} https://x.example.com",
+        ),
+        (
+            "curl -u admin:${API_X:-hunter2pass} https://x.example.com",
+            "curl -u admin:${API_X:-[redacted assignment]} https://x.example.com",
+        ),
+        (
+            "smbclient //srv/share -U me%${API_X:-hunter2pass}",
+            "smbclient //srv/share -U me%${API_X:-[redacted assignment]}",
+        ),
+        # A password quoted after its separator, plain or in a raw JSONL line.
+        (
+            'curl -u admin:"hunter2pass" https://x.example.com',
+            'curl -u admin:"[redacted assignment]" https://x.example.com',
+        ),
+        (
+            '{"command": "curl -u admin:\\"hunter2pass\\" https://x.example.com"}',
+            '{"command": "curl -u admin:\\"[redacted assignment]\\" https://x.example.com"}',
+        ),
+        # A bare item of a list that is not code (a YAML flow sequence takes it as a string).
+        ('args: ["--password", Xk9mQ2vR7tLp]', 'args: ["--password", [redacted assignment]]'),
+        (
+            "subprocess.run(['mysql', '--password', n4tT-dofgEn1v0oaA3OR])",
+            "subprocess.run(['mysql', '--password', [redacted assignment]])",
+        ),
+        (
+            "subprocess.run(['mysql', '--password', Xk9mQ_=2vR7tLp])",
+            "subprocess.run(['mysql', '--password', [redacted assignment]])",
+        ),
+        (
+            'args: ["--token", ${DEPLOY_TOKEN:-Xk9mQ2vR7tLp}]',
+            'args: ["--token", ${DEPLOY_TOKEN:-[redacted assignment]}]',
+        ),
+        # A list written one item to a line, plain or in a raw JSONL line.
+        (
+            '"args": [\n    "--password",\n    "hunter2pass"\n]',
+            '"args": [\n    "--password",\n    "[redacted assignment]"\n]',
+        ),
+        (
+            '{"content": "\\"args\\": [\\n    \\"--password\\",\\n    \\"hunter2pass\\"\\n]"}',
+            '{"content": "\\"args\\": [\\n    \\"--password\\",\\n    \\"[redacted assignment]\\"\\n]"}',
+        ),
+    ],
+)
+def test_only_the_password_of_a_command_is_replaced(text, expected):
+    assert _settled(text, skip_shapes=True) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "mysql --password $tr0ngPass1 -h db",
+        "tool --password ${PREFIX}Sup3rS3cret9",
+        'tool --password "$tr0ngPass1"',
+        "tool --password '$tr0ngPass1'",
+        "sshpass -p $tr0ngPass1 ssh me@host",
+        "mysql -uroot -p$tr0ngPass1 shop",
+        "curl -u admin:$tr0ngPass1 https://x.example.com",
+        "curl -u admin:${PREFIX}Sup3rS3cret9 https://x.example.com",
+        "subprocess.run(['mysql', '--password', '$tr0ngPass1'])",
+        # One segment under "/" is not a path a flag names.
+        "tool --password /tr0ngPass1",
+    ],
+)
+def test_a_flag_value_that_only_starts_with_a_dollar_is_hidden(text):
+    out = _settled(text, skip_shapes=True)
+    assert "tr0ngPass1" not in out and "Sup3rS3cret9" not in out
+    assert "[redacted assignment]" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A whole reference, or a default that names nothing to hide.
+        "tool --token ${TOKEN:-}",
+        "tool --token ${API_X:-$FALLBACK}",
+        'mysql --password "${DB_PASSWORD}" -h db',
+        "deploy --token ${{ secrets.DEPLOY_TOKEN }}",
+        'curl -u "$API_USER:$API_PASS" https://x.example.com',
+        "curl -u admin:$API_PASS https://x.example.com",
+        "curl -u admin:${API_PASS} https://x.example.com",
+        'curl -u admin:"$API_PASS" https://x.example.com',
+        'curl -u admin:"" https://x.example.com',
+        'sshpass -p "$SSHPASS" ssh me@host',
+        "['mysql', '--password', '$DB_PASSWORD']",
+        # Escaped once for an inner shell, which reads the reference.
+        "docker exec db sh -c \"mysql -uroot -p\\$MYSQL_ROOT_PASSWORD -e 'show databases'\"",
+        'ssh host "curl -u admin:\\$API_PASS https://x.example.com"',
+        # Flags that prompt for the password, or take none.
+        "mongosh -u admin -p --host db",
+        "ldapsearch -x -W -D cn=admin -b dc=example",
+        "7z a -p archive.7z dir",
+        "unzip -l archive.zip",
+        "http -a admin https://api.example.com",
+        "http GET https://api.example.com/v1 Accept:application/json",
+        "smbclient //srv/share -U me",
+        "rabbitmqctl list_users",
+        "htpasswd -c .htpasswd admin",
+        "htpasswd -D .htpasswd admin",
+        "htpasswd -nB admin",
+        "sudo htpasswd -c /etc/nginx/.htpasswd admin 2>&1",
+        "['git', '--token-file', '/run/token']",
+        # An argument list whose next item is code, a keyword or another flag.
+        'p.add_argument("--llm-api-key", default=None)',
+        'parser.add_argument("--token", "-t", help="Bearer token for --peer")',
+        '@click.option("--password", "--pw", prompt=True, hide_input=True)',
+        'subprocess.run(["vault", "login", "--token", token], check=True)',
+        "['deploy', '--api-key', '', '--env', 'prod']",
+        # A bare item that is code: a variable, a member, a call, a subscript, a reference.
+        'subprocess.run(["mysql", "--password", os.environ["DB_PASSWORD"]])',
+        'cmd = ["deploy", "--api-key", self.api_key]',
+        'cmd = ["deploy", "--password", get_password(), "--host", host]',
+        'cmd = ["deploy", "--token", args.token]',
+        'spawn("deploy", ["--password", process.env.DB_PASSWORD])',
+        'cmd = ["deploy", "--token", authToken]',
+        'parser.add_argument("--password", required=False)',
+        'option("--token", defaultValue = null)',
+        'args: ["--password", $DB_PASSWORD]',
+        'cmd = [\n    "deploy",\n    "--token",\n    token,\n]',
+        '"args": [\n    "--token",\n    "--verbose"\n]',
+        # The command ended before the flag.
+        "mysql -u root -e \"show databases\" && find /var/lib -path '*.ibd'",
+        'mysql -u root -e "show databases" | grep -pv x',
+        "sshpass -f ~/.pw ssh host\nssh -p 2222 host",
+        # A command's word as a file's extension is not the command, nor "http" in a URL.
+        "find . -name '*.mysql' -prune -o -print",
+        "See https://rsync.samba.org, then rsync -a backup:/srv/data /mnt",
+        "curl https://x.example.com\n  -u admin:name is a user, not this command's flag",
+        # Text about a flag, not a command.
+        "# or OS user on this machine can reach a loopback port. --no-token opts a",
+        "| `sync` | Pull from peer replicas (`--peer URL --token T`, or all peers) |",
+        '"""A key passed with --llm-api-key says which key to use, not that the',
+        '"Explicit --llm-api-key on an external endpoint must still trigger the consent prompt."',
+        "Pass --llm-api-key explicitly or set the variable.",
+        "ansible -i hosts all --private-key ~/.ssh/id_ed25519 -m ping",
+        "ssh-add; deploy --private-key ./keys/deploy.pem --host db",
+        "terraform apply --private-key /home/me/.ssh/id_rsa",
+        "tool --client-secret $HOME/.config/tool/secret.json",
+    ],
+)
+def test_a_command_flag_with_no_secret_after_it_stays(text):
+    assert redact(text, skip_shapes=True) == text
+
+
+def test_command_flags_scale_linearly():
+    # From below _COMMAND_REACH, where a command that read past the next use of itself would be
+    # quadratic until the reach caps it.
+    _scales_linearly(lambda n: "curl " * n, 100, factor=20)
+    _scales_linearly(lambda n: "curl '" * n, 100, factor=20)
+    _scales_linearly(lambda n: "curl " * n, 2000)
+    _scales_linearly(lambda n: "curl '" * n, 2000)
+    _scales_linearly(lambda n: 'curl "' * n, 2000)
+    _scales_linearly(lambda n: 'curl \\"' * n, 2000)
+    _scales_linearly(lambda n: "curl " + "'a&b' " * n, 500)
+    _scales_linearly(lambda n: "curl a" + "'b" * n, 2000)
+    _scales_linearly(lambda n: "curl a" + '"b' * n, 2000)
+    _scales_linearly(lambda n: "curl \\\n" * n, 2000)
+    _scales_linearly(lambda n: "curl \\\\\\n" * n, 2000)
+    _scales_linearly(lambda n: ("curl '" + "x" * 1990 + "' ") * n, 20)
+    _scales_linearly(lambda n: "htpasswd " + "-b " * n, 2000)
+    _scales_linearly(lambda n: "htpasswd -b" + " -C 1" * n, 2000)
+    _scales_linearly(lambda n: "htpasswd -b " * n, 2000)
+    _scales_linearly(lambda n: "['--password', " * n, 2000)
+    _scales_linearly(lambda n: '"--password",\n    ' * n, 2000)
+    _scales_linearly(lambda n: "['--password', x" * n, 2000)
+    _scales_linearly(lambda n: "['--password', " + "x" * n, 20000)
+    _scales_linearly(lambda n: "rabbitmqctl add_user " * n, 2000)
+    _scales_linearly(lambda n: "smbclient -U " * n, 2000)
+    _scales_linearly(lambda n: "http -a " * n, 2000)
+    _scales_linearly(lambda n: "--token ${A:-" * n, 2000)
+
+
 # ── Tokens of known vendors ──────────────────────────────────────────────
 # Each format was left in clear, or caught only by the prefix-free shapes, in the 2026-12-18
 # review. A vendor rule keys on the prefix, so it holds with every shape rule turned off.

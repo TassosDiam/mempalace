@@ -2834,57 +2834,130 @@ def _redact_url_passwords(text: str) -> str:
 # --password X", "vault login --token X", "sshpass -p X", "curl -u user:X". Two rules write
 # [redacted assignment] for the value and keep the flag:
 #   1. --<name> <word>, where the name is a secret name (above) and the word is not another flag, a
-#      reference ($VAR, $(cmd), <your-key>), a placeholder, a word of prose ("use the --token
-#      flag") or the flag's own name in capitals, as usage text writes it ("--api-key API_KEY",
-#      "--client-secret SECRET"); a quoted word is taken inside its quotes;
-#   2. one-letter flags that mean a password only after their own command, on the same line:
-#      sshpass -p, mysql/mariadb/mysqldump/mysqladmin -p<value> (glued: "-p db" prompts), docker
-#      or podman login -p, curl -u/--user/--proxy-user user:<value>, htpasswd -b [file] user
-#      <value>, ssh-keygen -N/-P, openssl -k, redis-cli -a.
-# A word ends as a tight value does (_BARE_TIGHT): at a blank, a closing quote or a raw JSONL escape.
+#      reference ($VAR, $(cmd), <your-key>), a placeholder, a path ("--private-key ~/.ssh/id"), a
+#      word of prose ("use the --token flag", "--api-key says which key") or the flag's own name in
+#      capitals, as usage text writes it ("--api-key API_KEY", "--client-secret SECRET"); a quoted
+#      word is taken inside its quotes. In a list (['mysql', '--password', 'X'], one item to a
+#      line or not) the next item is the value when it is a string that is not a flag, or a bare
+#      item that is not code (judged as N24 judges a line of code: ["--token", args.token] and
+#      ["--password", get_password()] stay). A negated flag (--no-token) takes no value;
+#   2. flags that mean a password only after their own command: sshpass -p, mysql/mariadb/
+#      mysqldump/mysqladmin -p<value> (glued: "-p db" prompts), docker or podman login -p,
+#      ssh-keygen -N/-P, openssl -k, redis-cli -a, the mongo tools -p, ldapsearch and its siblings
+#      -w (ldappasswd also -a/-s), zip/unzip -P, 7z -p<value>, rabbitmqctl add_user/change_password
+#      user <value>, and user:<value> after curl -u/-U/--user/--proxy-user and HTTPie's -a/--auth,
+#      user%<value> after smbclient or rpcclient -U; htpasswd -b [file] user <value>.
+# A word ends as a tight value does (_BARE_TIGHT): at a blank, a closing quote or a raw JSONL escape;
+# a backtick that closes inline code is not part of it. A word that starts with "$" is judged as a
+# config line judges it (2026-12-19 review, N22): a whole reference stays ($DB_PASSWORD, ${X},
+# "$(cat f)"), the default inside ${X:-default} goes, and "$tr0ngPass1" or "${PREFIX}Sup3rS3cret9"
+# goes whole. A reference escaped once for an inner shell ("sh -c \"mysql -p\$MYSQL_PWD\"") stays.
 _FLAG = re.compile(r"(?<![\w-])--(?P<name>[A-Za-z][\w-]{0,60})[ \t]+")
+# A flag as an item of a list, and the blanks and line breaks (raw or JSON-escaped) to the next item.
+_ARGV_FLAG = re.compile(
+    r"(?=[\"'\\])(?<![\w\\])(?P<q>\\?[\"'])--(?P<name>[A-Za-z][\w-]{0,60})(?P=q)"
+    r"[ \t]*,(?:[ \t]|\r?\n|\\[rn]){0,80}"
+)
+# A bare item of a list, to the punctuation that ends it, and a keyword argument ("default=None",
+# "defaultValue = null"): a lower-case or camelCase name, as code writes one.
+_ARGV_ITEM = re.compile(r"(?:\\\$|[^\s\"'\\,;()\[\]])+")
+_ARGV_KEYWORD = re.compile(
+    r"(?:[a-z_][a-z0-9_]{0,80}|[a-z]{2,}(?:[A-Z][a-z]{2,}){1,8})[ \t]*=(?!=)"
+)
 _FLAG_PROSE = frozenset(
     {"a", "an", "the", "and", "or", "to", "of", "for", "with", "is", "are", "if", "when", "then"}
     | {"flag", "flags", "option", "options", "argument", "arguments", "parameter", "value"}
     | {"instead", "together", "too", "also", "only", "here", "there"}
+    | {"on", "in", "at", "by", "as", "from", "into", "via", "per", "not", "but", "so", "it", "its"}
+    | {"this", "that", "which", "who", "what", "where", "was", "were", "be", "been", "has", "have"}
+    | {"does", "do", "did", "will", "would", "can", "could", "should", "must", "may", "might"}
+    | {"says", "means", "takes", "accepts", "expects", "sets", "needs", "works", "explicitly"}
 )  # fmt: skip
 _FLAG_PROSE_TRIM = ".,:;!?)"
-# Each command's own flags, read in the rest of its command (to a line break, raw or JSON-escaped,
-# or "|", ";", "&"; at most _COMMAND_REACH characters). Most take the first such flag only, so
-# "sshpass -p X ssh -p 2222 host" keeps ssh's port; ssh-keygen takes both its old (-P) and new
-# (-N) passphrase. htpasswd -b takes its words by position: [file] user value (no file with -n).
-_COMMAND_REACH = 300
-_COMMAND_END = re.compile(r"\n|\\n|[|;&]")
-_COMMAND_RULES = (
-    (r"sshpass", r"[ \t]-p[ \t]*", True),
-    (r"(?:mysql|mariadb|mysqldump|mysqladmin)", r"[ \t]-p(?=[^\s-])", True),
-    (r"(?:docker|podman)[ \t]+login", r"[ \t]-p[ \t]+", True),
-    (r"ssh-keygen", r"[ \t]-[NP][ \t]+", False),
-    (r"openssl", r"[ \t]-k[ \t]+", True),
-    (r"redis-cli", r"[ \t]-a[ \t]+", True),
-    (r"curl", r"[ \t](?:-u|--user|--proxy-user)[ \t]*", True),
+# A path a flag names: from the home, the working folder or a variable that holds a folder, or
+# under a system folder ("/etc/rsync.pw"). One segment under "/" is not enough ("/Sup3rS3cret").
+_FLAG_PATH = re.compile(
+    r"(?:~|\.{1,2}|\$[A-Z_][A-Z0-9_]{0,80}|\$\{[A-Z_][A-Z0-9_]{0,80}\})(?:/[\w.@-]+)+/?"
+    r"|/(?:etc|home|root|tmp|var|usr|opt|run|srv|mnt|media|dev|Users|Volumes|private)"
+    r"(?:/[\w.@-]+)+/?"
 )
+# Each command's own flags, read in the rest of its command. A command reads to its end (2026-12-19
+# review, N22: the "&" of "curl \"…?a=1&b=2\" -u admin:X" ended it): a line break, raw or
+# JSON-escaped, that no "\" continues, or "|", ";", "&" outside quotes; a quoted string closed on its
+# line is skipped whole, plain or as a raw JSONL line writes it (\"…\"), and an unclosed quote is an
+# ordinary character. It also ends after _COMMAND_REACH characters, and at the next use of the same
+# command outside quotes, which reads its own flags: so "curl curl curl …" is read once, not once per
+# word, and "curl -o mysql.tar.gz -u admin:X" still reads curl's -u. Most take the first such flag
+# only, so "sshpass -p X ssh -p 2222 host" keeps ssh's port; ssh-keygen (-P old, -N new), ldappasswd
+# and curl (-u, -U) take each of theirs. The fourth field says how the value is read: the word, or
+# the part of a user:password (user%password) word after its separator, quoted or not.
+_COMMAND_REACH = 2000
+_COMMAND_RULES = (
+    (r"sshpass", r"[ \t]-p[ \t]*", True, None),
+    (r"(?:mysql|mariadb|mysqldump|mysqladmin)", r"[ \t]-p(?=[^\s-])", True, None),
+    (r"(?:docker|podman)[ \t]+login", r"[ \t]-p[ \t]+", True, None),
+    (r"ssh-keygen", r"[ \t]-[NP][ \t]+", False, None),
+    (r"openssl", r"[ \t]-k[ \t]+", True, None),
+    (r"redis-cli", r"[ \t]-a[ \t]+", True, None),
+    (r"mongo(?:sh|dump|restore|export|import|stat|top|files)?", r"[ \t]-p[ \t]+", True, None),
+    (r"ldappasswd", r"[ \t]-[asw][ \t]+", False, None),
+    (r"ldap(?:search|add|modify|delete|modrdn|compare|whoami|exop)", r"[ \t]-w[ \t]+", True, None),
+    (r"(?:unzip|zip|zipcloak)", r"[ \t]-P[ \t]+", True, None),
+    (r"7z[arz]?", r"[ \t]-p(?=[^\s-])", True, None),
+    (r"rabbitmqctl", r"[ \t](?:add_user|change_password)[ \t]+[^\s]+[ \t]+", True, None),
+    (r"curl", r"[ \t](?:-[uU][ \t]*|--(?:proxy-)?user(?:[ \t]+|=))", False, ":"),
+    (r"https?(?=[ \t])", r"[ \t](?:-a[ \t]*|--auth(?:[ \t]+|=))", True, ":"),
+    (r"(?:smbclient|rpcclient)", r"[ \t](?:-U[ \t]*|--user(?:[ \t]+|=))", True, "%"),
+)
+# A command word starts a word and is not a file's extension ("x.zip", "archive.7z"). The search
+# looks at the first letters of the words above before the lookbehind, which makes it ~4x faster.
+_COMMAND_LEAD = r"(?<![\w.-])"
 _COMMANDS = re.compile(
-    r"(?<![\w-])(?:"
-    + "|".join(f"(?P<c{i}>{c})" for i, (c, _, _) in enumerate(_COMMAND_RULES))
+    r"(?=[cdhlmoprsuz7])"
+    + _COMMAND_LEAD
+    + "(?:"
+    + "|".join(f"(?P<c{i}>{c})" for i, (c, _, _, _) in enumerate(_COMMAND_RULES))
     + r")\b"
 )
-_COMMAND_FLAG = [re.compile(f) for _, f, _ in _COMMAND_RULES]
-_CURL = len(_COMMAND_RULES) - 1
-# The flag letters are one run, read once; lookaheads find the b (and the n) in it. With two or
-# three runs over the same letters, a long run with no blank after it was split every way
-# (cubic in its length).
-_HTPASSWD = re.compile(
-    r"(?<![\w-])htpasswd[ \t]+-(?:(?=[a-mo-zA-Z]*b)[a-mo-zA-Z]+[ \t]+[^\s]+"
-    r"|(?=[a-zA-Z]*n)(?=[a-zA-Z]*b)[a-zA-Z]+)[ \t]+[^\s]+[ \t]+"
-)
-_COMMAND_WORDS = ("sshpass", "mysql", "mariadb", "login", "ssh-keygen", "openssl", "redis", "curl")
+_COMMAND_FLAG = [re.compile(f) for _, f, _, _ in _COMMAND_RULES]
+
+
+def _command_body(word: str) -> re.Pattern:
+    """The rest of a command, from after its word: see _COMMAND_RULES. Each alternative starts with
+    its own character or escape, and the quoted ones are bounded, so a match is linear."""
+    return re.compile(
+        r"(?:(?!" + _COMMAND_LEAD + word + r"\b)[^\n|;&'\"\\]"
+        r"|\\\r?\n|\\\\\\(?:r\\)?n"  # a line a "\" continues, raw or in a raw JSONL line
+        r"|\\\\"  # an escaped backslash
+        r"|\\(?![nr\"])"  # any other backslash; a raw JSONL \n or \r ends the line
+        r"|'(?:[^'\n\\]|\\(?!n)){0,2000}'"
+        r"|\"(?:[^\"\\\n]|\\[^\n]){0,2000}\""
+        r"|\\\"(?:[^\"\\\n]|\\\\|\\(?![n\"])){0,2000}\\\""
+        r"|['\"]|\\\")*"
+    )
+
+
+_COMMAND_BODY = [_command_body(c) for c, _, _, _ in _COMMAND_RULES]
+# htpasswd takes its flags in any order, in one group or several ("-b -c", "-cb", "-bBC 12"); -C
+# and -r take a number. With -b the password is its last word: file, user, password, or with -n (no
+# file) user, password. Every step is bounded, so each htpasswd costs the same however long the
+# text after it.
+_HTPASSWD = re.compile(r"(?<![\w.-])htpasswd(?=[ \t]+-)")
+_HTPASSWD_FLAGS = re.compile(r"[ \t]+-([A-Za-z0-9]{1,20})(?=[ \t])")
+_HTPASSWD_NUMBER = re.compile(r"[ \t]+[0-9]{1,9}(?=[ \t])")
+_HTPASSWD_GROUPS = 12
+_SHELL_BLANK = re.compile(r"[ \t]+")
+_COMMAND_WORDS = (
+    ("sshpass", "mysql", "mariadb", "login", "ssh-keygen", "openssl", "redis", "curl", "mongo")
+    + ("ldap", "zip", "7z", "rabbitmqctl", "smbclient", "rpcclient", "http")
+)  # fmt: skip
 _RAW_ESCAPE = re.compile(r"\\[nrt\"]")
 
 
-def _flag_word(text: str, at: int):
-    """(start, end) of the shell word at ``at``, inside its quotes when quoted; None when there
-    is no word, or it is a flag, an operator, a reference, a placeholder or a word of prose."""
+def _flag_word(text: str, at: int, limit: int | None = None):
+    """(start, end) of the shell word at ``at`` to replace, inside its quotes when quoted, or of the
+    default a whole ${…} reference holds; None when there is no word, or it is a flag, an operator,
+    a reference, a placeholder, a path or a word of prose. A bare word ends by ``limit``."""
     q = _quoted(text, at)
     if q:
         start, end = q
@@ -2895,15 +2968,23 @@ def _flag_word(text: str, at: int):
             at += 2 if text.startswith('\\"', at) else 1  # an unclosed quote: the rest is bare
         if at >= len(text) or text[at] in "-|&;<>()" or _RAW_ESCAPE.match(text, at):
             return None
-        lead = _LEADING_REFERENCE.match(text, at)
-        if lead and not _BARE_TIGHT.match(text, lead.end()):
+        limit = len(text) if limit is None else limit
+        lead = _LEADING_REFERENCE.match(text, at, limit)
+        v = _BARE_TIGHT.match(text, lead.end() if lead else at, limit)
+        if v is None and lead is None:
             return None
-        v = _BARE_TIGHT.match(text, at)
-        if v is None:
-            return None
-        start, end = v.span()
+        start, end = at, (v or lead).end()
+        core = start + len(text[start:end].rstrip(_FLAG_PROSE_TRIM + "]}>"))
+        if core - start > 1 and text[core - 1] == "`":
+            end = core - 1  # the backtick closing inline code ("`--peer URL --token T`,")
+        if lead and lead.end() >= end:
+            return _reference_default(text, at, lead.end())  # "${API_X:-x}": the default goes
+    # A reference escaped for an inner shell ("sh -c \"mysql -p\$MYSQL_PWD\"") is that shell's.
+    verdict = _reference_verdict(text, start + text.startswith("\\$", start), end)
+    if verdict is not None:
+        return verdict or None
     word = text[start:end]
-    if not word or _placeholder_value(word) or word.startswith("$"):
+    if not word or _FLAG_PATH.fullmatch(word):
         return None
     if word.rstrip(_FLAG_PROSE_TRIM).lower() in _FLAG_PROSE:
         return None
@@ -2912,55 +2993,118 @@ def _flag_word(text: str, at: int):
 
 def _metavar(name: str, word: str) -> bool:
     """Whether ``word`` is the flag's name in capitals, as usage text writes its value
-    ("--api-key API_KEY", "[--password PASSWORD]")."""
+    ("--api-key API_KEY", "[--password PASSWORD]"), or a single capital ("--token T")."""
     word = word.rstrip(".,:;!?)]}>")
     return (
         word.isupper()
         and not any(c.isdigit() for c in word)
-        and name.lower().endswith(word.lower().replace("_", "-"))
+        and (len(word) == 1 or name.lower().endswith(word.lower().replace("_", "-")))
     )
 
 
-def _curl_password(text: str, at: int):
-    """The password of the user:password word after curl's -u, or None."""
+def _pair_password(text: str, at: int, sep: str):
+    """The password of the user<sep>password word after a flag ("curl -u admin:X", "smbclient -U
+    me%X"), judged as _flag_word judges a word; None when the word has none (the command prompts)."""
     span = _flag_word(text, at)
     if span is None:
         return None
-    colon = text.find(":", span[0], span[1])
-    if colon == -1 or colon + 1 == span[1]:
-        return None  # no password: curl prompts for it
-    lead = _LEADING_REFERENCE.match(text, colon + 1)
-    if lead:
-        rest = _BARE_TIGHT.match(text, lead.end())
-        return None if rest is None else (colon + 1, rest.end())
-    value = text[colon + 1 : span[1]]
-    if _placeholder_value(value) or value.startswith("$"):
+    cut = text.find(sep, span[0], span[1])
+    if cut == -1:
         return None
-    return colon + 1, span[1]
+    start, end = cut + 1, span[1]
+    q = _quoted(text, start)  # admin:"X", or admin:\"X\" in a raw JSONL line
+    if q:
+        start, end = q
+    elif start == end or text.startswith(('""', "''", '\\"\\"'), start):
+        return None
+    judged = start + text.startswith("\\$", start)
+    lead = _LEADING_REFERENCE.match(text, judged)
+    if lead and lead.end() >= end:
+        return _reference_default(text, judged, lead.end())  # "admin:${PASS:-x}"
+    if lead:
+        return start, end  # "admin:${PREFIX}Sup3rS3cret9": the reference goes too
+    verdict = _reference_verdict(text, judged, end)
+    if verdict is not None:
+        return verdict or None
+    return start, end
+
+
+def _shell_word_end(text: str, at: int):
+    """The end of the shell word at ``at``, past its closing quote when quoted; None if none."""
+    q = _quoted(text, at)
+    if q:
+        return q[1] + (2 if text.startswith('\\"', at) else 1)
+    v = _BARE_TIGHT.match(text, at)
+    return v.end() if v else None
+
+
+def _htpasswd_password(text: str, at: int):
+    """For htpasswd ending at ``at``: the span of the password its flags put on the command line."""
+    letters = ""
+    for _ in range(_HTPASSWD_GROUPS):
+        f = _HTPASSWD_FLAGS.match(text, at)
+        if f is None:
+            break
+        letters, at = letters + f.group(1), f.end()
+        if f.group(1)[-1] in "Cr":
+            n = _HTPASSWD_NUMBER.match(text, at)
+            at = n.end() if n else at
+    if "b" not in letters:
+        return None
+    for _ in range(1 if "n" in letters else 2):  # the file, unless -n; then the user
+        blank = _SHELL_BLANK.match(text, at)
+        at = _shell_word_end(text, blank.end()) if blank else None
+        if at is None:
+            return None
+    blank = _SHELL_BLANK.match(text, at)
+    return _flag_word(text, blank.end()) if blank else None
 
 
 def _redact_flag_values(text: str) -> str:
     spans = []
     if "--" in text:
-        for m in _FLAG.finditer(text):
-            if _SECRET_NAME.search(m.group("name")):
-                span = _flag_word(text, m.end())
-                if span and not _metavar(m.group("name"), text[span[0] : span[1]]):
-                    spans.append(span)
+        for m in itertools.chain(_FLAG.finditer(text), _ARGV_FLAG.finditer(text)):
+            name = m.group("name")
+            if name.startswith(("no-", "no_")) or not _SECRET_NAME.search(name):
+                continue  # a negated flag ("--no-token") takes no value
+            limit = None
+            if m.re is _ARGV_FLAG:
+                # The next item is the value when it is a string that is not a flag, or a bare item
+                # that is not code: add_argument("--token", "-t", default=None), ["--token",
+                # args.token] and ["--password", get_password()] name no value.
+                q = _quoted(text, m.end())
+                if q and text.startswith("-", q[0]):
+                    continue
+                if not q:
+                    item = _ARGV_ITEM.match(text, m.end())
+                    if (
+                        item is None
+                        or _ARGV_KEYWORD.match(text, m.end())
+                        or text.startswith(("(", "["), item.end())  # a call or a subscript
+                        or _is_code(item.group(), name.replace("-", "_"), True)
+                    ):
+                        continue
+                    limit = item.end()
+            span = _flag_word(text, m.end(), limit)
+            if span and not _metavar(name, text[span[0] : span[1]]):
+                spans.append(span)
     if any(w in text for w in _COMMAND_WORDS):
         for c in _COMMANDS.finditer(text):
             i = int(c.lastgroup[1:])
-            stop = _COMMAND_END.search(text, c.end(), c.end() + _COMMAND_REACH)
-            reach = stop.start() if stop else min(len(text), c.end() + _COMMAND_REACH)
+            _, _, first_only, sep = _COMMAND_RULES[i]
+            reach = _COMMAND_BODY[i].match(text, c.end(), c.end() + _COMMAND_REACH).end()
             for f in _COMMAND_FLAG[i].finditer(text, c.end(), reach):
-                span = (_curl_password if i == _CURL else _flag_word)(text, f.end())
+                if sep is None:
+                    span = _flag_word(text, f.end())
+                else:
+                    span = _pair_password(text, f.end(), sep)
                 if span:
                     spans.append(span)
-                if _COMMAND_RULES[i][2]:
+                if first_only:
                     break
     if "htpasswd" in text:
         for m in _HTPASSWD.finditer(text):
-            span = _flag_word(text, m.end())
+            span = _htpasswd_password(text, m.end())
             if span:
                 spans.append(span)
     # Two rules may take the same word; _replace_spans keeps the first of overlapping spans.
