@@ -1558,6 +1558,178 @@ def test_the_new_config_shapes_scale_linearly():
     _scales_linearly(lambda n: "#" * n + " password: x", 2000)
 
 
+# ── Code after a secret-named key ────────────────────────────────────────
+# A value that names a variable is not a password (2026-12-19 review, N24): code lines, which the
+# config-line rule reads as "NAME: value", lost their right-hand side ("self.api_key = api_key",
+# "token = auth_token", 'api_key = ""', "token = ("). What stays: an empty string, a bracket that
+# opens, the key's own name, a name in capitals that holds a secret word, a name in snake or camel
+# case that holds one on a line of code (" = ", a "," or ";" after it, a "self." key), a member,
+# a chain of calls, an expression of such parts, the shell's PWD, a reference that is the whole
+# value, and a keyword argument of code. A word, a dotted phrase or a name on a YAML line still goes.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # An empty string or a bracket that opens.
+        'api_key = ""',
+        '    process_token = ""',
+        "password: ''",
+        'password = ""  # set below',
+        'PASSWORD=""',
+        "    token = (",
+        "    api_key = (  # from the env",
+        "password: ()",
+        # The key's own name, and any name after a "self." or "this." key.
+        "        self.api_key = api_key",
+        "        self._api_key = api_key",
+        "    httpd.auth_token = auth_token",
+        "    httpd._token = token",
+        "    this.token = token;",
+        "    self.api_key = api_key  # set: later",
+        "   12→        self._api_key = api_key",
+        "        self.embedding_api_key = key",
+        # A name that holds a secret word: in capitals anywhere, in snake or camel case in code.
+        "API_KEY: OPENAI_API_KEY",
+        "  token: GITHUB_TOKEN",
+        "secret = SECRET_KEY",
+        "    token = auth_token",
+        "    password = db_password",
+        "    token = authToken",
+        '    "x-api-key": api_key,',
+        "  apiKey: authToken,",
+        "x = 1; token = authToken",
+        # A member, also at the end of its line and in a comment.
+        "    api_key = cfg.embedding_api_key",
+        "# api_key = cfg.embedding_api_key",
+        "    token = db.authToken",
+        # A whole secret word after any object ends its line; before "," the N23 boundary holds.
+        "token = resp.token",
+        "  token: store.currentUser,",
+        "SECRET_KEY = settings.SECRET_KEY",
+        "  token: process.env.GITHUB_TOKEN!,",
+        "  token: process.env.GITHUB_TOKEN!",
+        "const opts = { token: process.env.GITHUB_TOKEN! };",
+        # Chains of calls and expressions of code.
+        "    token = resp.json()['access']",
+        "    token = server_registry.load_server_tokens(palace)[0]",
+        '    token = (args.token or "").strip()',
+        '    process_token = (read_secret_env(_TOKEN_ENV) or "").strip()',
+        '_diary_api_key = "" if skip_precompute else api_key',
+        '    pid_token = recorded.split()[0] if recorded else ""',
+        "    password = args.password or prompt_password()",
+        '  apiKey: process.env.OPENAI_API_KEY ?? "",',
+        '    API_KEY = API_KEY_PATH.read_text(encoding="utf-8").strip() if API_KEY_PATH.exists() else ""',
+        # Keyword arguments of code.
+        "    token=None,",
+        "    no_token=False,",
+        "    api_key=api_key,",
+        "client = OpenAI(api_key=api_key)",
+        "    api_key=resolved_key,",
+        "    token=config.token,",
+        # The shell's working directory.
+        "PWD=/home/u/project",
+        "export PWD=/home/u/project",
+        "HOME=/home/u\nPWD=/home/u/project\nSHELL=/bin/bash",
+        "PWD: /home/u/project",
+        "PWD=~/work",
+        # A GitHub Actions permission.
+        "      id-token: write",
+        "id-token: write # mint the short-lived OIDC token for Trusted Publishing",
+        "  id-token: read",
+        # A reference that is the whole value, outside a config line or before a shell operator.
+        "see password: ${DB_PASSWORD} here",
+        "user: admin password: ${DB_PASSWORD}",
+        "TOKEN=$(gh api user); echo ok",
+        "TOKEN=$(cat t) && run",
+        "`API_KEY=$OPENAI_API_KEY`",
+        "TOKEN=$(curl -s https://example.com/t \\",
+        'TOKEN=$(python3 -c "print(1)")',
+    ],
+)
+def test_code_after_a_secret_name_stays(text):
+    assert redact(text, skip_shapes=True) == text
+
+
+@pytest.mark.parametrize(
+    "text, secret",
+    [
+        # A name in snake or camel case on a YAML line, without a secret word, or with a digit.
+        ("password: super_secret", "super_secret"),
+        ("POSTGRES_PASSWORD: db_password", "db_password"),
+        ("password: myPassword", "myPassword"),
+        ("  apiKey: authToken", "authToken"),
+        ("  - token: auth_token", "auth_token"),
+        ("db: {user: app, password: super_secret}", "super_secret"),
+        ("user: admin password: superSecret", "superSecret"),
+        ("password = hunter2", "hunter2"),
+        ("password = correct_horse_battery", "correct_horse_battery"),
+        ("password = admin_pass_1", "admin_pass_1"),
+        # Dotted words no code would write, at the end of the line too.
+        ("password: My.Secret.Pass1", "My.Secret.Pass1"),
+        ("password: My.Secret.Pass!", "My.Secret.Pass"),
+        ("see token: My.Secret.Pass! here", "My.Secret.Pass"),
+        # Not the shell's PWD, not a permission, not a call.
+        ("PWD=hunter2pass", "hunter2pass"),
+        ("pwd=/Sup3rS3cret", "Sup3rS3cret"),
+        ("id-token: Summer2026xy", "Summer2026xy"),
+        ("password: (Summer2026xy)", "Summer2026xy"),
+        ("password: Tr0ub[4]dor(3)", "Tr0ub[4]dor(3)"),
+        # A string after "??", words joined by "or", a value glued to a reference, a quoted string.
+        ('token = process.env.API_TOKEN ?? "dev-secret-value"', "dev-secret-value"),
+        ("password: cats or dogs", "cats or dogs"),
+        ("password = hunter2 or abc", "hunter2"),
+        ("TOKEN=$(cat t)hunter2pass", "hunter2pass"),
+        ("TOKEN=$(f(x))hunter2pass", "hunter2pass"),
+        ("see password: ${DB_PASSWORD}hunter2pass here", "hunter2pass"),
+        ('PASSWORD=""hunter2pass', "hunter2pass"),
+        ('self.password = "hunter2"', "hunter2"),
+        # After a tight "=", a "," or ")" makes a keyword argument only of code.
+        ("PASSWORD=hunter2,", "hunter2"),
+        ("PASSWORD=hunter2)", "hunter2"),
+        ("PASSWORD=<Tr0ub4dor3xyz>,", "Tr0ub4dor3xyz"),
+        # An operator at the end of the line is not one before a blank: the value is glued to it.
+        ("client_secret=<Tr0ub4dor3xyz>;", "Tr0ub4dor3xyz"),
+        ("pwd=$(echo S3cretP4ssw0rd),", "S3cretP4ssw0rd"),
+        ("apiKey={{ lookup('Tr0ub4dor3xyz') }};", "Tr0ub4dor3xyz"),
+        ("TOKEN=$X`hunter2pass", "hunter2pass"),
+        ("TOKEN=$(cat t)`hunter2pass", "hunter2pass"),
+        ("PASSWORD=$S3CRETP4SS;", "S3CRETP4SS"),
+        ("TOKEN=$X;hunter2pass done", "hunter2pass"),
+        # A password cut by a dot is no member at the end of a line, in a keyword argument or
+        # after an unclosed quote.
+        ("# db_password:mysecr.etpasswordkAse", "etpasswordkAse"),
+        ("  credentials：mysecr.etpasswordm7dP", "etpasswordm7dP"),
+        ('token": "mysecr.etpasswordS6Fa)', "etpasswordS6Fa"),
+        ("token=mysecr.etpasswordS6Fa,", "etpasswordS6Fa"),
+        # The default inside a reference is a value.
+        ("see password: ${DB_PASSWORD:-mysecretpassword} here", "mysecretpassword"),
+    ],
+)
+def test_a_value_that_only_sits_near_code_is_hidden(text, secret):
+    out = _settled(text, skip_shapes=True)
+    assert secret not in out and "[redacted assignment]" in out
+
+
+def test_a_reference_outside_a_config_line_is_not_cut_at_its_brace():
+    out = _settled("see password: ${DB_PASSWORD:-mysecretpassword} here", skip_shapes=True)
+    assert out == "see password: ${DB_PASSWORD:-[redacted assignment]} here"
+
+
+def test_code_after_a_secret_name_scales_linearly():
+    _scales_linearly(lambda n: "token = " + "a.b(c)" * n, 2000)
+    _scales_linearly(lambda n: "token = " + "a[b]" * n, 2000)
+    _scales_linearly(lambda n: "token = (" + "x or " * n + "y).strip()", 2000)
+    _scales_linearly(lambda n: "token = " + "a or " * n, 2000)
+    _scales_linearly(lambda n: "token = x" + ".y" * n + "!", 2000)
+    _scales_linearly(lambda n: "token = " + "a_" * n, 2000)
+    _scales_linearly(lambda n: "TOKEN=$(" + "x" * n, 2000)
+    _scales_linearly(lambda n: "token=x," * n, 2000)
+    _scales_linearly(lambda n: "token=a(token=x)" + ".b(token=x)" * n + ",", 2000)
+    _scales_linearly(lambda n: "f(" * n + "token=x" + ")" * n, 2000)
+    _scales_linearly(lambda n: "see password: ${" + "x" * n + "} here", 2000)
+
+
 # ── Secrets after a command-line flag ────────────────────────────────────
 
 

@@ -2329,6 +2329,39 @@ _CODE_RECEIVERS = frozenset(
 _CAMEL_NAME = re.compile(r"[a-z][a-z0-9]*(?:[A-Z][a-z0-9]*)+")
 _CONSTANT_NAME = re.compile(r"[A-Z]{2,}")
 _SECRET_WORD = re.compile(r"[a-z]{5,}")  # and _SECRET_NAME: "token", "password", not "pass"
+# A value that names a variable, or is code, is not a password (2026-12-19 review, N24). Code lines
+# read as config lines ("self.api_key = api_key", "token = auth_token", 'api_key = ""', "token = (")
+# lost their right-hand side. Code is, on a whole bare value:
+# - an empty string, or a bracket that opens ("(", "()"; "[" and "{" are YAML structure);
+# - the key's own name ("self._api_key = api_key"), or any name after a "self.", "this." or "cls."
+#   key, which only code writes ("self.embedding_api_key = key");
+# - a name in capitals with "_" that ends with a secret word ("OPENAI_API_KEY"); in snake or camel
+#   case only on a line of code (" = ", a "," or ";" after the value, a keyword argument), when it
+#   ends with a secret word or with the key's last word ("auth_token", "authToken", for api_key
+#   "resolved_key"). Letters only: "admin_pass_1" is a password. On a YAML line ("password:
+#   super_secret") such a name goes, as a dev password would;
+# - a member that code reads (_code_member), also at the end of its line, and with TypeScript's "!";
+# - a chain of names, calls and subscripts with one call or subscript at least
+#   ("resp.json()['access']"); not "Tr0ub[4]dor(3)", where a word follows a bracket;
+# - an expression of such parts joined by or, and, if, else, ??, ||, && that holds a ".", a bracket
+#   or an empty string ('(args.token or "").strip()', '"" if skip else api_key'); words alone
+#   ("cats or dogs") and a string after "??" ('x ?? "dev-secret"', the default of a reference) go.
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w{0,80}")
+_CONSTANT_STYLE = re.compile(r"_*[A-Z]+(?:_+[A-Z]+)+_*")
+_CODE_STYLE = re.compile(r"_*(?:[a-z]+(?:_+[a-z]+)+|[a-z]{2,}(?:[A-Z][a-z]{2,})+)_*")
+_NAME_WORDS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+")
+_SELF_KEY = re.compile(r"(?:self|this|cls)\.")
+_CODE_ARGS = r"(?:\([^()\n]{0,200}\)|\[[^\[\]\n]{0,200}\])"
+_CODE_ATOM = rf"[A-Za-z_]\w{{0,80}}(?:\.[A-Za-z_]\w{{0,80}}|{_CODE_ARGS})*"
+_CODE_CHAIN = re.compile(
+    rf"[A-Za-z_]\w{{0,80}}(?:\.[A-Za-z_]\w{{0,80}})*{_CODE_ARGS}(?:\.[A-Za-z_]\w{{0,80}}|{_CODE_ARGS})*"
+)
+_CODE_OPERAND = rf"(?:{_CODE_ATOM}|\"\"|'')"
+_CODE_TERMS = rf"{_CODE_OPERAND}(?:[ \t]+(?:or|and|if|else|\?\?|\|\||&&)[ \t]+{_CODE_OPERAND})+"
+_CODE_EXPRESSION = re.compile(
+    rf"{_CODE_TERMS}|\({_CODE_TERMS}\)(?:\.[A-Za-z_]\w{{0,80}}{_CODE_ARGS}?)+"
+)
+_CODE_MARK = re.compile(r"[.(\[]|\"\"|''")
 # A pair inside a flow mapping of a config line: the head from the line's start to the key holds
 # the lead, then an outer key ("db: {") or a YAML list item ("- {"), "{" and items closed by ",";
 # an item holds no bracket, comma or backslash, except whole quoted strings and ${…} references.
@@ -2388,9 +2421,10 @@ def _nested_below(text: str, line_start: int, key_start: int, stop: int) -> bool
     return len(lead.group("indent")) > len(own)
 
 
-def _config_judge(text, key, line_start, at, bare, value, stop, anchors):
+def _config_judge(text, key, line_start, at, bare, value, stop, anchors, code):
     """The verdict on a config-line value: its span (or the span of what goes), or False to keep
-    it. ``bare`` starts at ``at``; ``value`` is the same with any trailing "," or ";"."""
+    it. ``bare`` starts at ``at``; ``value`` is the same with any trailing "," or ";"; ``code``
+    says whether the line reads as code (see _is_code)."""
     if _CONFIG_COMMENT.match(bare):
         return False  # "token: # set in CI": no value on this line
     end = at + len(bare)
@@ -2430,24 +2464,65 @@ def _config_judge(text, key, line_start, at, bare, value, stop, anchors):
         # "{get: vault}", not "{Summer2026xy}".
         or (head[0] + head[-1] in ("[]", "{}") and (":" in head or "," in head))
         or (_CONFIG_CODE.fullmatch(head) and not _WORD_ON_NUMBER.fullmatch(head))
-        or (bare != value and _code_member(bare))
+        or _is_code(head, key.group("name"), code, strict=bare == value)
         or head.lower() == key.group("name").lower()
+        # A GitHub Actions permission: "id-token: write" lets a job mint an OIDC token.
+        or (key.group("name").lower() == "id-token" and head in ("read", "write"))
     ):
         return False
     return start, end
 
 
-def _code_member(value: str) -> bool:
-    """Whether a dotted name reads as a member that code reads (see _CODE_RECEIVERS)."""
+def _code_member(value: str, strict: bool = False) -> bool:
+    """Whether a dotted name reads as a member that code reads (see _CODE_RECEIVERS). ``strict``,
+    for a member that ends its line or a keyword argument (N24), where no "," or ";" says code:
+    a last name in snake, camel or capital case counts only when it ends with a secret word, as
+    "db.authToken" does and a password cut by a dot ("mysecr.etpasswordkAse") does not."""
     if not _DOTTED_IDENTIFIER.match(value):
         return False
     first, last = value.split(".", 1)[0], value.rsplit(".", 1)[1]
+    if first in _CODE_RECEIVERS or len(first) == 1:
+        return True
+    styled = "_" in last or bool(_CAMEL_NAME.fullmatch(last) or _CONSTANT_NAME.fullmatch(last))
+    secret = _SECRET_NAME.search(last) is not None
+    return (styled and (secret or not strict)) or bool(_SECRET_WORD.fullmatch(last) and secret)
+
+
+def _last_word(name: str) -> str:
+    words = _NAME_WORDS.findall(name.rsplit(".", 1)[-1])
+    return words[-1].lower() if words else ""
+
+
+def _names_a_variable(value: str, name: str, code: bool) -> bool:
+    """Whether a bare value is a name of code rather than a password (see _CODE_STYLE)."""
+    if not _IDENTIFIER.fullmatch(value):
+        return False
+    if value.lstrip("_").lower() == name.rsplit(".", 1)[-1].lstrip("_").lower():
+        return True
+    if _SELF_KEY.match(name):
+        return True
+    secret = _SECRET_NAME.search(value) is not None
+    if secret and _CONSTANT_STYLE.fullmatch(value):
+        return True
     return (
-        first in _CODE_RECEIVERS
-        or len(first) == 1
-        or "_" in last
-        or bool(_CAMEL_NAME.fullmatch(last) or _CONSTANT_NAME.fullmatch(last))
-        or bool(_SECRET_WORD.fullmatch(last) and _SECRET_NAME.search(last))
+        code
+        and _CODE_STYLE.fullmatch(value) is not None
+        and (secret or _last_word(value) == _last_word(name))
+    )
+
+
+def _is_code(value: str, name: str, code: bool, strict: bool = True) -> bool:
+    """Whether a whole bare value after the secret-named key ``name`` is code (N24); ``code`` says
+    whether its line reads as code (" = ", a "," or ";" after it, a keyword argument), and
+    ``strict`` whether a member is judged strictly (see _code_member)."""
+    if value in ('""', "''", "(", "()"):
+        return True
+    member = value[:-1] if value.endswith("!") else value
+    return (
+        _names_a_variable(value, name, code)
+        or _code_member(member, strict)
+        or (_CODE_CHAIN.fullmatch(value) is not None and not _WORD_ON_NUMBER.fullmatch(value))
+        or (_CODE_EXPRESSION.fullmatch(value) is not None and _CODE_MARK.search(value) is not None)
     )
 
 
@@ -2506,7 +2581,9 @@ def _config_line_value(text: str, key: re.Match, anchors: "_Anchors"):
         return None  # another pair before any comment: "password: x  token = y"
     if (lead.group("comment") or lead.group("bold")) and _reads_as_prose(bare):
         return None  # prose: "# password: see the vault", "**Credentials:** use the admin account"
-    return _config_judge(text, key, line_start, at, bare, value, stop, anchors)
+    sep = key.group("sep")
+    code = "=" in sep or "＝" in sep or bare != value
+    return _config_judge(text, key, line_start, at, bare, value, stop, anchors, code)
 
 
 def _flow_pair_value(text: str, key: re.Match, anchors: "_Anchors"):
@@ -2528,12 +2605,57 @@ def _flow_pair_value(text: str, key: re.Match, anchors: "_Anchors"):
     bare = v.group(0).rstrip(" \t\u00a0")
     if not bare or (head.group("comment") and _reads_as_prose(bare)):
         return None
-    # The "," or "}" after the value reads as the "," after a member on a line of its own.
-    return _config_judge(text, key, line_start, at, bare, bare + ",", v.end(), anchors)
+    # A flow mapping is YAML, not code: a name in snake or camel case goes, as on a YAML line.
+    return _config_judge(text, key, line_start, at, bare, bare + ",", v.end(), anchors, False)
+
+
+# After a tight "=" (N24): an empty string, a reference before a shell operator or a closing
+# backtick ("TOKEN=$(gh api user); echo", "`API_KEY=$OPENAI_API_KEY`"), a command substitution that
+# goes on past a blank or a line ('TOKEN=$(python3 -c "…")', "TOKEN=$(curl … \\"), and a keyword
+# argument of code ("token=None,", "OpenAI(api_key=api_key)", "token=config.token,") are kept. A
+# value glued to a reference still goes with it ("TOKEN=$(cat t)hunter2pass").
+_EMPTY_STRING = re.compile(r"(?:\"\"|'')(?![^\s,;)}\]])")
+# An operator ends a value only before a blank ("$(gh api user); echo"), and the backtick that
+# closes a span of Markdown code also before the end or punctuation: "$X;secret" and "<X>," at the
+# end of a line are one value, as they were.
+_SHELL_OPERATOR = re.compile(r"`(?![^\s.,;:!?)\]}\"'])|(?:[;,]|&&|\|\|?)(?=[ \t])")
+_CODE_CONSTANTS = frozenset("None True False null true false nil undefined NULL".split())
+# "$(word": a command substitution whose first word ends at a blank, so it goes on after it.
+_OPEN_SUBSTITUTION = re.compile(r"\$\([^()\s]{0,200}")
+# The shell's working directory, as "env" prints it: "PWD=/home/u/project" (N24, left from N19).
+_PATH_VALUE = re.compile(r"(?:\\?[\"'])?[~/]")
+# Where a whole reference ends outside a config line: "see password: ${DB_PASSWORD} here".
+_REFERENCE_END = re.compile(r"[\s,;)\]}\"'`]|[.:!?](?:\s|$)|$")
+
+
+def _tight_code(text: str, start: int, end: int, name: str) -> bool:
+    """Whether the bare value at [start, end) after a tight "=" is to be kept (see
+    _SHELL_OPERATOR). A kept value cannot run on over the next keys: an open "$(" reaches 200
+    characters at most, a call's brackets hold no others, and anything else is hidden whole."""
+    value = text[start:end]
+    if _placeholder_value(value):
+        return True
+    for op in ("&&", "||", ";", ",", "|", "`"):
+        if value.endswith(op) and len(value) > len(op):
+            if _SHELL_OPERATOR.match(text, end - len(op)):
+                if _placeholder_value(value[: -len(op)]):
+                    return True  # "$TOKEN; echo", "`API_KEY=$OPENAI_API_KEY`"
+            break
+    if _OPEN_SUBSTITUTION.fullmatch(value):
+        return True
+    core = value
+    extra = value.count(")") - value.count("(")
+    while extra > 0 and core.endswith(")"):
+        core, extra = core[:-1], extra - 1
+    if core.endswith(","):
+        core = core[:-1]
+    return core != value and bool(core) and (core in _CODE_CONSTANTS or _is_code(core, name, True))
 
 
 def _value_span(text: str, key: re.Match, anchors: "_Anchors"):
     """Where the secret value after a secret-named key sits, or None to leave it."""
+    if key.group("name") == "PWD" and _PATH_VALUE.match(text, key.end()):
+        return None  # "PWD=/home/u/project": the shell's working directory
     if key.start() >= 2 and text.startswith("${", key.start() - 2):
         # The name of a reference with a default: "${ADMIN_PASSWORD:-x}" holds a password. The
         # shell's own PWD is the working directory, not a password ("${PWD:-/}").
@@ -2550,15 +2672,17 @@ def _value_span(text: str, key: re.Match, anchors: "_Anchors"):
     if q is False:
         at += 2 if text.startswith('\\"', at) else 1  # an unclosed quote: the rest is bare
     if key.group("sep") in _TIGHT_SEPS or q is False:
+        if q is None and _EMPTY_STRING.match(text, at):
+            return None  # 'PASSWORD=""'
         lead = _LEADING_REFERENCE.match(text, at)
         if lead:
-            if not _BARE_TIGHT.match(text, lead.end()):
-                # The value ends with the reference: same terminators as below.
+            if not _BARE_TIGHT.match(text, lead.end()) or _SHELL_OPERATOR.match(text, lead.end()):
+                # The value ends with the reference: same terminators as below, or a shell operator.
                 return _reference_default(text, *lead.span())
             rest = _BARE_TIGHT.match(text, lead.end())
             return (at, rest.end() if rest else lead.end())
         v = _BARE_TIGHT.match(text, at)
-        if v is None or _placeholder_value(v.group(0)):
+        if v is None or _tight_code(text, *v.span(), key.group("name")):
             return None
         return v.span()
     if (":" in key.group("sep") or "：" in key.group("sep")) and _BLOCK.match(text, at):
@@ -2568,6 +2692,14 @@ def _value_span(text: str, key: re.Match, anchors: "_Anchors"):
         line = _flow_pair_value(text, key, anchors)
     if line is not None:
         return line or None
+    lead = _LEADING_REFERENCE.match(text, at)
+    if lead:
+        # A whole reference is not cut at its "}" (N24); a value glued to it goes with it.
+        if _REFERENCE_END.match(text, lead.end()):
+            return _reference_default(text, *lead.span())
+        rest = _BARE_LOOSE.match(text, lead.end())
+        if rest:
+            return at, rest.end("v")
     v = _BARE_LOOSE.match(text, at)
     if v is None:
         return None
@@ -2575,6 +2707,10 @@ def _value_span(text: str, key: re.Match, anchors: "_Anchors"):
     # "password = getpass()", "token = os.environ[...]", "secret = self.secret": code, not a value.
     if v.group("after") or _DOTTED_IDENTIFIER.match(value) or _placeholder_value(value):
         return None
+    sep = key.group("sep")
+    code = "=" in sep or "＝" in sep or text.startswith((",", ";", ")"), v.end())
+    if _is_code(value, key.group("name"), code):
+        return None  # "x = 1; token = authToken"
     return v.span("v") if _mixed(value) else None
 
 
