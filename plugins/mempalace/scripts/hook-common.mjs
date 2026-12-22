@@ -80,12 +80,16 @@ export function resolveConfigDir(home = resolveHome()) {
       : path.join(home, '.config');
   const xdg = path.join(xdgBase, 'mempalace');
 
-  // A palace in ~/.mempalace decides only when the XDG directory holds no settings.
+  // A palace in ~/.mempalace decides only when the XDG directory holds no settings or key.
   const legacyStores = [
     path.join(legacy, 'palace', 'chroma.sqlite3'),
     path.join(legacy, 'palace', 'palace.sqlite3'),
   ];
-  if (legacyStores.some((p) => fs.existsSync(p)) && !holdsSettings(xdg)) {
+  if (
+    legacyStores.some((p) => fs.existsSync(p)) &&
+    !holdsSettings(xdg) &&
+    !fs.existsSync(path.join(xdg, 'redaction.key'))
+  ) {
     return legacy;
   }
 

@@ -721,3 +721,45 @@ def test_a_key_that_opens_and_cannot_be_read_stops_the_text(_config):
     (_config / KEY_FILE).symlink_to("/proc/self/mem")  # a regular file whose first bytes give EIO
     with pytest.raises(SecretPatternsUnavailable, match=r"cannot be read \(OSError\)"):
         redact(PROSE)
+
+
+@pytest.fixture
+def _xdg_home(tmp_path, monkeypatch):
+    """A home with no override: settings in ``~/.config/mempalace``, no palace yet."""
+    home = tmp_path / "home"
+    (home / ".config" / "mempalace").mkdir(parents=True)
+    for name in ("MEMPALACE_CONFIG_DIR", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    return home
+
+
+def _first_write(home):
+    palace = home / ".mempalace" / "palace"
+    palace.mkdir(parents=True)
+    (palace / "chroma.sqlite3").write_bytes(b"")
+
+
+def test_the_first_write_to_the_legacy_palace_starts_no_second_key(_xdg_home):
+    text = f"token {_token()} end"
+    before = redact(text)
+    _first_write(_xdg_home)
+    assert redact(text) == before
+    assert [p.parent.name for p in _xdg_home.rglob(KEY_FILE)] == ["mempalace"]
+
+
+def test_a_configured_pattern_applies_after_the_first_write_to_the_legacy_palace(_xdg_home):
+    config = _xdg_home / ".config" / "mempalace" / "config.json"
+    config.write_text('{"secret_patterns": ["spire-[0-9]{4}"]}', encoding="utf-8")
+    assert redact("the code is spire-0001") == "the code is [redacted custom]"
+    _first_write(_xdg_home)
+    assert redact("the code is spire-0002") == "the code is [redacted custom]"
+
+
+def test_a_key_made_beside_a_legacy_palace_stays_there(_xdg_home):
+    _first_write(_xdg_home)
+    text = f"token {_token()} end"
+    before = redact(text)
+    assert [p.parent.name for p in _xdg_home.rglob(KEY_FILE)] == [".mempalace"]
+    assert redact(text) == before

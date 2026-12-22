@@ -198,7 +198,8 @@ mempal_holds_settings() {
 # Print the config directory, resolved the way mempalace.config does:
 # $MEMPALACE_CONFIG_DIR, then a ~/.mempalace that holds settings, then
 # $XDG_CONFIG_HOME/mempalace (absolute values only) or ~/.config/mempalace,
-# unless that one holds no settings and ~/.mempalace holds a palace.
+# unless that one holds no settings or redaction key and ~/.mempalace holds a
+# palace.
 # Both environment values have a leading "~" expanded first, as in Python.
 mempal_config_dir() {
     case "${MEMPALACE_CONFIG_DIR:-}" in
@@ -218,7 +219,8 @@ mempal_config_dir() {
         /*|[A-Za-z]:[\\/]*) xdg="$xdg/mempalace" ;;
         *) xdg="$HOME/.config/mempalace" ;;
     esac
-    if [ -f "$legacy/palace/chroma.sqlite3" ] && ! mempal_holds_settings "$xdg"; then
+    if [ -f "$legacy/palace/chroma.sqlite3" ] && ! mempal_holds_settings "$xdg" \
+        && [ ! -f "$xdg/redaction.key" ]; then
         printf '%s\n' "$legacy"
         return
     fi

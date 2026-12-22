@@ -132,6 +132,7 @@ import time
 from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Tuple
 
 from .bip39_words import BIP39_ENGLISH
+from .paths import REDACTION_KEY_FILENAME as KEY_FILE
 
 logger = logging.getLogger(__name__)
 
@@ -1036,7 +1037,6 @@ def patterns() -> List[Pass]:
 # the key. Deleting the key starts a new one, and placeholders written after that differ from
 # those already stored. A key that cannot be read or parsed stops every write, as a broken config
 # does, and one that cannot be made stops a write that needs it; its contents are never quoted.
-KEY_FILE = "redaction.key"
 _KEY_HEX = re.compile(rb"[ \t\r\n]*([0-9a-fA-F]{64})[ \t\r\n]*")
 _KEY_WAITS = 20
 _key_lock = threading.Lock()

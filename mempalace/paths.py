@@ -7,7 +7,7 @@ Two roots, kept apart on purpose:
 
     1. ``$MEMPALACE_CONFIG_DIR`` if set (explicit override, used by tests and CI)
     2. ``~/.mempalace`` if it holds settings, or if it holds a palace and the
-       XDG directory below holds no settings
+       XDG directory below holds neither settings nor a redaction key
     3. ``$XDG_CONFIG_HOME/mempalace`` if ``XDG_CONFIG_HOME`` is set and absolute
     4. ``~/.config/mempalace``
 
@@ -33,6 +33,10 @@ DIRNAME = ".mempalace"
 # Files that mark a directory as the one an install keeps its settings in,
 # rather than an empty or leftover directory. Any one is enough.
 _SETTINGS_FILES = ("config.json", "people_map.json")
+
+# The key of the placeholder hashes (redact.py), made in the config directory
+# by the first text that needs it, which can be before any settings file.
+REDACTION_KEY_FILENAME = "redaction.key"
 
 
 def state_home(home: Optional[str] = None) -> Path:
@@ -197,11 +201,12 @@ def config_dir() -> Path:
 
     # A store alone does not say whose it is: an install that keeps its
     # settings in the XDG directory can have its palace here, and its first
-    # write must not switch it to a directory without those settings.
+    # write must not switch it to a directory without those settings, or to a
+    # second redaction key.
     xdg = _xdg_config_dir()
-    if _legacy_palace_has_store() and not _holds_settings(xdg):
-        return legacy
-    return xdg
+    if _holds_settings(xdg) or (xdg / REDACTION_KEY_FILENAME).is_file():
+        return xdg
+    return legacy if _legacy_palace_has_store() else xdg
 
 
 def config_palace_path(directory: Path) -> Path:
