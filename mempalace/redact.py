@@ -2581,6 +2581,28 @@ class _Anchors:
         return name in self._names
 
 
+class _LooseRuns:
+    """The bare runs that loose values are read from (_BARE_LOOSE), the last one kept. Every key in
+    one unbroken run has the run's own end, and a "(" or "[" there keeps the value of each of them
+    ("token:token:x("), so the run is read once, not once per key (2026-12-22 review, T1)."""
+
+    __slots__ = ("_text", "_start", "_end", "_bracket")
+
+    def __init__(self, text: str):
+        self._text, self._start, self._end, self._bracket = text, 0, 0, False
+
+    def at(self, start: int) -> Optional[Tuple[int, bool]]:
+        """Where the run that holds ``start`` ends and whether a bracket opens there; None when no
+        value starts at ``start``."""
+        if not self._start <= start < self._end:
+            v = _BARE_LOOSE.match(self._text, start)
+            if v is None:
+                return None
+            self._start, self._end = v.span("v")
+            self._bracket = bool(v.group("after"))
+        return self._end, self._bracket
+
+
 def _nested_below(text: str, line_start: int, key_start: int, stop: int) -> bool:
     """Whether the line after the one that ends at ``stop`` is indented deeper than the key."""
     if text.startswith("\r\n", stop) or text.startswith("\\r\\n", stop):
@@ -2844,7 +2866,7 @@ def _tight_code(text: str, start: int, end: int, name: str) -> bool:
 _FETCH_CREDENTIALS = frozenset({"include", "omit", "same-origin"})
 
 
-def _value_span(text: str, key: re.Match, anchors: "_Anchors"):
+def _value_span(text: str, key: re.Match, anchors: "_Anchors", runs: "_LooseRuns"):
     """Where the secret value after a secret-named key sits, or None to leave it."""
     if key.group("name") == "PWD" and _PATH_VALUE.match(text, key.end()):
         return None  # "PWD=/home/u/project": the shell's working directory
@@ -2892,18 +2914,18 @@ def _value_span(text: str, key: re.Match, anchors: "_Anchors"):
         rest = _BARE_LOOSE.match(text, lead.end())
         if rest:
             return at, rest.end("v")
-    v = _BARE_LOOSE.match(text, at)
-    if v is None:
-        return None
-    value = v.group("v")
-    # "password = getpass()", "token = os.environ[...]", "secret = self.secret": code, not a value.
-    if v.group("after") or _DOTTED_IDENTIFIER.match(value) or _placeholder_value(value):
-        return None
+    run = runs.at(at)
+    if run is None or run[1]:
+        return None  # "password = getpass()", "token = os.environ[...]": code, not a value
+    end = run[0]
+    value = text[at:end]
+    if _DOTTED_IDENTIFIER.match(value) or _placeholder_value(value):
+        return None  # "secret = self.secret"
     sep = key.group("sep")
-    code = "=" in sep or "＝" in sep or text.startswith((",", ";", ")"), v.end())
+    code = "=" in sep or "＝" in sep or text.startswith((",", ";", ")"), end)
     if _is_code(value, key.group("name"), code):
         return None  # "x = 1; token = authToken"
-    return v.span("v") if _mixed(value) else None
+    return (at, end) if _mixed(value) else None
 
 
 # A flat list after a secret-named key and ":" or a spaced "=": ``'aesKey': ['…', '…']``,
@@ -3522,7 +3544,7 @@ def _redact_assignments(text: str, wide: bool = False) -> str:
     )
     out, pos = [], 0
     memo: Dict[int, Tuple[Optional[List[Tuple[int, int]]], int]] = {}
-    anchors = _Anchors(text)
+    anchors, runs = _Anchors(text), _LooseRuns(text)
     for k in _KEY.finditer(text):
         if k.start() < pos:
             continue
@@ -3531,7 +3553,7 @@ def _redact_assignments(text: str, wide: bool = False) -> str:
         if secret or _bw_notes(text, k, items, wide):
             spans = _list_spans(text, k, memo) if secret else None
             if spans is None:
-                span = _value_span(text, k, anchors)
+                span = _value_span(text, k, anchors, runs)
                 if span and name == "credentials" and text[slice(*span)] in _FETCH_CREDENTIALS:
                     continue
                 spans = [span] if span else []

@@ -2038,6 +2038,41 @@ def test_code_after_a_secret_name_scales_linearly():
     _scales_linearly(lambda n: "see password: ${" + "x" * n + "} here", 2000)
 
 
+def test_keys_in_one_run_before_a_bracket_scale_linearly():
+    """The bracket keeps the value of every key in the run, so none of them ends the search."""
+    _scales_linearly(lambda n: "token:" * n + "x(", 1000)
+    _scales_linearly(lambda n: "token:" * n + "x[", 1000)
+    _scales_linearly(lambda n: "a/token:b" * n + "(", 1000)
+    _scales_linearly(lambda n: "password：" * n + "x(", 1000)
+    # On a longer run a copy of each kept value would show as well, sooner in a text with an emoji
+    # (four bytes per character).
+    _scales_linearly(lambda n: "🔑 " + "token:" * n + "x(", 10_000)
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # What a run holds after its first key is still judged on its own.
+        ("see token:token:Summer2026x(", None),
+        ("see token:password=Summer2026x(", "see token:password=[redacted assignment]"),
+        ("see token:a/pin:4821(", "see token:a/pin:[redacted assignment]("),
+        # The next run is read anew: its own end and its own bracket.
+        ("see token:x( token:Summer2026x", "see token:x( token:[redacted assignment]"),
+        ("see token:x(token:Summer2026x", "see token:x(token:[redacted assignment]"),
+        (
+            "see token:x[ token:y( token:Summer2026x)",
+            "see token:x[ token:y( token:[redacted assignment])",
+        ),
+        ("see token:rotated token:Summer2026x(", None),
+        ("see token:Summer2026x token:y(", "see token:[redacted assignment] token:y("),
+        ("see token:x(token:", None),
+        ("see token:token:", None),
+    ],
+)
+def test_a_run_with_several_keys_is_judged_key_by_key(text, expected):
+    assert _settled(text, skip_shapes=True) == (expected or text)
+
+
 # ── Secrets after a command-line flag ────────────────────────────────────
 
 
