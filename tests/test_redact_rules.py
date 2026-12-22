@@ -843,6 +843,41 @@ def test_a_hex_value_whose_name_or_line_names_a_hash_stays(template):
     assert redact(text, skip_shapes=True) == text
 
 
+# fetch() takes one of three words after "credentials", which say what is sent and hold nothing.
+@pytest.mark.parametrize("word", ["include", "omit", "same-origin"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        'fetch(url, {{ credentials: "{w}" }})',
+        "  credentials: '{w}',",
+        '{{"credentials": "{w}", "mode": "cors"}}',
+        '{{\\"credentials\\": \\"{w}\\"}}',
+        'const init = {{credentials:"{w}"}};',
+        "credentials={w}",
+        "credentials: {w}",
+    ],
+)
+def test_the_fetch_credentials_option_stays(template, word):
+    text = template.format(w=word)
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "text, secret",
+    [
+        ('credentials: "include9"', "include9"),
+        ('credentials: "same-origin hunter22"', "hunter22"),
+        ("credentials=include,hunter22", "hunter22"),
+        ('credentials: "Include"', "Include"),
+        ('password: "include"', "include"),
+        ('db_credentials: "include"', "include"),
+        ('credentials: "hunter22"', "hunter22"),
+    ],
+)
+def test_any_other_value_or_name_than_the_fetch_option_is_hidden(text, secret):
+    assert secret not in _settled(text)
+
+
 def test_a_hint_label_reaches_while_its_bracket_is_open():
     keys = [_rand(64, HEX) for _ in range(40)]
     text = (

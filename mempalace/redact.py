@@ -2840,6 +2840,10 @@ def _tight_code(text: str, start: int, end: int, name: str) -> bool:
     return core != value and bool(core) and (core in _CODE_CONSTANTS or _is_code(core, name, True))
 
 
+# The words that the browser's fetch() takes after "credentials": which cookies to send.
+_FETCH_CREDENTIALS = frozenset({"include", "omit", "same-origin"})
+
+
 def _value_span(text: str, key: re.Match, anchors: "_Anchors"):
     """Where the secret value after a secret-named key sits, or None to leave it."""
     if key.group("name") == "PWD" and _PATH_VALUE.match(text, key.end()):
@@ -3528,6 +3532,8 @@ def _redact_assignments(text: str, wide: bool = False) -> str:
             spans = _list_spans(text, k, memo) if secret else None
             if spans is None:
                 span = _value_span(text, k, anchors)
+                if span and name == "credentials" and text[slice(*span)] in _FETCH_CREDENTIALS:
+                    continue
                 spans = [span] if span else []
         elif _PIN_NAME.search(name):
             span = _pin_span(text, k)
