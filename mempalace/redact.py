@@ -3077,14 +3077,14 @@ _COMMAND_REACH = 2000
 _COMMAND_RULES = (
     (r"sshpass", r"[ \t]-p[ \t]*", True, None),
     (r"(?:mysql|mariadb|mysqldump|mysqladmin)", r"[ \t]-p(?=[^\s-])", True, None),
-    (r"(?:docker|podman)[ \t]+login", r"[ \t]-p[ \t]+", True, None),
+    (r"(?:docker|podman)[ \t]+login", r"[ \t]-p[ \t]*", True, None),
     (r"ssh-keygen", r"[ \t]-[NP][ \t]+", False, None),
     (r"openssl", r"[ \t]-k[ \t]+", True, None),
     (r"redis-cli", r"[ \t]-a[ \t]+", True, None),
-    (r"mongo(?:sh|dump|restore|export|import|stat|top|files)?", r"[ \t]-p[ \t]+", True, None),
+    (r"mongo(?:sh|dump|restore|export|import|stat|top|files)?", r"[ \t]-p[ \t]*", True, None),
     (r"ldappasswd", r"[ \t]-[asw][ \t]+", False, None),
-    (r"ldap(?:search|add|modify|delete|modrdn|compare|whoami|exop)", r"[ \t]-w[ \t]+", True, None),
-    (r"(?:unzip|zip|zipcloak)", r"[ \t]-P[ \t]+", True, None),
+    (r"ldap(?:search|add|modify|delete|modrdn|compare|whoami|exop)", r"[ \t]-w[ \t]*", True, None),
+    (r"(?:unzip|zip|zipcloak)", r"[ \t]-P[ \t]*", True, None),
     (r"7z[arz]?", r"[ \t]-p(?=[^\s-])", True, None),
     (r"rabbitmqctl", r"[ \t](?:add_user|change_password)[ \t]+[^\s]+[ \t]+", True, None),
     (r"curl", r"[ \t](?:-[uU][ \t]*|--(?:proxy-)?user(?:[ \t]+|=))", False, ":"),
@@ -3166,8 +3166,8 @@ def _flag_word(text: str, at: int, limit: int | None = None):
     if verdict is not None:
         return verdict or None
     word = text[start:end]
-    if not word or _FLAG_PATH.fullmatch(word):
-        return None
+    if not word.strip("`,.:;") or _FLAG_PATH.fullmatch(word):
+        return None  # nothing but the punctuation after a flag that prose names ("`zip -P`,")
     if word.rstrip(_FLAG_PROSE_TRIM).lower() in _FLAG_PROSE:
         return None
     return start, end
