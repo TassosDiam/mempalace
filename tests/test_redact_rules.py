@@ -1909,8 +1909,10 @@ def test_a_password_with_a_dot_after_a_name_of_code_is_hidden(text, secret):
         "    api_key = args.key",
         "    password = cfg.DatabasePassword",
         "    token=config.token,",
+        "f(g(token=config.token))",
         "password: args.token",
         "opts: {user: admin.user, password: admin.password}",
+        "f(token=cfg.get(x))",
         "    token = resp.token",
         "    login(password=form_data.password)",
         "  password: request.password",
@@ -1943,6 +1945,8 @@ def test_code_after_a_secret_name_scales_linearly():
     _scales_linearly(lambda n: "token=x," * n, 2000)
     _scales_linearly(lambda n: "token=a(token=x)" + ".b(token=x)" * n + ",", 2000)
     _scales_linearly(lambda n: "f(" * n + "token=x" + ")" * n, 2000)
+    _scales_linearly(lambda n: "password=None" + ")" * n, 50_000)
+    _scales_linearly(lambda n: "f(password=cfg.password" + ")" * n, 50_000)
     _scales_linearly(lambda n: "see password: ${" + "x" * n + "} here", 2000)
 
 

@@ -2817,10 +2817,9 @@ def _tight_code(text: str, start: int, end: int, name: str) -> bool:
             break
     if _OPEN_SUBSTITUTION.fullmatch(value):
         return True
-    core = value
-    extra = value.count(")") - value.count("(")
-    while extra > 0 and core.endswith(")"):
-        core, extra = core[:-1], extra - 1
+    # The ")" of the calls around it, taken off in one cut.
+    extra = max(0, value.count(")") - value.count("("))
+    core = value[: max(len(value.rstrip(")")), len(value) - extra)]
     if core.endswith(","):
         core = core[:-1]
     return core != value and bool(core) and (core in _CODE_CONSTANTS or _is_code(core, name, True))
