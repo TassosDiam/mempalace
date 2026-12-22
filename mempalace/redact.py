@@ -1092,19 +1092,37 @@ def _make_key(path: str) -> None:
         fsio.unlink_quietly(tmp)
 
 
-def _read_key(path: str) -> bytes:
-    if os.name != "nt":
-        # A key others can read lets them test guesses again; it is the owner's file, so close it.
+def _open_key(path: str) -> Tuple[int, os.stat_result]:
+    """``path`` open for reading, with its ``fstat``. Only a regular file is a key: a pipe there
+    would hold every text until something wrote to it."""
+    from . import fsio
+
+    linked = os.path.islink(path)
+    try:
+        fd, st = fsio.open_source_file(os.path.realpath(path) if linked else path)
+    except OSError as exc:
+        why = f"cannot be read ({type(exc).__name__})"
+        if os.path.exists(path) and not os.path.isfile(path):
+            why = "is not a regular file"
+        raise _key_unusable(path, why) from None
+    # A key others can read lets them test guesses again, so it is closed to them: the open file,
+    # not the name, which could lead elsewhere by now. A key kept behind a link is read, but the
+    # file it leads to is not this module's to change.
+    if os.name != "nt" and not linked and stat.S_IMODE(st.st_mode) & 0o077:
         try:
-            if stat.S_IMODE(os.stat(path).st_mode) & 0o077:
-                os.chmod(path, 0o600)
+            os.fchmod(fd, 0o600)
         except OSError:
             pass
+    return fd, st
+
+
+def _read_key(path: str) -> bytes:
     try:
         for _ in range(_KEY_WAITS):
-            with open(path, "rb") as handle:
+            fd, st = _open_key(path)
+            with os.fdopen(fd, "rb") as handle:
                 raw = handle.read(4096)
-            if raw or time.time() - os.stat(path).st_mtime > 1:
+            if raw or time.time() - st.st_mtime > 1:
                 break
             # Empty and new: with no hard links the name is there before the key is in it
             # (_make_key), so the process that is making it gets a moment to write it.

@@ -520,3 +520,157 @@ def test_an_empty_key_left_from_before_is_not_waited_for(_config, monkeypatch):
     monkeypatch.setattr(module.time, "sleep", lambda s: pytest.fail("waited"))
     with pytest.raises(SecretPatternsUnavailable, match="is not 64 hex digits"):
         redact(PROSE)
+
+
+# What stands at the key's path may not be a key. Reading it closed whatever the path led to: the
+# target of a link went to 0600 wherever it was, and so did a directory.
+
+_needs_links = pytest.mark.skipif(not POSIX, reason="POSIX links and modes")
+
+
+def _mode(path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def _key_file(path, key: bytes, mode: int = 0o644):
+    path.write_bytes((key.hex() + "\n").encode("ascii"))
+    path.chmod(mode)
+    return path
+
+
+@_needs_links
+def test_a_linked_key_is_used_and_its_target_keeps_its_mode(_config, tmp_path):
+    key = bytes(range(32))
+    target = _key_file(tmp_path / "some.key", key)
+    (_config / KEY_FILE).symlink_to(target)
+    value = _token()
+    assert redact(value) == _keyed(key, "github", value)
+    assert _mode(target) == 0o644 and (_config / KEY_FILE).is_symlink()
+
+
+@_needs_links
+def test_a_linked_key_that_changes_is_read_again(_config, tmp_path):
+    target = _key_file(tmp_path / "some.key", bytes(range(32)))
+    (_config / KEY_FILE).symlink_to(target)
+    value = _token()
+    redact(value)
+    os.replace(_key_file(tmp_path / "new.key", bytes(range(32, 64))), target)
+    assert redact(value) == _keyed(bytes(range(32, 64)), "github", value)
+
+
+@_needs_links
+def test_a_link_to_a_file_that_is_no_key_leaves_that_file_alone(_config, tmp_path):
+    target = tmp_path / "notes.txt"
+    target.write_bytes(DAMAGED)
+    target.chmod(0o644)
+    (_config / KEY_FILE).symlink_to(target)
+    with pytest.raises(SecretPatternsUnavailable, match="is not 64 hex digits"):
+        redact(PROSE)
+    assert _mode(target) == 0o644 and target.read_bytes() == DAMAGED
+
+
+@_needs_links
+@pytest.mark.parametrize("linked", [False, True], ids=["itself", "linked"])
+def test_a_directory_in_the_keys_place_keeps_its_mode(_config, tmp_path, linked):
+    directory = tmp_path / "folder" if linked else _config / KEY_FILE
+    directory.mkdir()
+    directory.chmod(0o775)
+    if linked:
+        (_config / KEY_FILE).symlink_to(directory)
+    with pytest.raises(SecretPatternsUnavailable, match="is not a regular file"):
+        redact(PROSE)
+    assert _mode(directory) == 0o775
+
+
+@_needs_links
+@pytest.mark.parametrize("linked", [False, True], ids=["itself", "linked"])
+def test_a_pipe_in_the_keys_place_stops_the_text_at_once(_config, tmp_path, linked):
+    # Opening a pipe to read waits for a writer, and every text reads the key.
+    import threading
+
+    pipe = tmp_path / "pipe" if linked else _config / KEY_FILE
+    os.mkfifo(pipe)
+    pipe.chmod(0o644)
+    if linked:
+        (_config / KEY_FILE).symlink_to(pipe)
+    said = []
+
+    def read():
+        try:
+            redact(PROSE)
+        except SecretPatternsUnavailable as exc:
+            said.append(str(exc))
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(5)
+    waited = reader.is_alive()
+    while reader.is_alive():  # let it go, or it holds the key's lock for every later test
+        try:
+            os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+        reader.join(0.01)
+    assert not waited
+    assert len(said) == 1 and "is not a regular file" in said[0]
+    assert _mode(pipe) == 0o644
+
+
+@_needs_links
+@pytest.mark.parametrize("when", ["checked", "opening", "opened"])
+def test_a_link_put_in_the_keys_place_during_the_read_changes_no_other_file(
+    _config, tmp_path, monkeypatch, when
+):
+    path = _key_file(_config / KEY_FILE, bytes(range(32)))
+    target = _key_file(tmp_path / "other.txt", bytes(range(32, 64)))
+    real_open, real_islink, swapped = os.open, os.path.islink, []
+
+    def swap():
+        if not swapped:
+            swapped.append(True)
+            path.unlink()
+            path.symlink_to(target)
+
+    def islink(name):
+        was = real_islink(name)
+        if os.fspath(name) == str(path) and when == "checked":
+            swap()
+        return was
+
+    def open_(name, flags, *args, **kwargs):
+        ours = os.fspath(name) == str(path)
+        if ours and when == "opening":
+            swap()
+        fd = real_open(name, flags, *args, **kwargs)
+        if ours and when == "opened":
+            swap()
+        return fd
+
+    monkeypatch.setattr(os, "open", open_)
+    monkeypatch.setattr(os.path, "islink", islink)
+    try:
+        redact(PROSE)
+    except SecretPatternsUnavailable as exc:
+        assert "cannot be read" in str(exc)  # this text stops; the next one reads the link
+    assert swapped and _mode(target) == 0o644
+
+
+@_needs_links
+def test_a_key_whose_mode_cannot_be_changed_is_still_used(_config, monkeypatch):
+    # Another user's file that this one may read.
+    key = bytes(range(32))
+    _key_file(_config / KEY_FILE, key)
+
+    def fchmod(fd, mode):
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(os, "fchmod", fchmod)
+    value = _token()
+    assert redact(value) == _keyed(key, "github", value)
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/mem"), reason="needs a file that opens only")
+def test_a_key_that_opens_and_cannot_be_read_stops_the_text(_config):
+    (_config / KEY_FILE).symlink_to("/proc/self/mem")  # a regular file whose first bytes give EIO
+    with pytest.raises(SecretPatternsUnavailable, match=r"cannot be read \(OSError\)"):
+        redact(PROSE)
