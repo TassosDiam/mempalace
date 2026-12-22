@@ -1040,7 +1040,8 @@ KEY_FILE = "redaction.key"
 _KEY_HEX = re.compile(rb"[ \t\r\n]*([0-9a-fA-F]{64})[ \t\r\n]*")
 _KEY_WAITS = 20
 _key_lock = threading.Lock()
-_key_cache: Dict[str, Any] = {"sig": None, "key": None}
+# "waited" is the file that was waited for and stayed empty (see _read_key).
+_key_cache: Dict[str, Any] = {"sig": None, "key": None, "waited": None}
 
 
 def _key_unusable(path: str, why: str) -> RedactionKeyUnusable:
@@ -1122,11 +1123,15 @@ def _read_key(path: str) -> bytes:
             fd, st = _open_key(path)
             with os.fdopen(fd, "rb") as handle:
                 raw = handle.read(4096)
-            if raw or time.time() - st.st_mtime > 1:
+            fresh = 0 <= time.time() - st.st_mtime <= 1
+            if raw or not fresh or _key_cache["waited"] == (path, st.st_ino):
                 break
             # Empty and new: with no hard links the name is there before the key is in it
-            # (_make_key), so the process that is making it gets a moment to write it.
+            # (_make_key), so the process that is making it gets a moment to write it. Once: an
+            # empty file that keeps a new date would hold every text for that moment.
             time.sleep(0.01)
+        else:
+            _key_cache["waited"] = (path, st.st_ino)
     except OSError as exc:
         raise _key_unusable(path, f"cannot be read ({type(exc).__name__})") from None
     m = _KEY_HEX.fullmatch(raw)
@@ -1153,7 +1158,7 @@ def _key_in(directory: str, make: bool) -> Optional[bytes]:
             except OSError as exc:
                 raise _key_not_made(path, type(exc).__name__) from None
         key = _read_key(path)
-        _key_cache["sig"], _key_cache["key"] = (path, _stat_sig(path)), key
+        _key_cache.update(sig=(path, _stat_sig(path)), key=key, waited=None)
         return key
 
 

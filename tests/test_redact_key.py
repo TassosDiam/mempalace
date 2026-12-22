@@ -522,6 +522,53 @@ def test_an_empty_key_left_from_before_is_not_waited_for(_config, monkeypatch):
         redact(PROSE)
 
 
+def test_an_empty_key_dated_in_the_future_is_not_waited_for(_config, monkeypatch):
+    # A clock that was set back leaves one; no age passed one second, so every text waited.
+    from mempalace import redact as module
+
+    path = _config / KEY_FILE
+    path.write_bytes(b"")
+    later = module.time.time() + 86_400
+    os.utime(path, (later, later))
+    monkeypatch.setattr(module.time, "sleep", lambda s: pytest.fail("waited"))
+    with pytest.raises(SecretPatternsUnavailable, match="is not 64 hex digits"):
+        redact(PROSE)
+
+
+@pytest.mark.parametrize("touched", [False, True], ids=["left alone", "touched before each text"])
+def test_a_new_key_that_stays_empty_is_waited_for_once(_config, monkeypatch, touched):
+    from mempalace import redact as module
+
+    path, waits = _config / KEY_FILE, []
+    path.write_bytes(b"")
+    monkeypatch.setattr(module.time, "sleep", waits.append)
+    for _ in range(3):
+        if touched:
+            os.utime(path)
+        with pytest.raises(SecretPatternsUnavailable, match="is not 64 hex digits"):
+            redact(PROSE)
+    assert 0 < sum(waits) <= 0.21
+
+
+def test_a_key_that_failed_is_used_once_it_is_whole(_config, monkeypatch):
+    from mempalace import redact as module
+
+    key, path = bytes(range(32)), _config / KEY_FILE
+    path.write_bytes(b"")
+    monkeypatch.setattr(module.time, "sleep", lambda s: None)
+    with pytest.raises(SecretPatternsUnavailable):
+        redact(PROSE)
+    path.write_bytes((key.hex() + "\n").encode("ascii"))
+    value = _token()
+    assert redact(value) == _keyed(key, "github", value)
+    # The same file, emptied again by the process that writes it, gets its moment again.
+    path.write_bytes(b"")
+    monkeypatch.setattr(
+        module.time, "sleep", lambda s: path.write_bytes((key.hex() + "\n").encode("ascii"))
+    )
+    assert redact(value) == _keyed(key, "github", value)
+
+
 # What stands at the key's path may not be a key. Reading it closed whatever the path led to: the
 # target of a link went to 0600 wherever it was, and so did a directory.
 
