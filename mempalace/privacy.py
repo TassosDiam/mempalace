@@ -35,7 +35,9 @@ _PRIVATE_TAG_RE = re.compile(
 # plain text (a note, a file, one message) the unit is the whole text. The
 # conversation miner's normalizer calls this on each message, tool call and
 # tool output of a parsed session before joining them, so there the unit is
-# the real one. A transcript that arrives already joined (plain text with "> "
+# the real one; it then looks for the other half in the rest of the session
+# (``hide_private_unit``), and a pair across messages hides all between. A
+# transcript that arrives already joined (plain text with "> "
 # turns) has only the shape of its lines to go by, so with ``transcript`` the
 # unit is narrower, and a session that names the tag does not lose the rest of
 # itself: a tool output whose lines all carry the "→ " arrow (a shortened one
@@ -140,8 +142,19 @@ def redact_private_spans(
     """
     if not enabled or not isinstance(text, str) or not text:
         return text
+    return _hide_spans(text, marker, transcript)[0]
+
+
+def hide_private_unit(text: str) -> tuple[str, int, int]:
+    """``text``, one message or tool block, with its spans hidden, and how many closing and opening
+    tags in it had no partner. Each of those hid up to an end of the text, so what lies between an
+    opener here and a closer in a later unit is the units between them."""
+    return _hide_spans(text, PRIVATE_MARKER, False)
+
+
+def _hide_spans(text: str, marker: str, transcript: bool) -> tuple[str, int, int]:
     if not _has_private_tag(text):
-        return text
+        return text, 0, 0
 
     open_stack: list["re.Match[str]"] = []
     spans: list[tuple[int, int]] = []
@@ -173,7 +186,7 @@ def redact_private_spans(
             spans.append((min(covered, m.start()), m.end()))
 
     if not spans:
-        return text
+        return text, 0, 0
 
     # Sort and merge nested or touching spans so nested <private> blocks
     # collapse cleanly into a single marker.
@@ -195,7 +208,7 @@ def redact_private_spans(
         cursor = end
     if cursor < len(text):
         parts.append(text[cursor:])
-    return "".join(parts)
+    return "".join(parts), len(loose_closers), len(loose)
 
 
 def redact_private_text(

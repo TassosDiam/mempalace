@@ -22,6 +22,7 @@ No API key. No internet. Everything local.
 import json
 import os
 import re
+import secrets
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -29,7 +30,7 @@ from typing import Optional, Tuple
 
 from ._source_state import SourceChangedDuringReadError
 from .fsio import read_source_text
-from .privacy import _redact_private_spans_only
+from .privacy import hide_private_unit
 
 
 class UnparsedCodexTranscriptError(ValueError):
@@ -54,19 +55,78 @@ def _record(transform: str) -> None:
         run.applied.add(transform)
 
 
-def _hide_private(text):
+def _hide_private_unit(text, kind):
     """``<private>`` spans of one message, tool call or tool output become the marker, when the
-    open ``recording_transforms`` block asks for it.
+    open ``recording_transforms`` block asks for it. Returns the text and what goes before and
+    after it: a mark for tags that found no partner in it, for ``_hide_between``, or "".
 
     Only the parser knows where a message or a tool block ends: once the conversation is joined, a
     line of content can look like a user turn or a tool call. So an unpaired tag hides to the end
     of its own unit (or from its start), and a pair is hidden before a long tool output or input
-    is cut, which would otherwise leave half of it unpaired.
+    is cut, which would otherwise leave half of it unpaired. ``kind`` is "m" for a message and
+    "t" for a tool block, whose caller cuts the text before it adds the marks.
     """
     run = _NORMALIZE_RUN.get()
     if run is None or not run.redact_private or not text:
-        return text
-    return _redact_private_spans_only(text)
+        return text, "", ""
+    text, closers, openers = hide_private_unit(text)
+    return text, run.half_pair(kind, "c", closers), run.half_pair(kind, "o", openers)
+
+
+def _hide_private(text):
+    """``_hide_private_unit`` for a whole message, which nothing cuts."""
+    text, before, after = _hide_private_unit(text, "m")
+    return f"{before}{text}{after}" if before or after else text
+
+
+def _hide_between(messages, mark):
+    """Drop what lies between the halves of a ``<private>`` pair left in different units.
+
+    Each half has hidden its own unit up to the pair, so only the text between the two ``mark``
+    matches is left. Tags of messages pair first, then tags of tool blocks, so a stray tag in a
+    tool output does not end the user's pair; then any two that are left. A tag with no partner in
+    the whole session has hidden its own unit and hides no more. The marks go in every case.
+    """
+    halves = [
+        [m.group("kind"), m.group("side"), int(m.group("count")), (i, m.start()), (i, m.end())]
+        for i, (_role, text) in enumerate(messages)
+        for m in mark.finditer(text)
+    ]
+    cuts = []
+    for kinds in ("m", "t", "mt"):
+        openers = []
+        for half in halves:
+            if half[0] not in kinds:
+                continue
+            if half[1] == "o":
+                openers.append(half)
+                continue
+            while half[2] and openers:
+                paired = min(half[2], openers[-1][2])
+                half[2] -= paired
+                openers[-1][2] -= paired
+                if paired:
+                    cuts.append((openers[-1][3], half[4]))
+                if not openers[-1][2]:
+                    openers.pop()
+    merged = []
+    for start, end in sorted(cuts):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    texts, dropped = [text for _role, text in messages], set()
+    for (i, start), (j, end) in reversed(merged):  # last first, so earlier offsets still hold
+        if i == j:
+            texts[i] = texts[i][:start] + "\n" + texts[i][end:]
+        else:
+            texts[i], texts[j] = texts[i][:start], texts[j][end:]
+            dropped.update(range(i + 1, j))
+    return [
+        (role, mark.sub("", texts[i]))
+        for i, (role, _text) in enumerate(messages)
+        if i not in dropped
+    ]
 
 
 # ─── Noise stripping ─────────────────────────────────────────────────────
@@ -1127,7 +1187,9 @@ def _try_continue_json(data) -> Optional[str]:
 
         if not text:
             continue
-        text = _hide_private(text)  # before a tool message joins the assistant turn
+        # Before a tool message joins the assistant turn.
+        text, before, after = _hide_private_unit(text, "t" if role == "tool" else "m")
+        text = f"{before}{text}{after}"
 
         if role == "user":
             messages.append(("user", text))
@@ -1195,12 +1257,12 @@ def _format_tool_use(block: dict) -> str:
         inp = {}
 
     if name == "Bash":
-        cmd = _hide_private(inp.get("command", ""))
+        cmd, before, after = _hide_private_unit(inp.get("command", ""), "t")
         _note_input_left_out(inp, ("command",))
         if len(cmd) > 200:
             _record("conversations.tool_input_summarize")
             cmd = cmd[:200] + "..."
-        return f"[Bash] {cmd}"
+        return f"{before}[Bash] {cmd}{after}"
 
     if name == "Read":
         path = inp.get("file_path", "?")
@@ -1232,11 +1294,11 @@ def _format_tool_use(block: dict) -> str:
         return f"[{name} {path}]"
 
     # Unknown tool — serialize input, truncate
-    summary = _hide_private(json.dumps(inp, separators=(",", ":")))
+    summary, before, after = _hide_private_unit(json.dumps(inp, separators=(",", ":")), "t")
     if len(summary) > 200:
         _record("conversations.tool_input_summarize")
         summary = summary[:200] + "..."
-    return f"[{name}] {summary}"
+    return f"{before}[{name}] {summary}{after}"
 
 
 def _note_input_left_out(inp: dict, shown: tuple) -> None:
@@ -1290,7 +1352,13 @@ def _format_tool_result(content, tool_name: str) -> str:
         _record("tool_result_omitted")
         return ""
 
-    text = _hide_private(text)  # before a cut can take one half of a pair away
+    # Before a cut can take one half of a pair away.
+    text, before, after = _hide_private_unit(text, "t")
+    return f"{before}{_cut_tool_result(text, tool_name)}{after}"
+
+
+def _cut_tool_result(text: str, tool_name: str) -> str:
+    """A tool's output with its arrow, shortened by what the tool is."""
     lines = text.split("\n")
 
     # Bash — head + tail
@@ -1337,6 +1405,22 @@ class NormalizeRun:
         self.redact_private = redact_private
         self.applied: set = set()
         self.encoding = "utf-8"
+        self._half_pair = ""  # what every mark of this run starts with, once there is one
+
+    def half_pair(self, kind: str, side: str, count: int) -> str:
+        """The mark for ``count`` ``<private>`` tags of one unit that found no partner in it: "o"
+        for openers, "c" for closers. It is random, so no text of the session can hold one."""
+        if not count:
+            return ""
+        self._half_pair = self._half_pair or f"\ue000{secrets.token_hex(8)}"
+        return f"{self._half_pair}{kind}{side}{count}\ue001"
+
+    @property
+    def half_pair_marks(self) -> Optional["re.Pattern[str]"]:
+        """The pattern of the marks this run made, or None when it made none."""
+        if not self._half_pair:
+            return None
+        return re.compile(self._half_pair + "(?P<kind>[mt])(?P<side>[oc])(?P<count>[0-9]+)\ue001")
 
     @property
     def transforms(self) -> str:
@@ -1353,7 +1437,8 @@ def recording_transforms(spellcheck: bool = False, redact_private: bool = False)
     block, and spell-correct their user messages when ``spellcheck`` is on.
 
     With ``redact_private`` on, ``<private>`` spans are replaced one message,
-    tool call or tool output at a time, where each one's end is still known.
+    tool call or tool output at a time, where each one's end is still known,
+    and a pair left in two of them hides what lies between.
 
     Yields a ``NormalizeRun``. Turns are kept as written otherwise.
     """
@@ -1376,6 +1461,9 @@ def _messages_to_transcript(messages: list, *, hidden: bool = False) -> str:
     run = _NORMALIZE_RUN.get()
     if not hidden:
         messages = [(role, _hide_private(text)) for role, text in messages]
+    marks = run.half_pair_marks if run is not None else None
+    if marks is not None:
+        messages = _hide_between(messages, marks)
     lines = []
     i = 0
     while i < len(messages):

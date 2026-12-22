@@ -752,6 +752,214 @@ class TestConvoMinerPrivateUnits:
         assert [w for w in ("zebra1", "zebra2") if w in docs] == []
         assert [w for w in public if w not in docs] == []
 
+    # A pair whose halves are in different messages: each message has one tag with no partner of its
+    # own, and what lies between has none. The pair hides it all, as it did on the joined text.
+
+    @staticmethod
+    def _assert_hidden(docs, private, public):
+        assert [w for w in private if w in docs] == []
+        assert [w for w in public if w not in docs] == []
+        assert "\ue000" not in docs and "\ue001" not in docs  # nothing of the marks is filed
+
+    def test_a_pair_across_messages_hides_the_messages_between(self, tmp_path):
+        entries = [
+            _user_entry("From here on it is personal, PUBLIC1 <private> zebra1"),
+            _assistant_entry("Understood, about zebra2.", "Bash", {"command": "cat zebra3.txt"}),
+            _tool_result_entry("diary line zebra4\ndiary line zebra5"),
+            _assistant_entry("I read it: zebra6."),
+            _user_entry("Some more about zebra7"),
+            _assistant_entry("Yes, zebra8."),
+            _user_entry("zebra9, that was all </private> now the public part, PUBLIC2"),
+            _assistant_entry("Back to work, about PUBLIC3."),
+            _user_entry("The next question is about PUBLIC4."),
+            _assistant_entry("Sure, here is the answer about PUBLIC5."),
+        ]
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(entries))
+        self._assert_hidden(docs, [f"zebra{i}" for i in range(1, 10)], _PUBLIC)
+
+    def test_a_message_between_with_its_own_pair_does_not_end_it(self, tmp_path):
+        entries = [
+            _user_entry("Personal from here, PUBLIC1 <private> zebra1"),
+            _assistant_entry("About <private>zebra2</private> and zebra3."),
+            _user_entry("zebra4 <private>zebra5</private> zebra6"),
+            _assistant_entry("Yes, zebra7."),
+            _user_entry("zebra8, that was all </private> now PUBLIC2"),
+            _assistant_entry("Back to work, about PUBLIC3."),
+        ]
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(entries))
+        self._assert_hidden(docs, [f"zebra{i}" for i in range(1, 9)], _PUBLIC[:3])
+
+    def test_nested_pairs_across_messages_hide_to_the_last_closer(self, tmp_path):
+        entries = [
+            _user_entry("Personal, PUBLIC1 <private> zebra1 <private> zebra2"),
+            _assistant_entry("About zebra3."),
+            _user_entry("zebra4 </private> still zebra5"),
+            _assistant_entry("Yes, zebra6."),
+            _user_entry("zebra7 </private> now PUBLIC2"),
+            _assistant_entry("Back to work, about PUBLIC3."),
+        ]
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(entries))
+        self._assert_hidden(docs, [f"zebra{i}" for i in range(1, 8)], _PUBLIC[:3])
+
+    def test_a_closer_before_an_opener_is_no_pair(self, tmp_path):
+        entries = [
+            _user_entry("zebra1 </private> and now PUBLIC1"),
+            _assistant_entry("Here is my reply about PUBLIC2."),
+            _user_entry("Then PUBLIC3 <private> zebra2"),
+            _assistant_entry("Here is my reply about PUBLIC4."),
+        ]
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(entries))
+        self._assert_hidden(docs, ["zebra1", "zebra2"], _PUBLIC[:4])
+
+    def test_a_message_that_names_the_tag_in_backticks_opens_no_pair(self, tmp_path):
+        entries = [
+            _user_entry("How does the `<private>` tag work, PUBLIC1?"),
+            _assistant_entry("It hides the text up to its closer, PUBLIC2."),
+            _user_entry("And if I write only zebra1 </private> PUBLIC3?"),
+            _assistant_entry("Then it hides from the start, PUBLIC4."),
+        ]
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(entries))
+        self._assert_hidden(docs, ["zebra1"], _PUBLIC[:4])
+
+    def test_a_pair_across_two_tool_outputs_hides_what_lies_between(self, tmp_path):
+        # The opener is past the 40 lines a Bash output keeps, so its text is not filed at all.
+        first = "\n".join(f"line {i}" for i in range(30)) + "\n<private>\n"
+        first += "\n".join(f"line {w}" for w in _ZEBRAS[:30])
+        entries = [
+            _user_entry("Please show me the notes in two parts, PUBLIC1."),
+            _assistant_entry("The first part, PUBLIC2.", "Bash", {"command": "head notes"}),
+            _tool_result_entry(first),
+            _assistant_entry("It says zebra31.", "Bash", {"command": "tail notes zebra32"}),
+            _tool_result_entry("line zebra33\n</private>\nthe end PUBOUT"),
+            _assistant_entry("Done, PUBLIC3."),
+            _user_entry("Thanks, the next question is about PUBLIC4."),
+            _assistant_entry("Sure, here is the answer about PUBLIC5."),
+        ]
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(entries))
+        self._assert_hidden(docs, _ZEBRAS[:34], [*_PUBLIC, "PUBOUT"])
+
+    def test_a_stray_closer_in_a_tool_output_does_not_end_the_users_pair(self, tmp_path):
+        entries = [
+            _user_entry("Personal from here, PUBLIC1 <private> zebra1"),
+            _assistant_entry("Looking, zebra2.", "Bash", {"command": "tail page.html"}),
+            _tool_result_entry("zebra3\n</private>\nzebra4"),
+            _assistant_entry("It says zebra5."),
+            _user_entry("zebra6, that was all </private> now PUBLIC2"),
+            _assistant_entry("Back to work, about PUBLIC3."),
+        ]
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(entries))
+        self._assert_hidden(docs, [f"zebra{i}" for i in range(1, 7)], _PUBLIC[:3])
+
+    def test_a_message_left_open_does_not_end_the_pair_of_two_tool_outputs(self, tmp_path):
+        entries = [
+            _user_entry("Show me the notes in two parts, PUBLIC1."),
+            _assistant_entry("The first part, PUBLIC2.", "Bash", {"command": "head notes"}),
+            _tool_result_entry("start PUBOUT\n<private>\nzebra1"),
+            _assistant_entry("It says zebra2."),
+            _user_entry("And zebra3 <private> zebra4"),
+            _assistant_entry("The second part, zebra5.", "Bash", {"command": "tail notes"}),
+            _tool_result_entry("zebra6\n</private>\nthe end PUBLIC3"),
+            _assistant_entry("Done, PUBLIC4."),
+        ]
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(entries))
+        self._assert_hidden(docs, [f"zebra{i}" for i in range(1, 7)], [*_PUBLIC[:4], "PUBOUT"])
+
+    def test_two_pairs_that_end_in_one_turn_leave_the_rest_of_it(self, tmp_path):
+        # A tool output is part of the assistant's turn, so that turn holds both closers.
+        entries = [
+            _user_entry("Personal from here, PUBLIC1 <private> zebra1"),
+            _assistant_entry("The first part, zebra2.", "Bash", {"command": "head notes"}),
+            _tool_result_entry("zebra3\n<private>\nzebra4"),
+            _user_entry("And the rest, zebra5"),
+            _assistant_entry("The second part, zebra6.", "Bash", {"command": "tail notes"}),
+            _tool_result_entry("a longer line about zebra7\n</private>\nthe end zebra8"),
+            _assistant_entry("zebra9 </private> PUBLIC2, PUBLIC3 and PUBLIC4."),
+            _user_entry("The next question is about PUBLIC5."),
+        ]
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(entries))
+        self._assert_hidden(docs, [f"zebra{i}" for i in range(1, 10)], _PUBLIC)
+
+    def test_a_tag_of_a_message_pairs_with_one_of_a_tool_output_when_no_other_is_left(
+        self, tmp_path
+    ):
+        entries = [
+            _user_entry("Show me my file, PUBLIC1."),
+            _assistant_entry("Here it is: <private> zebra1"),
+            _assistant_entry("And the rest, zebra2.", "Bash", {"command": "tail notes zebra3"}),
+            _tool_result_entry("zebra4\n</private>\nthe end PUBOUT"),
+            _user_entry("Thanks, the next question is about PUBLIC4."),
+            _assistant_entry("Sure, here is the answer about PUBLIC5."),
+        ]
+        docs = _mine_text(tmp_path, "session.jsonl", _jsonl(entries))
+        self._assert_hidden(
+            docs, [f"zebra{i}" for i in range(1, 5)], ["PUBLIC1", "PUBOUT", "PUBLIC4", "PUBLIC5"]
+        )
+
+    @pytest.mark.parametrize(
+        "name, payload",
+        [
+            (
+                "claude.json",
+                json.dumps(
+                    [
+                        {"role": "user", "content": "Personal, PUBLIC1 <private> zebra1"},
+                        {"role": "assistant", "content": "About zebra2."},
+                        {"role": "user", "content": "zebra3 done </private> public again PUBLIC2"},
+                        {"role": "assistant", "content": "Back to work, about PUBLIC3."},
+                    ]
+                ),
+            ),
+            (
+                "continue.json",
+                json.dumps(
+                    {
+                        "history": [
+                            {"role": "user", "content": "Personal, PUBLIC1 <private> zebra1"},
+                            {"role": "assistant", "content": "About zebra2."},
+                            {"role": "tool", "content": "file line zebra3"},
+                            {"role": "user", "content": "zebra4 </private> public again PUBLIC2"},
+                            {"role": "assistant", "content": "Back to work, about PUBLIC3."},
+                        ]
+                    }
+                ),
+            ),
+            (
+                # A tool message is a tool block: its stray closer does not end the user's pair.
+                "continue.json",
+                json.dumps(
+                    {
+                        "history": [
+                            {"role": "user", "content": "Personal, PUBLIC1 <private> zebra1"},
+                            {"role": "assistant", "content": "About zebra2."},
+                            {"role": "tool", "content": "a page </private> zebra3"},
+                            {"role": "user", "content": "zebra4 </private> public again PUBLIC2"},
+                            {"role": "assistant", "content": "Back to work, about PUBLIC3."},
+                        ]
+                    }
+                ),
+            ),
+            (
+                # A "#### " heading inside a reply looks like the next prompt.
+                ".aider.chat.history.md",
+                "# aider chat started at 2026-12-01 10:00:00\n\n#### show my notes, PUBLIC1\n\n"
+                "Here is the file, PUBLIC2:\n\n<private>\n#### Accounts\nbank zebra1\n"
+                "#### Passwords\nvault zebra2\n#### Other\nzebra3 zebra4\n</private>\n\n"
+                "Done, PUBLIC3.\n\n#### thanks, PUBLIC4\n\nSure, PUBLIC5.\n",
+            ),
+            (
+                # An opener that never closes, before lines that the joined text reads as tool calls.
+                ".aider.chat.history.md",
+                "# aider chat started at 2026-12-01 10:00:00\n\n#### show my notes, PUBLIC1\n\n"
+                "Here is the file, PUBLIC2, PUBLIC3:\n\n<private>\nzebra1\n[database]\n"
+                "host zebra2\n[INFO] started zebra3\n",
+            ),
+        ],
+        ids=["claude-ai", "continue", "continue-tool-message", "aider-headings", "aider-unpaired"],
+    )
+    def test_other_formats_hide_a_pair_across_messages(self, tmp_path, name, payload):
+        docs = _mine_text(tmp_path, name, payload)
+        self._assert_hidden(docs, [f"zebra{i}" for i in range(1, 5)], _PUBLIC[:3])
+
     def test_switched_off_nothing_is_hidden_while_normalizing_either(self, tmp_path, monkeypatch):
         monkeypatch.setenv("MEMPALACE_REDACT_PRIVATE_SPANS", "false")
         output = "a <private>\n[database]\nQUOKKA\n</private> b"
