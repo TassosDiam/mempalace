@@ -1864,16 +1864,25 @@ def _redact_mnemonics(text: str) -> str:
 # so the rule asks what the value's context says it is, in this order:
 #   1. a key word on its line (priv, secret, key, mnemonic, seed, accounts: [, or pk, sk, signer,
 #      deployer, wallet as a whole identifier part), or on the nearest label line above it: redact;
-#   2. a hash word on its line (hash, tx, block, root, topics, nonce, ...), its own key being r, s
-#      or an id, or the key of the list it is an item of naming hashes: keep;
-#   3. anything else: redact. A key with no word beside it costs more than a hash with none.
+#   2. its own name (the key right before it), by its last word (2026-12-19 review, N21: a hash
+#      word anywhere on the line kept "OPERATOR=0x…  # do not commit" and "VOTING_ACCOUNT=0x…"):
+#      a hash word (txHash, merkleRoot) or r, s, id, ids: keep; a word that says only the value's
+#      form (attestationType, messageIntegrityCode, data): the name says nothing, go on; any other
+#      word (OPERATOR, account): redact, whatever the rest of the line says;
+#   3. a hash word on its line (hash, tx, block, root, topics, nonce, ...), or, for a value with no
+#      name, the list it is an item of naming hashes (by the list's own name, as in 2): keep. On the
+#      line, "root" in a path or user@host ("root@node1:~#", "/root/app"), and "commit", "logs" or
+#      "storage" in a path or a trailing "#" or "//" comment ("# do not commit"), say nothing;
+#   4. anything else: redact. A key with no word beside it costs more than a hash with none.
 # A label line ends with ":", "=", "[", "{" or "(", or is a header underlined with "===" or "---";
-# it reaches down at most _HEX_LABEL_REACH lines, and not past a blank line or a line that closes a
-# bracket. Only the nearest label counts. A line ends at a line break, raw or JSON-escaped; "\r\n"
-# is one. Words are read with placeholders and hex runs left out, so this pass, which runs after
+# it reaches down at most _HEX_LABEL_REACH lines, or, when it holds a key word and opens a bracket,
+# while that bracket is open (N21: item 40 of a Hardhat "accounts: [" list), and not past a blank
+# line or a line that closes a bracket. Only the nearest label counts. A line ends at a line break, raw or JSON-escaped;
+# "\r\n" is one. Words are read with placeholders and hex runs left out, so this pass, which runs after
 # the others, decides the same on a second redact(): a placeholder it wrote holds "key", and a hash
 # word inside a token another rule took is gone by then. Each line is read once, however many
-# values it holds or how many lines below it look up, so the pass is linear.
+# values it holds or how many lines below it look up (the nearest label of each line is kept), so
+# the pass is linear.
 _HEX_KEY = re.compile(r"(?<![A-Za-z0-9_])0[xX][0-9a-fA-F]{64}(?![0-9A-Za-z_])")
 _HEX_KEY_HINT = re.compile(r"(?i:priv|secret|key|mnemonic|seed|accounts[\"']?[ \t]*[:=][ \t]*\[)")
 _HEX_NAME_HINTS = frozenset({"pk", "sk", "signer", "deployer", "wallet"})
@@ -1890,6 +1899,18 @@ _HASH_WORDS = frozenset(
 _HASH_SUFFIXES = ("hash", "hashes", "root", "roots")  # TYPEHASH, codehash, stateroot
 # Too short or too common to count anywhere on a line, but a hash's own key: a signature's r and s.
 _HASH_OWN_NAMES = frozenset({"r", "s", "id", "ids"})
+# The last word of a name that says only a value's form, not what it is (on local transcripts:
+# Flare's attestationType and messageIntegrityCode, 11 values, on lines that name attestations).
+_HEX_FORM_WORDS = frozenset({"type", "code", "data", "value", "hex", "bytes", "bytes32"})
+# Hash words that a path, a user@host or a trailing comment holds for other reasons.
+_HEX_WEAK_IN_PATH = frozenset({"root", "roots", "commit", "logs", "storage"})
+_HEX_WEAK_IN_COMMENT = frozenset({"commit", "logs", "storage"})
+_HEX_PATH = re.compile(r"(?<![\w.~@+-])[\w.~@+-]*(?:/[\w.@+-]*)+")
+_HEX_USER_HOST = re.compile(r"(?<![\w.-])roots?@")
+_HEX_COMMENT = re.compile(r"[ \t](?:#|//)(?=[ \t]|\Z)")
+_HEX_LIST_NAME = re.compile(
+    r"(?<![A-Za-z0-9_])(?P<name>[A-Za-z_][A-Za-z0-9_]{0,80})(?:\\?[\"'])?[ \t]*[:=][ \t]*\[\Z"
+)
 _LINE_BREAK = re.compile(r"\r\n?|\n|\\r(?:\\n)?|\\n")
 _LINE_LEAD = re.compile(r"(?:[ \t]*(?:\d{1,6}(?:\t|→)|→|>))?[ \t]*")
 _HEX_WORD_PART = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+[0-9]*|[A-Z]+[0-9]*")
@@ -1909,9 +1930,45 @@ class _HexLine(NamedTuple):
     underline: bool
     closer: bool
     label: bool
+    opens: bool  # it ends with "[", "{" or "(": a key label reaches while that bracket is open
     hint: bool
     hash: bool
-    opens_list: bool
+    hash_list: bool  # it opens a list whose own name (or, with none, whose line) names hashes
+
+
+def _hex_parts(words: str) -> set:
+    return {p.lower() for p in _HEX_WORD_PART.findall(_HEX_RUN.sub(" ", words))}
+
+
+def _hex_hash_words(words: str) -> set:
+    return {p for p in _hex_parts(words) if p in _HASH_WORDS or p.endswith(_HASH_SUFFIXES)}
+
+
+def _hex_line_names_hash(words: str) -> bool:
+    """Whether a line's words name a hash, leaving out what a path, a user@host or a trailing
+    comment holds for other reasons (see _HEX_WEAK_IN_PATH)."""
+    words = _HEX_RUN.sub(" ", words)
+    c = _HEX_COMMENT.search(words)
+    code, comment = (words[: c.start()], words[c.end() :]) if c else (words, "")
+    paths = []
+    code = _HEX_PATH.sub(lambda m: paths.append(m.group()) or " ", _HEX_USER_HOST.sub(" ", code))
+    return bool(
+        _hex_hash_words(code)
+        or _hex_hash_words(" ".join(paths)) - _HEX_WEAK_IN_PATH
+        or _hex_hash_words(comment) - _HEX_WEAK_IN_COMMENT
+    )
+
+
+def _hex_name_says(name: str) -> Optional[bool]:
+    """What a value's own name says it is, by its last word: a hash (True), something else
+    (False), or only the value's form ("attestationType": None, so its line decides)."""
+    parts = _HEX_WORD_PART.findall(name)
+    if not parts:
+        return None
+    last = parts[-1].lower()
+    if last in _HASH_WORDS or last in _HASH_OWN_NAMES or last.endswith(_HASH_SUFFIXES):
+        return True
+    return None if last in _HEX_FORM_WORDS else False
 
 
 def _hex_line(text: str, lo: int, hi: int) -> _HexLine:
@@ -1919,19 +1976,25 @@ def _hex_line(text: str, lo: int, hi: int) -> _HexLine:
     at = _LINE_LEAD.match(text, lo, hi).end()
     content = text[at:hi].rstrip(" \t")
     if not content:
-        return _HexLine(True, False, False, False, False, False, False)
+        return _HexLine(True, False, False, False, False, False, False, False)
     words = _PLACEHOLDER_RE.sub(" ", content)
-    parts = {p.lower() for p in _HEX_WORD_PART.findall(_HEX_RUN.sub(" ", words))}
+    parts = _hex_parts(words)
     hint = bool(_HEX_KEY_HINT.search(words)) or not _HEX_NAME_HINTS.isdisjoint(parts)
-    hashed = not _HASH_WORDS.isdisjoint(parts) or any(p.endswith(_HASH_SUFFIXES) for p in parts)
+    hashed = _hex_line_names_hash(words)
+    hash_list = False
+    if content[-1] == "[":
+        m = _HEX_LIST_NAME.search(content)
+        says = _hex_name_says(m.group("name")) if m else None
+        hash_list = hashed if says is None else says
     return _HexLine(
         blank=False,
         underline=bool(_HEX_UNDERLINE.match(content)),
         closer=bool(_HEX_CLOSER.match(content)),
         label=content[-1] in ":=[{(",
+        opens=content[-1] in "[{(",
         hint=hint,
         hash=hashed,
-        opens_list=content[-1] == "[",
+        hash_list=hash_list,
     )
 
 
@@ -1959,22 +2022,44 @@ def _redact_hex_keys(text: str) -> str:
             lines[i] = _hex_line(text, *bounds(i))
         return lines[i]
 
-    def label_above(i: int) -> Optional[_HexLine]:
-        """The nearest label line within reach above line ``i``, or None."""
-        for j in range(i - 1, max(-1, i - 1 - _HEX_LABEL_REACH), -1):
+    # For each line read upward: (the nearest label line, the line where the walk stopped), so a
+    # line is walked once however many values below it look up.
+    nearest: Dict[int, Tuple[Optional[int], int]] = {}
+
+    def label_from(j: int) -> Tuple[Optional[int], int]:
+        walked = []
+        found: Tuple[Optional[int], int] = (None, -1)
+        while j >= 0:
+            if j in nearest:
+                found = nearest[j]
+                break
             info = line(j)
             if info.blank:
                 # A header, its rule, then a blank line before the list (anvil).
-                if j >= 2 and line(j - 1).underline and not line(j - 2).blank:
-                    return line(j - 2)
-                return None
-            if info.underline:
-                return line(j - 1) if j >= 1 and not line(j - 1).blank else None
-            if info.closer:
-                return None
-            if info.label:
-                return info
-        return None
+                header = j >= 2 and line(j - 1).underline and not line(j - 2).blank
+                found = (j - 2 if header else None, j)
+            elif info.underline:
+                found = (j - 1 if j >= 1 and not line(j - 1).blank else None, j)
+            elif info.closer:
+                found = (None, j)
+            elif info.label:
+                found = (j, j)
+            else:
+                walked.append(j)
+                j -= 1
+                continue
+            walked.append(j)
+            break
+        for w in walked:
+            nearest[w] = found
+        return found
+
+    def label_above(i: int) -> Optional[_HexLine]:
+        """The nearest label line within reach above line ``i``, or None."""
+        j, stop = label_from(i - 1)
+        if j is None or (i - stop > _HEX_LABEL_REACH and not (line(j).opens and line(j).hint)):
+            return None
+        return line(j)
 
     spans = []
     for key in keys:
@@ -1987,14 +2072,15 @@ def _redact_hex_keys(text: str) -> str:
         if label is not None and label.hint:
             spans.append(key.span())
             continue
+        name = _hex_own_name(text, bounds(i)[0], key.start())
+        says = _hex_name_says(name) if name is not None else None
+        if says is not None:
+            if not says:
+                spans.append(key.span())  # OPERATOR=0x…, VOTING_ACCOUNT=0x…: a key's holder
+            continue
         if own.hash:
             continue
-        name = _hex_own_name(text, bounds(i)[0], key.start())
-        if name is not None:
-            parts = [p.lower() for p in _HEX_WORD_PART.findall(name)]
-            if parts and parts[-1] in _HASH_OWN_NAMES:
-                continue
-        elif label is not None and label.opens_list and label.hash:
+        if name is None and label is not None and label.hash_list:
             continue  # an item of a list whose key names hashes ("topics": [, "proof": [)
         spans.append(key.span())
     return _replace_spans(text, spans, lambda value: _placeholder("ethkey", value))

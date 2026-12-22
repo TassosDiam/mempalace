@@ -766,6 +766,108 @@ def test_a_hex_value_with_a_hash_word_stays(template):
     assert redact(text, skip_shapes=True) == text
 
 
+# A value's own name says what it is (2026-12-19 review, N21): a name that holds a key (OPERATOR,
+# VOTING_ACCOUNT, account) hides it whatever the rest of the line says. A name that says only the
+# value's form (attestationType, messageIntegrityCode) leaves it to the line, as a value with no name
+# is. On the line, "root" in a path or user@host, and "commit", "logs" or "storage" in a path or a
+# trailing comment, say nothing about the value.
+@pytest.mark.parametrize(
+    "template",
+    [
+        "root@node1:~# OPERATOR=0x{k} ./run.sh",
+        "→ /root/app/.env:OPERATOR=0x{k}",
+        '[Bash] ssh root@10.0.0.5 "OPERATOR=0x{k} node bot.js"',
+        "ADMIN=0x{k}  # do not commit",
+        "RELAYER=0x{k}  # pays for tx fees",
+        "VOTING_ACCOUNT=0x{k}",
+        "ROOT_ADMIN=0x{k}",
+        '{{"account":"0x{k}","blockNumber":123}}',
+        '[Bash] git commit -m "rotate operator" && OPERATOR=0x{k} make deploy',
+        "# Private keys (do not share)\n\nRELAYER=0x{k}  # pays for tx\n",
+        '{{"stdout": "root@node1:~# OPERATOR=0x{k} ./run.sh\\n"}}',
+        # No name: the words of a path, a user@host or a trailing comment do not count.
+        "/var/logs/deploy.log: using account 0x{k}",
+        "cat /root/notes.txt 0x{k}",
+        "found under /srv/app/storage/ 0x{k}",
+        "0x{k}  # do not commit",
+        "0x{k} // see the logs",
+        "ssh root@host 0x{k}",
+        # A name that says only the form, and nothing on the line.
+        "CODE=0x{k}",
+        "value: 0x{k}  # do not commit",
+        # A name in a list that names hashes: the list speaks only for items with no name.
+        '"topics": [\n  data: 0x{k}\n]',
+        # The nearer label opens a list whose own name is not a hash name.
+        "privateKeys:\n  round_signers: [\n    0x{k}\n  ]\n",
+    ],
+)
+def test_a_hex_key_whose_name_or_line_does_not_name_a_hash_is_hidden(template):
+    key = _rand(64, HEX)
+    out = _settled(template.format(k=key), skip_shapes=True)
+    assert key not in out and key[:16] not in out
+    assert "[redacted ethkey hmac:" in out or "[redacted assignment]" in out
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        # A name that says only the form: the line decides (Flare's attestation requests).
+        '{{"attestationType": "0x{k}", "sourceId": "0x{h}", "votingRound": 1}}',
+        '{{"messageIntegrityCode": "0x{k}", "attestationType": "0x{h}"}}',
+        "bytes32 data = 0x{k}; // block hash",
+        # The same words outside a path, a user@host or a comment, and other words in them.
+        "state root 0x{k}",
+        "merkle root: 0x{k}",
+        "commit 0x{k} then reveal",
+        "storage slot 0x{k}",
+        "https://etherscan.io/tx/0x{k}",
+        "0x{k}  # tx hash",
+        "0x{k}  # state root",
+        # A list whose name says only its form: its line decides.
+        '"txData": [\n  "0x{k}",\n]',
+        "/var/log/blocks/0x{k}.json",
+        # An own name r, s or id stays one, as before (a signature's parts, Flare's sourceId).
+        "account_id=0x{k}",
+        '{{"name": "operator", "id": "0x{k}"}}',
+    ],
+)
+def test_a_hex_value_whose_name_or_line_names_a_hash_stays(template):
+    text = template.format(k=_rand(64, HEX), h=_rand(64, HEX))
+    assert redact(text, skip_shapes=True) == text
+
+
+def test_a_hint_label_reaches_while_its_bracket_is_open():
+    keys = [_rand(64, HEX) for _ in range(40)]
+    text = (
+        "accounts: [\n" + "".join(f'  "0x{k}", // epoch {i}\n' for i, k in enumerate(keys)) + "]\n"
+    )
+    out = _settled(text, skip_shapes=True)
+    assert out.count("[redacted ethkey hmac:") == 40
+    # The same with "(" (a Python tuple), each item beside a hash word.
+    text = (
+        "PRIVATE_KEYS = (\n"
+        + "".join(f'    "0x{k}",  # slot {i}\n' for i, k in enumerate(keys))
+        + ")\n"
+    )
+    assert _settled(text, skip_shapes=True).count("[redacted ethkey hmac:") == 40
+    # A list whose label names hashes keeps its items only within the reach, as before.
+    hashes = [_rand(64, HEX) for _ in range(40)]
+    text = '"topics": [\n' + "".join(f'  "0x{h}",\n' for h in hashes) + "]\n"
+    out = redact(text, skip_shapes=True)
+    assert hashes[0] in out and hashes[-1] not in out
+
+
+def test_hex_key_names_and_contexts_scale_linearly():
+    _scales_linearly(lambda n: "accounts: [\n" + ("  0x" + "ab" * 32 + ", // epoch\n") * n, 300)
+    _scales_linearly(lambda n: '"topics": [\n' + ("  0x" + "ab" * 32 + ",\n") * n, 300)
+    _scales_linearly(lambda n: ("[\n" + "x\n" * 40 + "0x" + "ab" * 32 + "\n") * n, 100)
+    _scales_linearly(lambda n: "a" * n + "/0x" + "ab" * 32, 3000)
+    _scales_linearly(lambda n: "a/" * n + " 0x" + "ab" * 32, 3000)
+    _scales_linearly(lambda n: " #" * n + " 0x" + "ab" * 32, 3000)
+    _scales_linearly(lambda n: "root@" * n + " 0x" + "ab" * 32, 3000)
+    _scales_linearly(lambda n: ("OPERATOR=0x" + "ab" * 32 + " ") * n, 300)
+
+
 def test_a_label_reaches_only_a_bounded_number_of_lines():
     h = _rand(64, HEX)
     text = "private keys:\n" + "x\n" * 40 + f"tx 0x{h}"
