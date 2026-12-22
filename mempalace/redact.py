@@ -2283,10 +2283,13 @@ ASSIGNMENT_PLACEHOLDER = "[redacted assignment]"
 # "${POSTGRES_PASSWORD:-mysecretpassword}" uses the text after ":-" as the password whenever the
 # variable is unset. The shell forms ${NAME:-x}, ${NAME-x}, ${NAME:=x} and ${NAME=x}, and Spring's
 # ${name:x} (a single ":", so not "${AWS::Region}"), give the default; ":?" (an error message) and
-# ":+" do not. Only the default is replaced, so the reference keeps its name.
+# ":+" do not. Only the default is replaced, so the reference keeps its name. The shell's substring
+# ("${TOKEN:0:8}", "${TOKEN: -4}") is no default; Spring's "${pin:1234}" is one.
 _BRACE_REFERENCE = re.compile(r"\$\{[^{}\n]{1,200}\}")
 _REFERENCE_DEFAULT = re.compile(
-    r"\$\{(?:[A-Za-z_]\w{0,80}|\d{1,3}):?[-=]|\$\{[A-Za-z_][\w.\-]{0,80}:(?![:\-=?+])"
+    r"\$\{(?:[A-Za-z_]\w{0,80}|\d{1,3}):?[-=]"
+    r"|\$\{(?!\w{1,81}:(?:[0-9]{1,4}:-?[0-9]{1,4}|[ \t]-[0-9]{1,4}(?::-?[0-9]{1,4})?)\})"
+    r"[A-Za-z_][\w.\-]{0,80}:(?![:\-=?+])"
 )
 
 

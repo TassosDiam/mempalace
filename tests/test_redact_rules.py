@@ -1379,6 +1379,14 @@ def test_a_config_line_value_is_not_kept_for_how_it_starts(text):
             "url: postgres://app:${PGPASS:-hunter22}@db:5432/app",
             "url: postgres://app:${PGPASS:-[redacted assignment]}@db:5432/app",
         ),
+        # A number alone is a default, and so is all that is no substring of a shell variable.
+        ("password: ${DB_PASSWORD:1234}", "password: ${DB_PASSWORD:[redacted assignment]}"),
+        ("password: ${DB_PASSWORD:-1234}", "password: ${DB_PASSWORD:-[redacted assignment]}"),
+        ("password: ${DB_PASSWORD:12:34x}", "password: ${DB_PASSWORD:[redacted assignment]}"),
+        ("password: ${DB_PASSWORD:12:}", "password: ${DB_PASSWORD:[redacted assignment]}"),
+        ("password: ${DB_PASSWORD: -4:x}", "password: ${DB_PASSWORD:[redacted assignment]}"),
+        ("password: ${DB_PASSWORD:x:8}", "password: ${DB_PASSWORD:[redacted assignment]}"),
+        ("password: ${db.password:12:34}", "password: ${db.password:[redacted assignment]}"),
         # The reference's own name says what its default is, whatever the outer key.
         (
             "ADMIN_PW=${ADMIN_PASSWORD:-hunter22}",
@@ -1430,6 +1438,11 @@ def test_a_url_default_with_no_password_stays(text):
         "password: ${DB_PASSWORD:-changeme}",
         "password: ${DB_PASSWORD:-$FALLBACK_PASSWORD}",
         "password: ${DB_PASSWORD:?set DB_PASSWORD}",
+        # The shell's substring of a variable, not a default.
+        'echo "${DEMO_API_KEY:0:8}…"',
+        "echo ${DEMO_TOKEN: -4}",
+        "TOKEN_TAIL=${DEMO_TOKEN: -4:2}",
+        "password: ${DB_PASSWORD:2:-1}",
         "PASSWORD=${DB_PASSWORD:-}",
         "ADMIN_PW=${ADMIN_PASSWORD:-changeme}",
         'MEMPAL_WORKSPACE="${PWD:-/}"',
