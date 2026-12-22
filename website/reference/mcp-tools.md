@@ -10,7 +10,9 @@ Palace overview: total drawers, wing and room counts, AAAK spec, and memory prot
 
 **Parameters:** None
 
-**Returns:** `{ total_drawers, wings, rooms, protocol, aaak_dialect, sqlite_integrity, library_versions, updates }`
+**Returns:** `{ total_drawers, wings, rooms, protocol, aaak_dialect, sqlite_integrity, library_versions, updates[, redaction] }`
+
+`redaction` is there only while secret redaction is turned off on the server. It is one line that names the setting that turned it off.
 
 `library_versions` reports the versions this server loaded and whether they still match what is installed on disk. `stale: true` means they no longer match, which happens when the package is upgraded or removed while the server is running; write tools are then refused with error `-32005` until the server is restarted, unless `MEMPALACE_MCP_ALLOW_STALE_LIBRARY=1` is set in its environment, in which case `gate_disabled_by` names that variable. An `unreadable` key lists the distributions the check is not covering — either their installed metadata could not be read, or they could not be resolved at all when the server started — so `stale: false` is never mistaken for "checked and fine" when nothing was checked.
 
@@ -192,7 +194,7 @@ Mine a directory into the palace — the MCP equivalent of `mempalace mine`. `mo
 | `include_ignored` | array of strings | No | Project-relative paths to scan even if ignored, like CLI `--include-ignored`; `projects` mode only (default `[]`) |
 | `include_subagents` | boolean | No | Also mine Claude Code subagent transcripts (`subagents/` dirs), like CLI `--include-subagents`; `convos` mode only, ignored by other modes (default false) |
 
-**Returns:** `{ success, mode, dry_run, output }` on success (`output` is the miner's human-readable summary; `output_truncated: true` is added when a very large summary is tail-trimmed), or `{ success: false, error, error_class? }` on failure.
+**Returns:** `{ success, mode, dry_run, output }` on success (`output` is the miner's human-readable summary; `output_truncated: true` is added when a very large summary is tail-trimmed; the line saying that secret redaction is off, when it is, is kept), or `{ success: false, error, error_class? }` on failure.
 
 **Files that fail to mine** (`projects` and `convos` modes): when a file's stale-drawer purge raises, that file is not mined. Its existing drawers are left untouched, the next mine retries it, and the summary in `output` adds a `Files failed: N` line. The mine finishes the remaining files, but it is not reported as a success:
 

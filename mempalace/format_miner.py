@@ -97,6 +97,7 @@ from .palace import (
     write_file_drawers,
 )
 from .privacy import redact_private_spans
+from .redact_gates import print_off_notice
 from .source_identity import identity_metadata, source_directory_identity
 from .timeutil import utc_now_iso
 
@@ -877,6 +878,7 @@ def _mine_formats_impl(
         print(f"  Palace:  {palace_path}")
         if dry_run:
             print("  DRY RUN -- nothing will be filed")
+        print_off_notice()
         print(f"{'-' * 55}\n")
 
         collection = get_collection(palace_path) if not dry_run else None

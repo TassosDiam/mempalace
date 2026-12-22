@@ -876,6 +876,7 @@ def tool_mine(
     global _metadata_cache
     from ..daemon import LOCK_REFUSAL_ERROR_CLASS
     from ..palace import MineAlreadyRunning, MineFileErrors, MineValidationError
+    from ..redact_gates import off_notice
 
     if not _config.palace_path:
         np = _no_palace()
@@ -1047,6 +1048,10 @@ def tool_mine(
         if len(output) > cap:
             payload["output"] = output[-cap:]
             payload["output_truncated"] = True
+            # The header said this, and the header is what was cut.
+            redaction = off_notice()
+            if redaction and redaction not in payload["output"]:
+                payload["output"] = f"  Note:    {redaction}\n{payload['output']}"
         return payload
     finally:
         if not dry_run:

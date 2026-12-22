@@ -28,12 +28,12 @@ filter redacted on the way in matches what was stored.
 
 A placeholder is never matched again, so text that passes both layers is redacted once.
 
-``redact_secrets`` in ``config.json`` turns every gate off when it is the JSON value ``false``;
-any other value leaves them on, with a warning. ``MEMPALACE_REDACT_SECRETS`` in the environment
-wins over it and takes the usual flag words (``0``, ``false``, ``no``, ``off``); a word it does
-not know leaves them on. ``mempalace status`` and the hook log say when they are off
-(:func:`off_notice`). When they are on and the patterns cannot be loaded (an unreadable config, a
-configured pattern that does not compile), the write raises
+``redact_secrets`` in ``config.json`` turns every gate off when it is the JSON value ``false``; any
+other value leaves them on, with a warning. ``MEMPALACE_REDACT_SECRETS`` in the environment wins
+over it and takes the usual flag words (``0``, ``false``, ``no``, ``off``); a word it does not know
+leaves them on. ``mempalace status``, every mine, the MCP status tool and the hook log say when
+they are off (:func:`off_notice`). When they are on and the patterns cannot be loaded (an
+unreadable config, a configured pattern that does not compile), the write raises
 :class:`~mempalace.redact.SecretPatternsUnavailable` rather than store text unscanned; so it does
 while ``redaction.key`` is there and cannot be used, whatever the text holds. A caller names the
 cause with :func:`~mempalace.redact.why_unavailable`, and ``mempalace status`` says it too
@@ -93,11 +93,20 @@ def enabled() -> bool:
 def off_notice() -> Optional[str]:
     """One line for the user when the gates are off, naming what turned them off; else ``None``.
 
-    ``mempalace status`` prints it, and each hook run that writes puts it in the hook log."""
+    ``mempalace status`` prints it, each mine prints it in its header, the MCP status tool returns
+    it as ``redaction``, and each hook run that writes puts it in the hook log. A mine says it in
+    the process that stores the text, so one run by the daemon or a hub reports their setting."""
     on, why = _toggle()
     if on:
         return None
     return f"Secret redaction is off ({why}): secrets in new text are stored as they are."
+
+
+def print_off_notice() -> None:
+    """Print :func:`off_notice` as a line of a mine's header; nothing while the gates are on."""
+    notice = off_notice()
+    if notice:
+        print(f"  Note:    {notice}")
 
 
 def problem_notice() -> Optional[str]:

@@ -324,6 +324,7 @@ def mine_source_adapter(
     from ..knowledge_graph import KnowledgeGraph
     from ..media import MediaAsset, MediaAssetError, MediaAssetSetupError, store_media_asset
     from ..palace import get_collection, mine_palace_lock
+    from ..redact_gates import print_off_notice
     from ..sources import (
         DrawerRecord,
         PalaceContext,
@@ -374,6 +375,7 @@ def mine_source_adapter(
                 adapter_name=adapter.name,
                 adapter_version=adapter.adapter_version,
             )
+            print_off_notice()
             drawers_written = 0
             media_failures = 0
             media_seen = 0

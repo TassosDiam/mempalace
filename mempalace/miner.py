@@ -69,6 +69,7 @@ from .project_config import (  # noqa: F401
     PROJECT_CONFIG_FILENAMES,
     find_project_config,
 )
+from .redact_gates import print_off_notice
 from .source_identity import source_directory_identity
 from .timeutil import utc_now_iso
 
@@ -2242,6 +2243,7 @@ def _mine_impl(
         print("  .gitignore: DISABLED")
     if include_ignored:
         print(f"  Include: {', '.join(sorted(normalize_include_paths(include_ignored)))}")
+    print_off_notice()
     print(f"{'-' * 55}\n")
 
     if not dry_run:
