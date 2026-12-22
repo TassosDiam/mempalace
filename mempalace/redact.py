@@ -2232,16 +2232,20 @@ _BARE_LOOSE = re.compile(r"(?P<v>[^\s\"'\\,;)}\]\[<>(]+)(?P<after>[(\[]?)")
 _BLOCK = re.compile(r"[|>][-+]?[ \t]*(?=\n|$)")
 
 # The start of scheme://user: , where the password follows. The scheme is bounded and may not start
-# mid-word; the user may hold "@" and "'" (smtp://jp@example.org:…), or be empty, as a password-only
-# Redis or AMQP URL has it (redis://:…@host; 2026-12-18 review). The password itself runs to the
-# LAST "@" in its whitespace-delimited run, so one holding "@" or "/" is replaced whole. A path or
-# query holding "@" is replaced with it: over-redaction, never a leak (see _redact_url_passwords).
+# mid-word, but it may follow the "-" that opens a reference's default, as a compose file writes one
+# ("${DB_URL:-postgres://app:…@db}"). The user may hold "@" and "'" (smtp://jp@example.org:…), or be
+# empty, as a password-only Redis or AMQP URL has it (redis://:…@host; 2026-12-18 review). The
+# password itself runs to the LAST "@" in its whitespace-delimited run, so one holding "@" or "/" is
+# replaced whole. A path or query holding "@" is replaced with it: over-redaction, never a leak (see
+# _redact_url_passwords).
 # A backslash is part of the user and the run, as in _BARE_TIGHT ("pa\ss", "DOMAIN\user", "\\" in a
 # raw JSONL line), unless it starts a raw JSONL escape. The two backslash forms are disjoint, so a
 # long run of them cannot backtrack exponentially.
 _URL_BACKSLASH = r"\\\\|\\(?![nrt\"\\])"
 _URL_HEAD = re.compile(
-    r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]{0,30}://(?:[^\s:/\"\\]|" + _URL_BACKSLASH + r")*:", re.I
+    r"(?:(?<![a-z0-9+.\-])|\$\{(?:[a-z_]\w{0,80}|\d{1,3}):?-)[a-z][a-z0-9+.\-]{0,30}://"
+    r"(?:[^\s:/\"\\]|" + _URL_BACKSLASH + r")*:",
+    re.I,
 )
 _URL_RUN = re.compile(r"(?:[^\s\"\\]|" + _URL_BACKSLASH + r")*")
 # A URL password kept as written: a reference or a placeholder, never a word.

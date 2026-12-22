@@ -1390,6 +1390,37 @@ def test_a_default_inside_a_reference_is_a_value(text, expected):
     assert _settled(text, skip_shapes=True) == expected
 
 
+# A compose file gives a database URL its default inside the reference, right after its operator.
+@pytest.mark.parametrize("op", [":-", ":=", "-", "="])
+@pytest.mark.parametrize("name", ["DATABASE_URL", "DB_2", "url", "1"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        "      DATABASE_URL: ${%s%spostgres://app:{v}@db:5432/app}",
+        'REDIS_URL="${%s%sredis://:{v}@cache:6379/0}"',
+        "exec run ${OTHER:-${%s%smongodb://root:{v}@mongo:27017}}",
+    ],
+    ids=["compose", "no-user", "nested"],
+)
+def test_a_url_that_is_a_references_default_loses_its_password(template, name, op):
+    text = template % (name, op)
+    out = _settled(text.replace("{v}", "hunter22"), skip_shapes=True)
+    assert out == text.replace("{v}", "[redacted assignment]")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "DATABASE_URL: ${DATABASE_URL:-postgres://db:5432/app}",
+        "DATABASE_URL: ${DATABASE_URL:-postgres://app@db:5432/app}",
+        "DATABASE_URL: ${DATABASE_URL:-postgres://app:${PGPASS}@db:5432/app}",
+        "DATABASE_URL: ${DATABASE_URL:-postgres://app:$PGPASS@db:5432/app}",
+    ],
+)
+def test_a_url_default_with_no_password_stays(text):
+    assert redact(text) == text
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -1946,6 +1977,8 @@ def test_code_after_a_secret_name_scales_linearly():
     _scales_linearly(lambda n: "token=a(token=x)" + ".b(token=x)" * n + ",", 2000)
     _scales_linearly(lambda n: "f(" * n + "token=x" + ")" * n, 2000)
     _scales_linearly(lambda n: "password=None" + ")" * n, 50_000)
+    _scales_linearly(lambda n: "${" * n + "A:-postgres://app:x@h", 20_000)
+    _scales_linearly(lambda n: "${A-b:-" * n + "postgres://app:x@h", 5_000)
     _scales_linearly(lambda n: "f(password=cfg.password" + ")" * n, 50_000)
     _scales_linearly(lambda n: "see password: ${" + "x" * n + "} here", 2000)
 
