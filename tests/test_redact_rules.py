@@ -795,6 +795,9 @@ def test_a_hex_value_with_a_hash_word_stays(template):
         # A name that says only the form, and nothing on the line.
         "CODE=0x{k}",
         "value: 0x{k}  # do not commit",
+        '{{"description": "The operator account.", "example": "0x{k}"}}',
+        '{{"name": "relayer", "default": "0x{k}"}}',
+        "examples: 0x{k}",
         # A name in a list that names hashes: the list speaks only for items with no name.
         '"topics": [\n  data: 0x{k}\n]',
         # The nearer label opens a list whose own name is not a hash name.
@@ -815,6 +818,10 @@ def test_a_hex_key_whose_name_or_line_does_not_name_a_hash_is_hidden(template):
         '{{"attestationType": "0x{k}", "sourceId": "0x{h}", "votingRound": 1}}',
         '{{"messageIntegrityCode": "0x{k}", "attestationType": "0x{h}"}}',
         "bytes32 data = 0x{k}; // block hash",
+        # An API description names what its example is.
+        '{{"description": "Hash of the transaction.", "example": "0x{k}"}}',
+        '{{"title": "Block hash", "examples": ["0x{k}"]}}',
+        '{{"description": "The merkle root", "default": "0x{k}"}}',
         # The same words outside a path, a user@host or a comment, and other words in them.
         "state root 0x{k}",
         "merkle root: 0x{k}",

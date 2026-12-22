@@ -1980,8 +1980,11 @@ _HASH_SUFFIXES = ("hash", "hashes", "root", "roots")  # TYPEHASH, codehash, stat
 # Too short or too common to count anywhere on a line, but a hash's own key: a signature's r and s.
 _HASH_OWN_NAMES = frozenset({"r", "s", "id", "ids"})
 # The last word of a name that says only a value's form, not what it is (on local transcripts:
-# Flare's attestationType and messageIntegrityCode, 11 values, on lines that name attestations).
-_HEX_FORM_WORDS = frozenset({"type", "code", "data", "value", "hex", "bytes", "bytes32"})
+# Flare's attestationType and messageIntegrityCode, 11 values, on lines that name attestations; an
+# API description's "example", beside the words that say what it is an example of).
+_HEX_FORM_WORDS = frozenset(
+    {"type", "code", "data", "value", "hex", "bytes", "bytes32", "example", "examples", "default"}
+)
 # Hash words that a path, a user@host or a trailing comment holds for other reasons.
 _HEX_WEAK_IN_PATH = frozenset({"root", "roots", "commit", "logs", "storage"})
 _HEX_WEAK_IN_COMMENT = frozenset({"commit", "logs", "storage"})
