@@ -217,6 +217,53 @@ def test_a_file_read_for_the_model_is_redacted_past_the_cut(tmp_path, fake):
     assert not fake.leaked(text)
 
 
+def _pem_block(lines: int) -> str:
+    body = "".join("QUJD" * 16 + "\n" for _ in range(lines))
+    return "-----BEGIN RSA " + "PRIVATE KEY-----\n" + body + "-----END RSA " + "PRIVATE KEY-----\n"
+
+
+@pytest.mark.parametrize("after", ["prose", "secret"])
+@pytest.mark.parametrize("shown", [4, 12, 19])
+def test_a_secret_cut_by_the_end_of_the_read_is_not_handed_over(tmp_path, fake, shown, after):
+    """When more than the lookahead was replaced, the end of the read stands before the cut."""
+    from mempalace.llm_refine import REDACT_LOOKAHEAD_CHARS, read_for_model
+
+    pem, end = _pem_block(64), 500 + REDACT_LOOKAHEAD_CHARS
+    assert REDACT_LOOKAHEAD_CHARS < len(pem) < end - shown - 8
+    # The read ends ``shown`` characters into the key, and the file goes on.
+    head = "intro\n" + pem
+    head += "b" * (end - len(head) - shown - 1) + " "
+    path = tmp_path / "notes.md"
+    path.write_text(head + fake.aws + "\n" + {"prose": "Alice " * 5000, "secret": pem * 60}[after])
+    text = read_for_model(path, 500)
+    assert fake.aws[:4] not in text and "QUJDQUJD" not in text
+    # A file that is secrets as far as it is read may give nothing.
+    assert text.startswith("intro\n[redacted pem") if after == "prose" else len(text) < 500
+
+
+def test_a_file_that_starts_with_a_long_secret_still_gives_a_full_sample(tmp_path):
+    from mempalace.llm_refine import read_for_model
+
+    path = tmp_path / "README.md"
+    path.write_text(_pem_block(150) + "Alice Johnson runs it. " * 400, encoding="utf-8")
+    text = read_for_model(path, 500)
+    assert len(text) == 500 and "Alice Johnson" in text
+
+
+def test_a_file_that_the_read_reaches_the_end_of_keeps_its_last_words(tmp_path):
+    from mempalace.llm_refine import REDACT_LOOKAHEAD_CHARS, read_for_model
+
+    path, words = tmp_path / "notes.md", "word " * 2000
+    for size in (0, 300, 500, 500 + REDACT_LOOKAHEAD_CHARS):
+        path.write_text(words[:size], encoding="utf-8")
+        assert read_for_model(path, 500) == words[: min(size, 500)]
+    pem = _pem_block(64)
+    for size in (len(pem) + 40, 500 + REDACT_LOOKAHEAD_CHARS):  # the second ends where a read does
+        tail = words[: size - len(pem) - 4] + " end"
+        path.write_text(pem + tail, encoding="utf-8")
+        assert read_for_model(path, 500).endswith(tail)
+
+
 def test_entity_refinement_is_given_redacted_corpus_text(tmp_path, fake, monkeypatch):
     from mempalace import llm_refine
     from mempalace.project_scanner import discover_entities

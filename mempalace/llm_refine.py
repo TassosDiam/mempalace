@@ -35,6 +35,9 @@ CONTEXT_WINDOW_CHARS = 240  # max chars per context line to keep tokens bounded
 # How far past a cut the detector reads, so a secret the cut falls inside is
 # still replaced whole: a key cut in two matches no rule.
 REDACT_LOOKAHEAD_CHARS = 4096
+# How many times read_for_model reads twice as far, when a file starts with long
+# secrets or inline images that leave less than the limit once replaced.
+_READ_ROUNDS = 5
 
 # Valid labels the LLM is allowed to return. Anything else is treated as
 # AMBIGUOUS so the user reviews it.
@@ -419,7 +422,9 @@ def read_for_model(path, limit: int):
 
     The text passes the secret detector before it is cut, with
     ``REDACT_LOOKAHEAD_CHARS`` more read past the cut, so a key that straddles
-    the cut is replaced whole rather than left half there. Raises
+    the cut is replaced whole rather than left half there. While the file goes
+    on, that many characters at the end of the redacted text are never kept: the
+    end of the read may itself have cut a key in two. Raises
     :class:`~mempalace.redact.SecretPatternsUnavailable` when the detector
     cannot run: the caller then sends nothing. ``None`` for a file that cannot
     be read or is not a regular file.
@@ -433,10 +438,19 @@ def read_for_model(path, limit: int):
         if not path.is_file():
             return None
         with open(path, encoding="utf-8", errors="replace") as f:
-            text = f.read(limit + REDACT_LOOKAHEAD_CHARS)
+            size, text = limit + REDACT_LOOKAHEAD_CHARS, ""
+            for _ in range(_READ_ROUNDS):
+                text += f.read(size - len(text))
+                kept = redact_gates.redact_text(text)
+                if len(text) < size:
+                    break  # the end of the file: nothing is cut there
+                kept = kept[:-REDACT_LOOKAHEAD_CHARS]
+                if len(kept) >= limit:
+                    break
+                size *= 2
     except OSError:
         return None
-    return redact_gates.redact_text(text)[:limit]
+    return kept[:limit]
 
 
 def collect_corpus_text(
