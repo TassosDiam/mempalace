@@ -2489,6 +2489,7 @@ _CODE_RECEIVERS = frozenset(
 )
 _CAMEL_NAME = re.compile(r"[a-z][a-z0-9]*(?:[A-Z][a-z0-9]*)+")
 _CONSTANT_NAME = re.compile(r"[A-Z]{2,}")
+_LETTERS_NAME = re.compile(r"[A-Za-z_]+")
 _SECRET_WORD = re.compile(r"[a-z]{5,}")  # and _SECRET_NAME: "token", "password", not "pass"
 # A value that names a variable, or is code, is not a password (2026-12-19 review, N24). Code lines
 # read as config lines ("self.api_key = api_key", "token = auth_token", 'api_key = ""', "token = (")
@@ -2501,7 +2502,8 @@ _SECRET_WORD = re.compile(r"[a-z]{5,}")  # and _SECRET_NAME: "token", "password"
 #   ends with a secret word or with the key's last word ("auth_token", "authToken", for api_key
 #   "resolved_key"). Letters only: "admin_pass_1" is a password. On a YAML line ("password:
 #   super_secret") such a name goes, as a dev password would;
-# - a member that code reads (_code_member), also at the end of its line, and with TypeScript's "!";
+# - a member that code reads (_code_member), also at the end of its line, and with TypeScript's "!".
+#   There its last name decides: "cfg.embedding_api_key" stays, "user.Summer2026" is a password;
 # - a chain of names, calls and subscripts with one call or subscript at least
 #   ("resp.json()['access']"); not "Tr0ub[4]dor(3)", where a word follows a bracket;
 # - an expression of such parts joined by or, and, if, else, ??, ||, && that holds a ".", a bracket
@@ -2637,19 +2639,26 @@ def _config_judge(text, key, line_start, at, bare, value, stop, anchors, code):
     return start, end
 
 
-def _code_member(value: str, strict: bool = False) -> bool:
+def _code_member(value: str, strict: bool = False, name: str = "", code: bool = True) -> bool:
     """Whether a dotted name reads as a member that code reads (see _CODE_RECEIVERS). ``strict``,
     for a member that ends its line or a keyword argument (N24), where no "," or ";" says code:
-    a last name in snake, camel or capital case counts only when it ends with a secret word, as
-    "db.authToken" does and a password cut by a dot ("mysecr.etpasswordkAse") does not."""
+    the last name must say what it holds, a secret word ("db.authToken", "args.token") or, after
+    an object code reads from, the last word of the key ``name`` ("args.key"). A password with a
+    dot in it does not ("user.Summer2026", "mysecr.etpasswordkAse"). A lower-case secret word after
+    any other name ("admin.password") counts only on a line of ``code``."""
     if not _DOTTED_IDENTIFIER.match(value):
         return False
     first, last = value.split(".", 1)[0], value.rsplit(".", 1)[1]
-    if first in _CODE_RECEIVERS or len(first) == 1:
+    receiver = first in _CODE_RECEIVERS or len(first) == 1
+    if (receiver and not strict) or _SELF_KEY.match(value):
         return True
-    styled = "_" in last or bool(_CAMEL_NAME.fullmatch(last) or _CONSTANT_NAME.fullmatch(last))
     secret = _SECRET_NAME.search(last) is not None
-    return (styled and (secret or not strict)) or bool(_SECRET_WORD.fullmatch(last) and secret)
+    if receiver and _LETTERS_NAME.fullmatch(last):
+        if secret or _last_word(last) == _last_word(name):
+            return True
+    if "_" in last or _CAMEL_NAME.fullmatch(last) or _CONSTANT_NAME.fullmatch(last):
+        return secret or not strict
+    return secret and bool(_SECRET_WORD.fullmatch(last)) and (code or not strict)
 
 
 def _last_word(name: str) -> str:
@@ -2681,10 +2690,11 @@ def _is_code(value: str, name: str, code: bool, strict: bool = True) -> bool:
     ``strict`` whether a member is judged strictly (see _code_member)."""
     if value in ('""', "''", "(", "()"):
         return True
-    member = value[:-1] if value.endswith("!") else value
+    member = value[:-1] if value.endswith("!") else value  # a password may end with "!" too
+    strict = strict or member != value
     return (
         _names_a_variable(value, name, code)
-        or _code_member(member, strict)
+        or _code_member(member, strict, name, code)
         or (_CODE_CHAIN.fullmatch(value) is not None and not _WORD_ON_NUMBER.fullmatch(value))
         or (_CODE_EXPRESSION.fullmatch(value) is not None and _CODE_MARK.search(value) is not None)
     )

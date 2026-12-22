@@ -1861,6 +1861,72 @@ def test_a_value_that_only_sits_near_code_is_hidden(text, secret):
     assert secret not in out and "[redacted assignment]" in out
 
 
+# A member that ends its line is code by its last name, whatever stands before the dot. An object
+# code reads from ("user", "app", "s") was enough by itself, so a password with a dot in it stayed.
+_HEX40 = "".join(_rng.choice("abcdef0123456789") for _ in range(39))
+
+
+@pytest.mark.parametrize(
+    "text, secret",
+    [
+        ("password: user.Summer2026", "Summer2026"),
+        ("DB_PASSWORD = d.Sunshine1993", "Sunshine1993"),
+        ("password: j.smith2024!", "smith2024"),
+        ("password: j.smith", "j.smith"),
+        ('"api_key": app.f' + _HEX40, _HEX40),
+        ("API_KEY = s.f" + _HEX40, _HEX40),
+        ("export TOKEN=user.Bcdef123)", "Bcdef123"),
+        ("User(name=admin, password=a.Bcdef123)", "Bcdef123"),
+        ("login ok user=admin, PASSWORD=state.Letmein1995, host=db1", "Letmein1995"),
+        # With a final "!", on every shape of line.
+        ("# token: c.silver4603!", "silver4603"),
+        ("the PASSWORD: h.purple80! for staging", "purple80"),
+        ("db: {user: app, token: t.secret47!}", "secret47"),
+        ("  token: c.silver4603!,", "silver4603"),
+        # A digit in the last name, also when it holds a secret word or the key's last word.
+        ("password: user.Password123", "Password123"),
+        ("password: j.hunter2password", "hunter2password"),
+        ("token: s.token47", "token47"),
+        # A secret word after any other name is code only on a line of code (below).
+        ("password: admin.password", "admin.password"),
+        ("secret: top.secret", "top.secret"),
+        ("  - auth_token: monkey.password", "monkey.password"),
+    ],
+)
+def test_a_password_with_a_dot_after_a_name_of_code_is_hidden(text, secret):
+    out = _settled(text, skip_shapes=True)
+    assert secret not in out and "[redacted assignment]" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A secret word, or the key's own last word, says that the member is a secret's name.
+        "    api_key = cfg.embedding_api_key",
+        "  token: process.env.GITHUB_TOKEN!",
+        "    token = args.token",
+        "token: config.token",
+        "    api_key = args.key",
+        "    password = cfg.DatabasePassword",
+        "    token=config.token,",
+        "password: args.token",
+        "opts: {user: admin.user, password: admin.password}",
+        "    token = resp.token",
+        "    login(password=form_data.password)",
+        "  password: request.password",
+        # "self." and its like are code, whatever follows.
+        "    token = self.tokens.current",
+        "    api_key=self.MOCK_VALUE,",
+        "  token: this.state.current",
+        # Before a "," or ";" the line itself says code.
+        "  continuationToken: session.id,",
+        "  password: ctx.value,",
+    ],
+)
+def test_a_member_named_like_a_secret_stays(text):
+    assert redact(text, skip_shapes=True) == text
+
+
 def test_a_reference_outside_a_config_line_is_not_cut_at_its_brace():
     out = _settled("see password: ${DB_PASSWORD:-mysecretpassword} here", skip_shapes=True)
     assert out == "see password: ${DB_PASSWORD:-[redacted assignment]} here"
