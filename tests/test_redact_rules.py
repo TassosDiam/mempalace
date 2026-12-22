@@ -1660,6 +1660,54 @@ def test_the_new_config_shapes_scale_linearly():
     _scales_linearly(lambda n: "#" * n + " password: x", 2000)
 
 
+# A value of "," and ";" alone before a comment has nothing left once they are taken off, and the
+# rule read its first character all the same: IndexError, so the gates refused the whole text and
+# the file or session could never be stored.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password: , # x",
+        "password: ; // note",
+        "token: ,  # set in CI",
+        "password = ; # x",
+        "secret: ,;, # x",
+        "  api_key: , // filled in at runtime\nnext: 1",
+        "**Password:** , # x",
+        "# password: , # x",
+        "db: {user: app, password: ; # x}",
+        "password: , #",
+    ],
+)
+def test_a_value_of_punctuation_before_a_comment_stays(text):
+    assert redact(text, skip_shapes=True) == text
+
+
+@pytest.mark.parametrize("text", ["password: , #Summer2026x", "password: ; //Summer2026x"])
+def test_a_word_glued_to_a_comment_mark_after_punctuation_is_a_value(text):
+    assert "Summer2026x" not in _settled(text, skip_shapes=True)
+
+
+def test_no_line_makes_the_detector_raise():
+    rng = random.Random(20261222)
+    leads = ["", "  ", "- ", "# ", "+ ", "1. ", "**", "db: {", "- {", "x ", '{"', "--", "f("]
+    keys = ["password", "api_key", "TOKEN", "self.token", "credentials", "id-token", "PWD"]
+    seps = [": ", " = ", "=", ":", ":** ", '": ', "** : ", " ", "："]
+    parts = [",", ";", " ", "#", "//", "!", "&a", "*a", "!!str", "!Ref", "|", "\\", '"', "'", "`"]
+    parts += ["(", ")", "[", "]", "{", "}", "<", ">", "$", "${", "${A:-", "$(", ".", ":", "=", "-"]
+    parts += ["x", "a.b", "None", "or", "Zq9xKfake7", "\n", "\\n", '\\"', "\t", "\u00a0", "…"]
+    parts += ["-p ", "curl -u a:", "postgres://u:", "@h", "0x" + "3a" * 32, "[redacted assignment]"]
+    for _ in range(6000):
+        value = "".join(rng.choices(parts, k=rng.randint(0, 6)))
+        tail = rng.choice(["", "", " # x", " // x", "\t#", "}", ")", ","])
+        text = rng.choice(leads) + rng.choice(keys) + rng.choice(seps) + value + tail
+        try:
+            redact(text)
+        except Exception as exc:
+            pytest.fail(f"{text!r} raised {exc!r}")
+
+
 # ── Code after a secret-named key ────────────────────────────────────────
 # A value that names a variable is not a password (2026-12-19 review, N24): code lines, which the
 # config-line rule reads as "NAME: value", lost their right-hand side ("self.api_key = api_key",

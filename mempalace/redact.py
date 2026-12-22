@@ -2591,6 +2591,9 @@ def _config_judge(text, key, line_start, at, bare, value, stop, anchors, code):
     end = at + len(bare)
     tail = _CONFIG_TAIL_COMMENT.search(bare)
     head = bare[: tail.start()].rstrip(",;") if tail else bare
+    if not head:  # "apiKey: , // note": no value either, unless the mark is glued to one (", #x")
+        note = _CONFIG_COMMENT.match(bare[tail.start() :].lstrip(" \t"))
+        return False if note else (at, end)
     if _YAML_REFERENCE_TAG.match(head):
         return False  # "password: !secret db_password", "MasterUserPassword: !Ref DbPassword"
     start = at
