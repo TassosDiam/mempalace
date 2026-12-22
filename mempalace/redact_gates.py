@@ -34,10 +34,12 @@ wins over it and takes the usual flag words (``0``, ``false``, ``no``, ``off``);
 not know leaves them on. ``mempalace status`` and the hook log say when they are off
 (:func:`off_notice`). When they are on and the patterns cannot be loaded (an unreadable config, a
 configured pattern that does not compile), the write raises
-:class:`~mempalace.redact.SecretPatternsUnavailable` rather than store text unscanned. Any other
-error the detector raises leaves a gate as :class:`~mempalace.redact.SecretRedactionFailed`, a
-subclass, so the callers that stop a write on the first stop it on this one too; its message names
-the error's type and nothing of the text.
+:class:`~mempalace.redact.SecretPatternsUnavailable` rather than store text unscanned; so it does
+while ``redaction.key`` is there and cannot be used, whatever the text holds. A caller names the
+cause with :func:`~mempalace.redact.why_unavailable`, and ``mempalace status`` says it too
+(:func:`problem_notice`). Any other error the detector raises leaves a gate as
+:class:`~mempalace.redact.SecretRedactionFailed`, a subclass, so the callers that stop a write on
+the first stop it on this one too; its message names the error's type and nothing of the text.
 """
 
 from __future__ import annotations
@@ -96,6 +98,22 @@ def off_notice() -> Optional[str]:
     if on:
         return None
     return f"Secret redaction is off ({why}): secrets in new text are stored as they are."
+
+
+def problem_notice() -> Optional[str]:
+    """One line for ``mempalace status`` when the gates are on and refuse writes, saying why;
+    else ``None``. A hook that saved nothing has only its log to say so in."""
+    if not enabled():
+        return None
+    refused = "nothing new is saved"
+    try:
+        _redact.patterns()
+        refused = "text with a secret in it is not saved"
+        _redact.check_new_key()
+    except _redact.SecretPatternsUnavailable as exc:
+        why = _redact.why_unavailable(exc)
+        return f"{why[0].upper()}{why[1:]}: {refused} until that is fixed."
+    return None
 
 
 def _fail_closed(gate):

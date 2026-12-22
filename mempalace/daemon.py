@@ -227,13 +227,13 @@ def _redacted_outcome(value):
     A job that already ran must still be recorded as finished, or the next start would run it
     again: when the detector cannot load, the outcome is withheld instead of raising.
     """
-    from .redact import SecretPatternsUnavailable
+    from .redact import SecretPatternsUnavailable, why_unavailable
     from .redact_gates import redact_value
 
     try:
         return redact_value(value)
-    except SecretPatternsUnavailable:
-        return {"withheld": "secret redaction is unavailable"} if value else value
+    except SecretPatternsUnavailable as exc:
+        return {"withheld": why_unavailable(exc)} if value else value
 
 
 class QueueStore:

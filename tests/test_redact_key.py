@@ -211,3 +211,312 @@ def test_a_real_backend_write_with_a_damaged_key_stores_nothing(_config, tmp_pat
     with pytest.raises(SecretPatternsUnavailable):
         col.upsert(documents=[f"the key was {value}"], ids=["d1"], metadatas=[{"wing": "w"}])
     assert col.get(ids=["d1"])["ids"] == []
+
+
+# ── An unusable key stops every text, and the callers name it ─────────────
+# The key was read only for a text that needed a hash, so with a damaged one a write failed or
+# not by what it held, and the callers blamed config.json whatever the cause was.
+
+PROSE = "the deploy failed, so we reran it"
+DAMAGED = b"not a key hunter2" + b"pass\n"
+
+
+def _damage(cfg, how="text"):
+    path = cfg / KEY_FILE
+    if how == "directory":
+        path.mkdir()
+    elif how == "dangling link":
+        path.symlink_to(cfg / "nowhere")
+    elif how == "no permission":
+        path.write_bytes(b"11" * 32 + b"\n")
+        path.chmod(0)
+    else:
+        path.write_bytes(DAMAGED)
+    return str(path)
+
+
+_HOWS = [
+    "text",
+    "directory",
+    pytest.param("dangling link", marks=pytest.mark.skipif(not POSIX, reason="needs links")),
+    pytest.param(
+        "no permission",
+        marks=pytest.mark.skipif(not POSIX or os.geteuid() == 0, reason="POSIX modes, not as root"),
+    ),
+]
+
+
+@pytest.mark.parametrize("how", _HOWS)
+@pytest.mark.parametrize("text", ["", PROSE, 'password="hunter2pass"', "token"])
+def test_an_unusable_key_stops_a_text_whatever_it_holds(_config, how, text):
+    from mempalace.redact import RedactionKeyUnusable
+    from mempalace.redact_gates import redact_text
+
+    path = _damage(_config, how)
+    with pytest.raises(RedactionKeyUnusable) as caught:
+        redact_text(_token() if text == "token" else text)
+    said = str(caught.value)
+    assert path in said and "hunter2" not in said and "config.json" not in said
+    assert not (_config / "nowhere").exists()
+
+
+def test_every_gate_stops_on_an_unusable_key(_config):
+    from mempalace import redact_gates as gates
+    from mempalace.redact import RedactionKeyUnusable
+
+    _damage(_config)
+    for gate, args in (
+        (gates.redact_text, (None,)),
+        (gates.redact_value, ({"note": PROSE},)),
+        (gates.redact_value, (7,)),
+        (gates.redact_tool_arguments, ("mempalace_search", {"query": PROSE})),
+        (gates.redact_tool_arguments, ("mempalace_status", {})),
+        (gates.redact_documents, ([PROSE],)),
+        (gates.redact_documents, (None,)),
+        (gates.redact_metadatas, ([{"wing": "w"}],)),
+        (gates.redact_metadatas, (None,)),
+    ):
+        with pytest.raises(RedactionKeyUnusable):
+            gate(*args)
+
+
+def test_a_key_damaged_or_mended_while_running_is_noticed_by_the_next_text(_config):
+    value = _token()
+    before = redact(value)
+    good = (_config / KEY_FILE).read_bytes()
+    (_config / KEY_FILE).write_bytes(DAMAGED)
+    with pytest.raises(SecretPatternsUnavailable, match="redaction key"):
+        redact(PROSE)
+    (_config / KEY_FILE).write_bytes(good)
+    assert redact(PROSE) == PROSE and redact(value) == before
+
+
+def test_an_unusable_key_is_no_matter_while_redaction_is_off(_config, monkeypatch):
+    from mempalace.redact_gates import redact_text
+
+    _damage(_config)
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "off")
+    assert redact_text(PROSE) == PROSE
+
+
+@pytest.mark.skipif(not POSIX or os.geteuid() == 0, reason="POSIX modes, not as root")
+def test_a_missing_key_that_cannot_be_made_stops_only_a_text_that_needs_it(_config):
+    # A read-only config directory is allowed (the WAL and the hook state do without it), and a
+    # search or a plain note needs no key, so nothing is refused before there is a hash to write.
+    _config.chmod(0o500)
+    try:
+        assert redact(PROSE) == PROSE
+        with pytest.raises(SecretPatternsUnavailable) as caught:
+            redact(_token())
+    finally:
+        _config.chmod(0o700)
+    said = str(caught.value)
+    assert "cannot be made (PermissionError)" in said
+    # There is no file to restore or delete: the advice is about the folder.
+    assert "delete it" not in said and "can be written to" in said
+
+
+# What each caller says. ``broken`` is the cause, and the callers must not name the other one. A
+# configured pattern can be a password someone wrote as it is, so no caller quotes it.
+_PATTERN = "hunter2" + "pass("
+
+
+def _break(cfg, broken):
+    if broken == "key":
+        return f"redaction key {_damage(cfg)} is not 64 hex digits", "config.json"
+    (cfg / "config.json").write_text(f'{{"secret_patterns": ["{_PATTERN}"]}}')
+    return "fix config.json", KEY_FILE
+
+
+def _says(said, cause, other):
+    assert "secret redaction is unavailable" in said and cause in said
+    assert other not in said and "hunter2" not in said
+
+
+broken_both = pytest.mark.parametrize("broken", ["key", "config"])
+
+
+@broken_both
+def test_an_mcp_call_names_the_cause(_config, broken):
+    from mempalace.mcp_server import ToolArgumentError, validate_tool_arguments
+
+    cause, other = _break(_config, broken)
+    with pytest.raises(ToolArgumentError) as caught:
+        validate_tool_arguments("mempalace_search", {"query": PROSE})
+    _says(str(caught.value), cause, other)
+    assert str(caught.value).endswith("; the call was not run")
+
+
+@broken_both
+def test_a_hook_logs_the_cause(_config, monkeypatch, capsys, broken):
+    import io
+
+    from mempalace import hooks_cli
+    from mempalace.redact_gates import redact_text
+
+    cause, other = _break(_config, broken)
+    monkeypatch.setattr(hooks_cli, "hook_stop", lambda data, harness: redact_text(PROSE))
+    monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+    logged = []
+    monkeypatch.setattr(hooks_cli, "_log", logged.append)
+    hooks_cli.run_hook("stop", "claude-code")
+    (line,) = logged
+    _says(line, cause, other)
+    assert line.startswith("WARNING: stop: ") and line.endswith("; nothing saved")
+    assert capsys.readouterr().out == ""
+
+
+@broken_both
+def test_a_terminal_search_names_the_cause(_config, tmp_path, capsys, broken):
+    import argparse
+
+    from mempalace.cli import cmd_search
+
+    cause, other = _break(_config, broken)
+    with pytest.raises(SystemExit) as stopped:
+        cmd_search(argparse.Namespace(palace=str(tmp_path / "palace"), query=PROSE))
+    assert stopped.value.code == 1
+    err = capsys.readouterr().err
+    _says(err, cause, other)
+    assert err.endswith("; nothing was searched\n")
+
+
+@broken_both
+def test_a_graph_import_names_the_cause(_config, tmp_path, monkeypatch, capsys, broken):
+    import argparse
+    from types import SimpleNamespace
+
+    from mempalace import cli
+    from mempalace.knowledge_graph import KnowledgeGraph
+
+    source, palace = tmp_path / "legacy.sqlite3", tmp_path / "palace"
+    palace.mkdir()
+    with KnowledgeGraph(db_path=str(source)) as kg:
+        kg.add_triple("ops", "uses", "vault")
+    cause, other = _break(_config, broken)
+    with pytest.raises(SystemExit) as stopped:
+        cli._kg_import_legacy(
+            argparse.Namespace(source=str(source), yes=False),
+            SimpleNamespace(palace_path=str(palace)),
+        )
+    assert stopped.value.code == 1
+    err = capsys.readouterr().err
+    _says(err, cause, other)
+    assert err.endswith("; nothing was copied\n")
+
+
+@broken_both
+def test_a_hub_request_names_the_cause(_config, broken):
+    from mempalace.hub_client import HubRedactionUnavailable, _redact_request
+
+    cause, other = _break(_config, broken)
+    request = {"method": "tools/call", "params": {"name": "x", "arguments": {"query": PROSE}}}
+    with pytest.raises(HubRedactionUnavailable) as caught:
+        _redact_request(request)
+    _says(str(caught.value), cause, other)
+    assert str(caught.value).endswith("; nothing was sent")
+
+
+@broken_both
+def test_a_withheld_job_outcome_names_the_cause(_config, broken):
+    from mempalace.daemon import _redacted_outcome
+
+    cause, other = _break(_config, broken)
+    outcome = _redacted_outcome({"mined": 3})
+    assert list(outcome) == ["withheld"]
+    _says(outcome["withheld"], cause, other)
+    assert _redacted_outcome(None) is None
+
+
+def _status_lines(tmp_path, capsys):
+    import argparse
+    from unittest.mock import MagicMock, patch
+
+    from mempalace.cli import cmd_status
+
+    with patch.dict("sys.modules", {"mempalace.miner": MagicMock()}):
+        cmd_status(argparse.Namespace(palace=str(tmp_path / "palace")))
+    return [line for line in capsys.readouterr().out.splitlines() if "redaction" in line]
+
+
+@broken_both
+def test_status_says_that_nothing_is_saved_and_why(_config, tmp_path, capsys, broken):
+    # A hook has only its log to say it in, which nobody reads until something is missing.
+    cause, other = _break(_config, broken)
+    (line,) = _status_lines(tmp_path, capsys)
+    _says(line.lower(), cause.lower(), other)
+    assert line.startswith("  Note: Secret redaction is unavailable")
+    assert line.endswith(": nothing new is saved until that is fixed.")
+
+
+@pytest.mark.skipif(not POSIX or os.geteuid() == 0, reason="POSIX modes, not as root")
+@pytest.mark.parametrize("folder", ["there", "missing"])
+def test_status_says_when_a_key_could_not_be_made(_config, tmp_path, monkeypatch, capsys, folder):
+    if folder == "missing":
+        monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(_config / "deeper" / "config"))
+    _config.chmod(0o500)
+    try:
+        (line,) = _status_lines(tmp_path, capsys)
+    finally:
+        _config.chmod(0o700)
+    assert "cannot be made" in line and "can be written to" in line
+    assert line.endswith(": text with a secret in it is not saved until that is fixed.")
+
+
+@pytest.mark.parametrize("folder", ["there", "missing"])
+@pytest.mark.parametrize("key", ["none yet", "good"])
+def test_status_says_nothing_of_a_key_that_works_and_makes_none(
+    _config, tmp_path, monkeypatch, capsys, folder, key
+):
+    cfg = _config if folder == "there" else _config / "deeper" / "config"
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(cfg))
+    if key == "good":
+        redact(_token())
+    assert _status_lines(tmp_path, capsys) == []
+    assert (cfg / KEY_FILE).exists() == (key == "good")
+
+
+def test_status_says_only_that_redaction_is_off_when_the_key_is_damaged_too(
+    _config, tmp_path, monkeypatch, capsys
+):
+    _damage(_config)
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "off")
+    (line,) = _status_lines(tmp_path, capsys)
+    assert "Secret redaction is off" in line
+
+
+def test_the_problem_notice_is_empty_while_redaction_is_off(_config, monkeypatch):
+    from mempalace.redact_gates import problem_notice
+
+    _damage(_config)
+    assert "redaction key" in problem_notice()
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "off")
+    assert problem_notice() is None
+
+
+@pytest.mark.parametrize("text", ["prose", "token"])
+def test_a_key_still_being_written_is_waited_for(_config, text):
+    # With no hard links the name appears before the key is in it.
+    import threading
+
+    key, path = bytes(range(32)), _config / KEY_FILE
+    path.write_bytes(b"")
+    writer = threading.Timer(0.05, path.write_bytes, [(key.hex() + "\n").encode("ascii")])
+    writer.start()
+    try:
+        value = _token()
+        want = PROSE if text == "prose" else _keyed(key, "github", value)
+        assert redact(PROSE if text == "prose" else value) == want
+    finally:
+        writer.join()
+
+
+def test_an_empty_key_left_from_before_is_not_waited_for(_config, monkeypatch):
+    from mempalace import redact as module
+
+    path = _config / KEY_FILE
+    path.write_bytes(b"")
+    os.utime(path, (1_700_000_000, 1_700_000_000))
+    monkeypatch.setattr(module.time, "sleep", lambda s: pytest.fail("waited"))
+    with pytest.raises(SecretPatternsUnavailable, match="is not 64 hex digits"):
+        redact(PROSE)

@@ -21,9 +21,9 @@ Patterns are regular expressions: :data:`DEFAULT_PATTERNS`, keyed by kind,
 plus any listed under ``secret_patterns`` in the palace config (kind
 ``custom``). They match a credential's shape, never a value, so the config
 never holds one. Every write checks the patterns, even one with nothing to
-scan: a config that cannot be read, or a pattern that does not compile,
-raises :class:`SecretPatternsUnavailable` and the write fails rather than
-store text unscanned.
+scan: a config that cannot be read, a pattern that does not compile, or a
+``redaction.key`` that cannot be used raises :class:`SecretPatternsUnavailable`
+and the write fails rather than store text unscanned.
 
 Prefix-free shapes: ``token`` (20+ of [A-Za-z0-9_-] with upper, lower and
 digit), ``hex`` (32+ hex digits EXCEPT exactly 40, which is a git sha: a 40-hex
@@ -128,6 +128,7 @@ import os
 import re
 import stat
 import threading
+import time
 from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Tuple
 
 from .bip39_words import BIP39_ENGLISH
@@ -511,6 +512,22 @@ class SecretRedactionFailed(SecretPatternsUnavailable):
     error into this one, so a caller that stops a write when the patterns cannot load stops this
     one too. It names the error's type only, and does not keep the error: an error's message can
     quote the text it failed on, and a UnicodeEncodeError holds the whole value."""
+
+
+class RedactionKeyUnusable(SecretPatternsUnavailable):
+    """``redaction.key`` could not be made, read or parsed. The message names the file, the reason
+    and what to do, never the file's contents."""
+
+
+def why_unavailable(exc: SecretPatternsUnavailable) -> str:
+    """Why the detector stopped a call, as a clause a caller may print, log or send to a client.
+
+    A config error is named by its file only: its own message can quote a configured pattern, and
+    one written as a literal password is that password."""
+    if isinstance(exc, SecretRedactionFailed):
+        return str(exc)
+    fix = str(exc) if isinstance(exc, RedactionKeyUnusable) else "fix config.json"
+    return f"secret redaction is unavailable ({fix})"
 
 
 # A placeholder this module wrote. Every pass matches it first and keeps it as it is, so a later
@@ -996,13 +1013,17 @@ def _state() -> Tuple[List[Pass], _Settings]:
             _cache["key"] = None  # a failed reload leaves no compiled patterns
             _cache["patterns"], _cache["settings"] = _load()
             _cache["key"] = key
-        return _cache["patterns"], _cache["settings"]
+        state = _cache["patterns"], _cache["settings"]
+    # A key that is there and cannot be used stops every text, not only one with a hash to write:
+    # otherwise a write would fail or not by what it holds. A missing key is made when needed.
+    _key_in(os.path.dirname(key[0]), make=False)
+    return state
 
 
 def patterns() -> List[Pass]:
     """The compiled patterns, re-read when the config file changes. A config that cannot be read,
-    a pattern that does not compile, or a setting of the wrong type fails closed: every call
-    raises until it is fixed."""
+    a pattern that does not compile, a setting of the wrong type or a damaged ``redaction.key``
+    fails closed: every call raises until it is fixed."""
     return _state()[0]
 
 
@@ -1013,18 +1034,25 @@ def patterns() -> List[Pass]:
 # key that the first hashed placeholder makes in the config directory, readable by its owner only:
 # the same value gives the same placeholder on this machine, and the hash confirms nothing without
 # the key. Deleting the key starts a new one, and placeholders written after that differ from
-# those already stored. A key that cannot be read, made or parsed stops the write, as a broken
-# config does; its contents are never quoted.
+# those already stored. A key that cannot be read or parsed stops every write, as a broken config
+# does, and one that cannot be made stops a write that needs it; its contents are never quoted.
 KEY_FILE = "redaction.key"
 _KEY_HEX = re.compile(rb"[ \t\r\n]*([0-9a-fA-F]{64})[ \t\r\n]*")
+_KEY_WAITS = 20
 _key_lock = threading.Lock()
 _key_cache: Dict[str, Any] = {"sig": None, "key": None}
 
 
-def _key_unusable(path: str, why: str) -> SecretPatternsUnavailable:
-    return SecretPatternsUnavailable(
-        f"redaction key {path} {why}; restore it, or delete it to start a new key "
-        "(placeholders already stored keep the old key's hashes)"
+def _key_unusable(path: str, why: str) -> RedactionKeyUnusable:
+    return RedactionKeyUnusable(
+        f"redaction key {path} {why}; restore it, or delete it to start a new key: "
+        "placeholders already stored keep the old key's hashes"
+    )
+
+
+def _key_not_made(path: str, why: str) -> RedactionKeyUnusable:
+    return RedactionKeyUnusable(
+        f"redaction key {path} cannot be made ({why}); check that its folder can be written to"
     )
 
 
@@ -1073,8 +1101,14 @@ def _read_key(path: str) -> bytes:
         except OSError:
             pass
     try:
-        with open(path, "rb") as handle:
-            raw = handle.read(4096)
+        for _ in range(_KEY_WAITS):
+            with open(path, "rb") as handle:
+                raw = handle.read(4096)
+            if raw or time.time() - os.stat(path).st_mtime > 1:
+                break
+            # Empty and new: with no hard links the name is there before the key is in it
+            # (_make_key), so the process that is making it gets a moment to write it.
+            time.sleep(0.01)
     except OSError as exc:
         raise _key_unusable(path, f"cannot be read ({type(exc).__name__})") from None
     m = _KEY_HEX.fullmatch(raw)
@@ -1083,25 +1117,48 @@ def _read_key(path: str) -> bytes:
     return bytes.fromhex(m.group(1).decode("ascii"))
 
 
-def _hash_key() -> bytes:
-    """This machine's key for placeholder hashes: read from the config directory, or made there
-    on first use. Re-read when the file changes."""
-    from .config import _default_config_dir
-
-    path = os.path.join(str(_default_config_dir()), KEY_FILE)
+def _key_in(directory: str, make: bool) -> Optional[bytes]:
+    """The key in ``directory``, re-read when the file changes. A missing one is made there, or is
+    ``None`` without ``make``."""
+    path = os.path.join(directory, KEY_FILE)
     with _key_lock:
         sig = (path, _stat_sig(path))
         if sig[1] is not None and _key_cache["sig"] == sig:
             return _key_cache["key"]
         _key_cache["sig"] = None
-        if sig[1] is None:
+        # A link to nowhere has no stat, but the name is taken: reading it says so.
+        if sig[1] is None and not os.path.islink(path):
+            if not make:
+                return None
             try:
                 _make_key(path)
             except OSError as exc:
-                raise _key_unusable(path, f"cannot be made ({type(exc).__name__})") from None
+                raise _key_not_made(path, type(exc).__name__) from None
         key = _read_key(path)
         _key_cache["sig"], _key_cache["key"] = (path, _stat_sig(path)), key
         return key
+
+
+def _hash_key() -> bytes:
+    """This machine's key for placeholder hashes: read from the config directory, or made there
+    on first use."""
+    from .config import _default_config_dir
+
+    return _key_in(str(_default_config_dir()), make=True)
+
+
+def check_new_key() -> None:
+    """Raise when there is no key and its folder looks closed to a new one. Makes nothing."""
+    from .config import _default_config_dir
+
+    directory = str(_default_config_dir())
+    if _key_in(directory, make=False) is not None:
+        return
+    folder = directory
+    while not os.path.lexists(folder) and os.path.dirname(folder) != folder:
+        folder = os.path.dirname(folder)
+    if not (os.path.isdir(folder) and os.access(folder, os.W_OK | os.X_OK)):
+        raise _key_not_made(os.path.join(directory, KEY_FILE), "folder not writable")
 
 
 def _placeholder(kind: str, value: str) -> str:

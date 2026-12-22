@@ -5,7 +5,7 @@ if __name__ != "mempalace.cli":
 
 def cmd_search(args):
     from ..query_sanitizer import sanitize_query, sanitizer_report
-    from ..redact import SecretPatternsUnavailable, SecretRedactionFailed
+    from ..redact import SecretPatternsUnavailable, why_unavailable
     from ..redact_gates import redact_text
 
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
@@ -14,14 +14,8 @@ def cmd_search(args):
     # does, so a secret in it matches the placeholder it was stored as.
     try:
         args.query = redact_text(args.query)
-    except SecretRedactionFailed as exc:
-        print(f"mempalace: {exc}; nothing was searched", file=sys.stderr)
-        sys.exit(1)
-    except SecretPatternsUnavailable:
-        print(
-            "mempalace: secret redaction is unavailable (fix config.json); nothing was searched",
-            file=sys.stderr,
-        )
+    except SecretPatternsUnavailable as exc:
+        print(f"mempalace: {why_unavailable(exc)}; nothing was searched", file=sys.stderr)
         sys.exit(1)
     report = sanitizer_report(sanitize_query(args.query))
     if report:
@@ -203,13 +197,13 @@ def cmd_export(args):
 def cmd_status(args):
     from ..knowledge_graph import knowledge_graph_notice
     from ..miner import status
-    from ..redact_gates import off_notice
+    from ..redact_gates import off_notice, problem_notice
 
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
     status(palace_path=palace_path)
     notice = knowledge_graph_notice(palace_path, explicit=bool(args.palace))
     if notice:
         print(f"\n  Note: {notice}")
-    redaction = off_notice()
+    redaction = off_notice() or problem_notice()
     if redaction:
         print(f"\n  Note: {redaction}")

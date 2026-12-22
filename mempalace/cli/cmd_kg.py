@@ -80,7 +80,7 @@ def cmd_kg(args):
 def _kg_import_legacy(args, config):
     """Copy another graph file's facts into this palace's own graph, on request only."""
     from ..knowledge_graph import import_graph_rows
-    from ..redact import SecretPatternsUnavailable, SecretRedactionFailed
+    from ..redact import SecretPatternsUnavailable, why_unavailable
 
     source = os.path.expanduser(args.source) if args.source else paths.legacy_knowledge_graph_path()
     target = os.path.join(config.palace_path, paths.KNOWLEDGE_GRAPH_FILENAME)
@@ -100,14 +100,8 @@ def _kg_import_legacy(args, config):
                 counts = import_graph_rows(source, target, apply=True)
         else:
             counts = import_graph_rows(source, target)
-    except SecretRedactionFailed as exc:
-        print(f"mempalace: {exc}; nothing was copied", file=sys.stderr)
-        sys.exit(1)
-    except SecretPatternsUnavailable:
-        print(
-            "mempalace: secret redaction is unavailable (fix config.json); nothing was copied",
-            file=sys.stderr,
-        )
+    except SecretPatternsUnavailable as exc:
+        print(f"mempalace: {why_unavailable(exc)}; nothing was copied", file=sys.stderr)
         sys.exit(1)
     verb = "Copied" if apply else "Would copy"
     for table, numbers in counts.items():

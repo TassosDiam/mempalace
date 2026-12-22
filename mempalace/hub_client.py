@@ -217,13 +217,13 @@ def _redact_request(request: Mapping):
     params = request.get("params")
     if not isinstance(params, Mapping) or not isinstance(params.get("arguments"), Mapping):
         return request
-    from .redact import SecretPatternsUnavailable
+    from .redact import SecretPatternsUnavailable, why_unavailable
     from .redact_gates import redact_tool_arguments
 
     try:
         arguments = redact_tool_arguments(str(params.get("name")), params["arguments"])
     except SecretPatternsUnavailable as exc:
-        raise HubRedactionUnavailable("secret redaction is unavailable; nothing was sent") from exc
+        raise HubRedactionUnavailable(f"{why_unavailable(exc)}; nothing was sent") from exc
     if arguments is params["arguments"]:
         return request
     return {**request, "params": {**params, "arguments": arguments}}
