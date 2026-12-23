@@ -138,6 +138,12 @@ _KEYED_COLUMNS = {
 }
 
 
+def _redact_ids(*ids) -> list:
+    """Each stored id as the gate reads an id: a key or a password in it is replaced. An id
+    spells the names it was made from, in lower case."""
+    return _redact_keyed(ids=list(ids))["ids"]
+
+
 def _redacted_row(kg, table: str, row: dict) -> dict:
     """A stored ``row`` of ``table`` with every column but its ids passed through the detector,
     as the write methods store them; equal to ``row`` when the detector changes nothing."""
@@ -202,7 +208,8 @@ def _import_graph_entities(source, target, kg):
     Each row passes the secret detector before it is matched, as ``add_entity`` would store it,
     so a name that holds a secret is matched, stored and reported as its placeholder. ``shown``
     maps each source ID to the one to report or build on: a name the detector changed gets the
-    ID of its redacted name, since the old one was made from the secret.
+    ID of its redacted name, since the old one was made from the secret, and so does a row whose
+    ID alone holds one.
     """
     names = {}
     occupied = {}
@@ -223,7 +230,7 @@ def _import_graph_entities(source, target, kg):
         stored = dict(record)
         row = _redacted_row(kg, "entities", stored)
         source_id = stored["id"]
-        renamed = row.get("name") != stored.get("name")
+        renamed = row.get("name") != stored.get("name") or _redact_ids(source_id) != [source_id]
         shown[source_id] = entity_id_for_name(row["name"]) if renamed else source_id
         canonical = canonical_entity_name(row["name"])
         matches = names.get(canonical, [])
@@ -237,9 +244,10 @@ def _import_graph_entities(source, target, kg):
                 {
                     "id": shown[source_id],
                     "name": row["name"],
-                    "target_names": [occupied[eid] for eid in matches]
-                    if matches
-                    else [occupied[desired]],
+                    # The target's own rows may be older than the detector.
+                    "target_names": list(
+                        _redact_kg(kg, *(occupied[eid] for eid in matches or [desired]))
+                    ),
                 }
             )
             continue
@@ -276,8 +284,9 @@ def import_graph_rows(source_path: str, target_path: str, apply: bool = False) -
     ``add_triple`` store it, before anything is matched or reported, so an older
     graph written without the detector brings no secret in. A fact whose names
     or predicate the detector changed gets a new id, since the old one was made
-    from them. ``redacted`` counts the rows copied with text replaced. Without
-    the detector nothing is copied.
+    from them, and so does one whose id alone holds a secret. ``redacted``
+    counts the rows copied with text replaced. Without the detector nothing is
+    copied.
     """
     if paths.same_path(source_path, target_path):
         raise ValueError("the source and the target are the same knowledge graph")
@@ -327,16 +336,19 @@ def import_graph_rows(source_path: str, target_path: str, apply: bool = False) -
             stored = dict(record)
             row = _redacted_row(kg, "triples", stored)
             sub, obj = stored["subject"], stored["object"]
+            clean_id, clean_sub, clean_obj = _redact_ids(stored["id"], sub, obj)
             if (
                 shown.get(sub, sub) != sub
                 or shown.get(obj, obj) != obj
                 or row["predicate"] != stored["predicate"]
+                or clean_id != stored["id"]
             ):
-                # The old id was made from the names the detector changed.
+                # The old id was made from the names the detector changed. One with no entity row
+                # is known by its id only, which spells it.
                 row["id"] = make_triple_id(
-                    entity_ids.get(sub, shown.get(sub, sub)),
+                    entity_ids.get(sub, shown.get(sub, clean_sub)),
                     row["predicate"],
-                    entity_ids.get(obj, shown.get(obj, obj)),
+                    entity_ids.get(obj, shown.get(obj, clean_obj)),
                     row.get("valid_from"),
                     row.get("extracted_at") or "",
                 )
@@ -372,7 +384,7 @@ def import_graph_rows(source_path: str, target_path: str, apply: bool = False) -
                         "subject": row["subject"],
                         "predicate": row["predicate"],
                         "object": row["object"],
-                        "current_object": clash[0],
+                        "current_object": _redact_ids(clash[0])[0],
                     }
                 )
                 continue
@@ -1566,7 +1578,7 @@ class KnowledgeGraph:
             raise ValueError("replicated row is missing 'id'")
         picked = {col: row.get(col) for col in columns}
         ids = [picked["id"]] + ([picked["subject"], picked["object"]] if table == "triples" else [])
-        if _redacted_row(self, table, picked) != picked or _redact_keyed(ids=ids)["ids"] != ids:
+        if _redacted_row(self, table, picked) != picked or _redact_ids(*ids) != ids:
             return False
         with self._lock, self._write_txn() as conn:
             conn.execute(

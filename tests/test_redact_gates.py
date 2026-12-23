@@ -1161,6 +1161,98 @@ def test_import_legacy_prints_no_secret(tmp_path, monkeypatch, capsys, apply):
     assert "[redacted aws hmac:" in out
 
 
+def _odd_legacy_graph(path) -> dict:
+    """A graph no build of ours wrote: ids that hold a secret where the names do not, and facts
+    about things that have no row of their own. Ids are lower case, as every id is."""
+    from mempalace.knowledge_graph import KnowledgeGraph
+
+    github, slack = FAKE["github"].lower(), FAKE["slack"].lower()
+    ids = {
+        "no subject row": f"t_{github}_unlocks_ops_0123456789ab",
+        "no object row": f"t_ops_lost_{slack}_0123456789ab",
+        "secret predicate": "t_ops_unknown_1",
+        "clean names": f"t_ops_holds_vault_{github}",
+        "clean": "t_ops_owns_vault_0123456789ab",
+    }
+    with KnowledgeGraph(db_path=str(path)) as kg:
+        conn = kg._conn()
+        conn.executemany("INSERT INTO entities (id, name) VALUES (?, ?)", [("ops", "ops")])
+        conn.execute("INSERT INTO entities (id, name) VALUES (?, 'vault')", (f"vault_{slack}",))
+        conn.executemany(
+            "INSERT INTO triples (id, subject, predicate, object) VALUES (?, ?, ?, ?)",
+            [
+                (ids["no subject row"], github, "unlocks", "ops"),
+                (ids["no object row"], "ops", "lost", slack),
+                (ids["secret predicate"], slack, f"signs with {FAKE['anthropic']}", "ops"),
+                (ids["clean names"], "ops", "holds", f"vault_{slack}"),
+                (ids["clean"], "ops", "owns", "ops"),
+            ],
+        )
+        conn.commit()
+    return ids
+
+
+def test_import_legacy_stores_no_secret_an_id_alone_holds(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from mempalace.ids import make_triple_id
+    from mempalace.knowledge_graph import import_graph_rows
+
+    source = tmp_path / "legacy.sqlite3"
+    target = tmp_path / "target.sqlite3"
+    ids = _odd_legacy_graph(source)
+
+    preview = import_graph_rows(str(source), str(target))
+    applied = import_graph_rows(str(source), str(target), apply=True)
+
+    assert applied == preview
+    assert _found(_graph_text(target), "github", "slack", "anthropic") == []
+    with closing(sqlite3.connect(target)) as conn:
+        stored = dict(conn.execute("SELECT predicate, id FROM triples"))
+        (recorded,) = conn.execute(
+            "SELECT extracted_at FROM triples WHERE predicate = 'holds'"
+        ).fetchone()
+    # An id that held a secret is made again from the fact's names, as for a name that held one.
+    assert stored["holds"] == make_triple_id("ops", "holds", "vault", None, recorded)
+    # A clean fact keeps the id it had.
+    assert stored["owns"] == ids["clean"]
+    assert (applied["triples"]["added"], applied["triples"]["redacted"]) == (2, 1)
+    replay = import_graph_rows(str(source), str(target), apply=True)
+    assert (replay["triples"]["added"], replay["triples"]["present"]) == (0, 2)
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_import_legacy_prints_no_secret_an_id_alone_holds(tmp_path, capsys, apply):
+    from mempalace.knowledge_graph import KnowledgeGraph
+
+    source = tmp_path / "legacy.sqlite3"
+    target = tmp_path / "palace" / "knowledge_graph.sqlite3"
+    ids = _odd_legacy_graph(source)
+    # The target holds another thing under the id "vault" would take, and a fact whose object is
+    # an id with a secret in it, which a conflict names.
+    raw = FAKE["github"].lower()
+    with KnowledgeGraph(db_path=str(target)) as kg:
+        conn = kg._conn()
+        conn.execute("INSERT INTO entities (id, name) VALUES ('vault', ?)", (f"box {raw}",))
+        conn.execute("INSERT INTO entities (id, name) VALUES ('ops', 'ops')")
+        conn.execute(
+            "INSERT INTO triples (id, subject, predicate, object) VALUES ('t1', 'ops', 'owns', ?)",
+            (raw,),
+        )
+        conn.commit()
+
+    _import_cli(source, target, apply)
+
+    out = capsys.readouterr().out.lower()
+    assert _found(out, "github", "slack", "anthropic") == []
+    assert "1 entity conflict(s)" in out
+    assert "4 fact(s) not copied because their entities could not be resolved" in out
+    assert "1 current fact(s) not copied" in out
+    assert "[redacted github hmac:" in out
+    assert ids["secret predicate"] not in out  # made again: the predicate held a secret
+
+
 def test_an_imported_predicate_reads_as_add_triple_writes_it(tmp_path, monkeypatch):
     from mempalace.knowledge_graph import KnowledgeGraph, import_graph_rows
 
