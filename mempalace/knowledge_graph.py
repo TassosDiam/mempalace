@@ -74,6 +74,18 @@ def _redact_keyed(**fields) -> dict:
     return redact_value(fields)
 
 
+def _confidence(value):
+    """``value`` as the number a fact's confidence is; ``None`` stays. The column would take any
+    text, and ``float()`` quotes what it refuses, so that error is not passed on."""
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError, OverflowError):
+        pass
+    raise ValueError("confidence must be a number")
+
+
 def _redact_properties(kg, properties):
     """Entity properties at any depth: ``<private>`` spans and secrets in every string, then
     each string by the rule of the key it sits under, as in a tool argument, so the value of a
@@ -824,6 +836,7 @@ class KnowledgeGraph:
         provenance = _redact_keyed(source_file=source_file, source_drawer_id=source_drawer_id)
         source_file = provenance["source_file"]
         source_drawer_id = provenance["source_drawer_id"]
+        confidence = _confidence(confidence)
 
         valid_from = sanitize_iso_temporal(valid_from, "valid_from")
         valid_to = sanitize_iso_temporal(valid_to, "valid_to")
@@ -1027,9 +1040,14 @@ class KnowledgeGraph:
             boundary = at
         boundary = sanitize_iso_temporal(boundary, "at")
 
-        subject, predicate, old_obj, new_obj, source_closet = _redact_kg(
-            self, subject, predicate, old_obj, new_obj, source_closet
+        # The new fact's provenance passes the secret detector as in add_triple.
+        subject, predicate, old_obj, new_obj, source_closet, adapter_name = _redact_kg(
+            self, subject, predicate, old_obj, new_obj, source_closet, adapter_name
         )
+        provenance = _redact_keyed(source_file=source_file, source_drawer_id=source_drawer_id)
+        source_file = provenance["source_file"]
+        source_drawer_id = provenance["source_drawer_id"]
+        confidence = _confidence(confidence)
         pred = predicate.lower().replace(" ", "_")
 
         with self._lock, self._write_txn() as conn:
@@ -1139,6 +1157,7 @@ class KnowledgeGraph:
             boundary = at
         boundary = sanitize_iso_temporal(boundary, "at")
         predicate, obj = _redact_kg(self, predicate, obj)
+        source_file = _redact_keyed(source_file=source_file)["source_file"]
         pred = str(predicate).lower().replace(" ", "_")
 
         with self._lock, self._write_txn() as conn:

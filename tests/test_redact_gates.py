@@ -845,6 +845,90 @@ def test_every_text_field_of_a_fact_passes_the_detector(tmp_path):
     assert kept == (kept_path, "Ab12Cd34Ef56Gh78Ij90Kl")
 
 
+def test_a_replaced_fact_passes_its_provenance_through_the_detector(tmp_path):
+    from mempalace.knowledge_graph import KnowledgeGraph
+
+    db = tmp_path / "kg.sqlite3"
+    kept_path = "/home/u/My Work/Ab12Cd34Ef56Gh78Ij90Kl.md"
+    with KnowledgeGraph(db_path=str(db)) as kg:
+        kg.supersede(
+            "staging deploy",
+            "uses",
+            "the vault",
+            "the new vault",
+            source_closet=f"closet {FAKE['slack']}",
+            source_file=f"/home/u/{FAKE['github']}/notes.md",
+            source_drawer_id=f"drawer {FAKE['aws']}",
+            adapter_name=f"adapter {FAKE['anthropic']}",
+        )
+        kg.supersede(
+            "staging deploy",
+            "reads",
+            "the notes",
+            "the new notes",
+            source_file=kept_path,
+            source_drawer_id="Ab12Cd34Ef56Gh78Ij90Kl",
+        )
+        kept = kg._conn().execute(
+            "SELECT source_file, source_drawer_id FROM triples WHERE predicate = 'reads'"
+        )
+        kept = tuple(kept.fetchone())
+    assert _found(_graph_text(db), "slack", "github", "aws", "anthropic") == []
+    # Read as the tool argument of the same name, as add_triple reads them.
+    assert kept == (kept_path, "Ab12Cd34Ef56Gh78Ij90Kl")
+
+
+def test_a_rewritten_fact_passes_its_fallback_source_through_the_detector(tmp_path):
+    from mempalace.knowledge_graph import KnowledgeGraph
+
+    db = tmp_path / "kg.sqlite3"
+    kept_path = "/home/u/My Work/Ab12Cd34Ef56Gh78Ij90Kl.md"
+    with KnowledgeGraph(db_path=str(db)) as kg:
+        first = kg.add_triple("ops", "holds", "the vault")
+        assert kg.rewrite(first, "keeps", "the vault", source_file=f"/x/{FAKE['github']}/n.md")
+        second = kg.add_triple("ops", "reads", "the notes")
+        renamed = kg.rewrite(second, "studies", "the notes", source_file=kept_path)
+        (kept,) = (
+            kg._conn()
+            .execute("SELECT source_file FROM triples WHERE id = ?", (renamed,))
+            .fetchone()
+        )
+    assert _found(_graph_text(db), "github") == []
+    assert kept == kept_path
+
+
+def _write_with_confidence(kg, writer: str, value):
+    if writer == "add_triple":
+        return kg.add_triple("ops", "trusts", "the vault", confidence=value)
+    return kg.supersede("ops", "trusts", "the old vault", "the vault", confidence=value)
+
+
+@pytest.mark.parametrize("writer", ["add_triple", "supersede"])
+def test_a_confidence_that_is_not_a_number_is_refused_without_quoting_it(tmp_path, writer):
+    from mempalace.knowledge_graph import KnowledgeGraph
+
+    db = tmp_path / "kg.sqlite3"
+    with KnowledgeGraph(db_path=str(db)) as kg:
+        with pytest.raises(ValueError, match="confidence must be a number") as caught:
+            _write_with_confidence(kg, writer, FAKE["github"])
+        assert kg.stats()["triples"] == 0
+    # The message of float() quotes its argument, so it is not kept as hidden context either.
+    assert FAKE["github"] not in str(caught.value)
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert _found(_graph_text(db), "github") == []
+
+
+@pytest.mark.parametrize("writer", ["add_triple", "supersede"])
+@pytest.mark.parametrize("value, stored", [(0.4, 0.4), (1, 1.0), ("0.4", 0.4), (None, None)])
+def test_a_confidence_that_is_a_number_is_stored_as_one(tmp_path, writer, value, stored):
+    from mempalace.knowledge_graph import KnowledgeGraph
+
+    with KnowledgeGraph(db_path=str(tmp_path / "kg.sqlite3")) as kg:
+        _write_with_confidence(kg, writer, value)
+        (got,) = kg._conn().execute("SELECT confidence FROM triples").fetchone()
+    assert got == stored and type(got) is type(stored)
+
+
 def test_an_entity_keeps_no_secret_in_its_type_or_its_nested_properties(tmp_path):
     import json
 
