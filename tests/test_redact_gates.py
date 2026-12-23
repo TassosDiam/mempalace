@@ -1311,6 +1311,107 @@ def test_import_legacy_copies_nothing_when_the_detector_cannot_run(
     assert not target.exists() or _found(_graph_text(target), *_LEGACY_SECRETS) == []
 
 
+def test_the_keys_of_a_dictionary_pass_the_detector_at_any_depth():
+    from mempalace.redact_gates import redact_metadatas, redact_tool_arguments, redact_value
+
+    value = {
+        FAKE["github"]: "deploy",
+        "owner": "ops",
+        "nested": {f"key {FAKE['aws']}": 1, "items": [{FAKE["slack"]: True}]},
+        7: "seven",
+    }
+    before = repr(value)
+    for gate in (redact_value, redact_metadatas, lambda v: redact_tool_arguments("t", v)):
+        out = gate(value)
+        assert _found(repr(out).lower(), "github", "aws", "slack") == []
+        # The values, the other keys and their order stay.
+        assert [out[k] for k in out] == ["deploy", "ops", out["nested"], "seven"]
+        assert list(out)[1:] == ["owner", "nested", 7]
+        assert list(out)[0] == _placeholder("github", FAKE["github"])
+        assert list(out["nested"].values())[0] == 1
+        assert gate(out) is out
+    assert repr(value) == before
+
+
+def test_a_value_is_judged_by_its_key_as_it_was_written():
+    from mempalace.redact_gates import redact_value
+
+    # The second key's secret takes the word "password" with it.
+    for key in (f"{FAKE['github']} password", f"run Zq7{FAKE['github'][4:]}_password"):
+        ((name, value),) = redact_value({key: "correct-horse-7"}).items()
+        assert "[redacted " in name and value == A
+
+
+def test_a_key_that_is_an_id_a_digest_or_a_path_stays():
+    from mempalace.redact_gates import redact_value
+
+    value = {
+        "Ab12Cd34Ef56Gh78Ij90Kl": "a drawer",
+        "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08": "a digest",
+        "/srv/Ab12Cd34Ef56Gh78Ij90Kl/notes.md": "a path",
+        "": "no name",
+    }
+    assert redact_value(value) is value
+
+
+def test_keys_that_read_the_same_once_redacted_are_all_kept(_config):
+    from mempalace.redact_gates import redact_value
+
+    (_config / "config.json").write_text('{"secret_patterns": ["lamp-[0-9]{4}"]}')
+    value = {"lamp-0001": "a", "[redacted custom]": "b", "lamp-0002": "c", "lamp-0003": "d"}
+    out = redact_value(value)
+    assert list(out.values()) == ["a", "b", "c", "d"]
+    assert out["[redacted custom]"] == "b"  # a key that did not change keeps its name
+    assert "lamp-" not in repr(out)
+    assert redact_value(out) is out
+
+
+def test_many_keys_that_read_the_same_once_redacted_take_linear_time(_config):
+    import time
+
+    from mempalace.redact_gates import redact_value
+
+    (_config / "config.json").write_text('{"secret_patterns": ["lamp-[0-9]{6}"]}')
+
+    def seconds(n):
+        value = {f"lamp-{i:06d}": i for i in range(n)}
+        started = time.perf_counter()
+        assert len(redact_value(value)) == n
+        return time.perf_counter() - started
+
+    seconds(200)
+    assert seconds(8000) < 24 * max(seconds(1000), 0.005)
+
+
+def test_a_pattern_of_the_user_does_not_rename_a_filter_or_an_argument(_config):
+    from mempalace.redact_gates import redact_value
+
+    (_config / "config.json").write_text('{"secret_patterns": ["wing", "content"]}')
+    out = redact_value({"wing": "ops", "content": "the lamp", "wingspan": "9 m"})
+    assert out == {"wing": "ops", "content": "the lamp", "[redacted custom]span": "9 m"}
+
+
+def test_an_entity_keeps_no_secret_in_the_name_of_a_property(tmp_path):
+    import json
+
+    from mempalace.knowledge_graph import KnowledgeGraph, import_graph_rows
+
+    source, target = tmp_path / "legacy.sqlite3", tmp_path / "target.sqlite3"
+    props = {FAKE["github"]: "deploy", "nested": {FAKE["aws"]: 1}, "owner": "ops"}
+    with KnowledgeGraph(db_path=str(source)) as kg:
+        kg.add_entity("vault", "store", props)
+        assert _found(_graph_text(source), "github", "aws") == []
+        kg._conn().execute("UPDATE entities SET properties = ?", (json.dumps(props),))
+        kg._conn().commit()
+        row = {"id": "box", "name": "box", "properties": json.dumps(props)}
+        assert kg.apply_row("entities", row) is False
+
+    counts = import_graph_rows(str(source), str(target), apply=True)
+
+    assert _found(_graph_text(target), "github", "aws") == []
+    assert (counts["entities"]["added"], counts["entities"]["redacted"]) == (1, 1)
+
+
 def test_the_wal_line_holds_no_secret_and_keeps_its_lookup_keys(tmp_path, monkeypatch):
     import json
 

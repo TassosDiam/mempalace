@@ -24,7 +24,8 @@ OpenAI-compatible embedding function sends to its endpoint, whoever passed it.
 
 Values are judged by the key they sit under (:data:`LOOKUP_KEYS`, :data:`PATH_KEYS`), one table
 for drawer metadata, tool arguments, WAL lines, logstream metadata and the daemon's queue, so a
-filter redacted on the way in matches what was stored.
+filter redacted on the way in matches what was stored. A key that the caller chose is text too, and
+is redacted as an id is (:func:`_key_names`).
 
 A placeholder is never matched again, so text that passes both layers is redacted once.
 
@@ -331,6 +332,8 @@ SCALAR_ARGUMENTS = frozenset(
         "timeout_ms",
     }
 )
+# The names of this code's own arguments and metadata: schema, not text.
+_OWN_NAMES = LOOKUP_KEYS | CONTENT_ARGUMENTS | SCALAR_ARGUMENTS
 _ONE_IDENTIFIER = re.compile(r"\S+")
 
 
@@ -370,6 +373,31 @@ def _secret_key_value(rules: Tuple[bool, bool, bool], value: str, out: str) -> b
     return bool(pin and _redact._PIN_DIGITS.fullmatch(value.strip()))
 
 
+def _key_names(value: dict) -> dict:
+    """The keys of ``value`` that hold a secret, each with the text that replaces it.
+
+    A key is read as a lookup value is: ids, digests and paths are keys too, so a single
+    identifier keeps the prefix-free shapes, and one this code names itself is not read at all.
+    Two keys can read the same once redacted, since not every placeholder carries a hash; the
+    second gets " (2)", so no value is lost."""
+    names = {}
+    for key in value:
+        if isinstance(key, str) and key not in _OWN_NAMES:
+            clean = _lookup_string("", key)
+            if clean != key:
+                names[key] = clean
+    taken = set(value) if names else ()
+    counts: dict = {}
+    for key, clean in names.items():
+        name = clean
+        while name in taken:
+            counts[clean] = counts.get(clean, 1) + 1
+            name = f"{clean} ({counts[clean]})"
+        taken.add(name)
+        names[key] = name
+    return names
+
+
 def _keyed(key, value, rules: Optional[Tuple[bool, bool, bool]] = None):
     """``value`` found under ``key``, redacted by that key's rule, at any depth. ``rules`` is
     ``_key_rules(key)`` when the caller has it already."""
@@ -384,6 +412,9 @@ def _keyed(key, value, rules: Optional[Tuple[bool, bool, bool]] = None):
         return _redact.ASSIGNMENT_PLACEHOLDER if _secret_key_value(rules, value, out) else out
     if isinstance(value, dict):
         out = {k: _keyed(k if isinstance(k, str) else "", v) for k, v in value.items()}
+        names = _key_names(value)
+        if names:
+            return {names.get(k, k): v for k, v in out.items()}
         return value if all(out[k] is value[k] for k in value) else out
     if isinstance(value, (list, tuple)):
         # Items of a list keep the key they sit under ("ids": [...] is a list of identifiers).
