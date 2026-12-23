@@ -281,10 +281,10 @@ def test_suspects_are_looked_for_in_the_redacted_text(source):
     _session(
         source / "-home-me-app" / "three.jsonl",
         "What did the notes of the app say again",
-        f"They say: **Admin password:** {WEAK}\nand DB_PASSWORD={WEAK}",
+        f"They say: the password is {WEAK}\nand DB_PASSWORD={WEAK}",
     )
     report = privacy_check.check(str(source))
-    assert report["left"] == {"markup": {"values": 1, "files": 1, "mixed": 1}}
+    assert report["left"] == {"prose": {"values": 1, "files": 1, "mixed": 1}}
 
 
 def test_the_search_for_suspects_is_linear():
@@ -325,12 +325,12 @@ def test_samples_show_what_was_left(source, tmp_path):
     _session(
         source / "-home-me-app" / "three.jsonl",
         "What did the notes of the app say again",
-        f"They say: **Admin password:** {WEAK} and also {_rand(30)} {GITHUB}",
+        f"They say: the password is {WEAK} and also {_rand(30)} {GITHUB}",
     )
     _, path = _samples(source, tmp_path)
     text = path.read_text(encoding="utf-8")
-    assert "== left: markup (1 value) ==" in text
-    assert f"They say: **Admin password:** ⟦{WEAK}⟧ and also" in text
+    assert "== left: prose (1 value) ==" in text
+    assert f"They say: the password is ⟦{WEAK}⟧ and also" in text
     assert GITHUB[:12] not in text
 
 

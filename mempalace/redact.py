@@ -3612,6 +3612,135 @@ def _bw_notes(text: str, key: re.Match, items: List[int], wide: bool) -> bool:
     return near < len(items) and items[near] <= key.end() + _BW_ITEM_WINDOW
 
 
+# A label with markup around it (2026-12-22 review, F4). Assistant text writes a label in bold, in
+# code marks or in HTML, often of two words ("**Admin password:** x", "`password`: x",
+# "<b>Password:</b> x"). The closing marks sit between the name, the ":" and the value, where _KEY
+# and the bare rules read none, so only a bold label of one word at the start of its line was read
+# (_CONFIG_LEAD). This pass runs after those rules and only adds to what they hide:
+# - the marks close before the ":" or "=", or right after the ":". Three stars are a mask
+#   ("password:*** x"), and "_" before the separator counts only when the label opens with it too,
+#   since code writes names that end with one ("token_ = x");
+# - the label's last words are read as one name ("API key", "Password (prod)", "κωδικός πρόσβασης"),
+#   but "pass" after another word is a verb or a round ("**All tests pass:** 120/120");
+# - the value is judged as a bare one after ": " is: mixed, and neither prose nor code. Its own
+#   quotes and marks stay. A path, a place in a file ("auth.ts:45-60"), a link and, in code marks, a
+#   constant ("`MY_APP_NAME_2`") stay too.
+# On the local transcripts (650 files) it hides 4 more values, 3 of them shaped like a weak password;
+# on 14,000 Markdown and text files of public packages, none.
+_TAG_END = r"</(?:b|strong|em|i|code)>"
+_CLOSING_MARKS = rf"(?!\*{{3}})(?:[*_`]{{1,3}}|{_TAG_END}){{1,3}}"
+_AFTER_COLON = rf"{_CLOSING_MARKS}(?={_SEP_BLANK}|[`\"'])"
+_LABEL_END = re.compile(
+    rf"(?P<marks>{_CLOSING_MARKS}){_SEP_BLANK}*[=:＝：](?:{_AFTER_COLON})?"
+    rf"|[:：]{_AFTER_COLON}"
+)
+_LABEL_REACH = 60
+_LABEL_WORDS = re.compile(r"(?<![\w.\-])[\w.\-]+(?:[ \t]\(?[\w.\-]+){0,3}\)?\Z")
+_LABEL_BLANKS = re.compile(r"[ \t(]+")
+_VERB_PASS = re.compile(r"(?i)[ \t(]pass(?:[ \t(]|\)?\Z)")
+_OPENING_MARKS = re.compile(r"[*_]{0,3}")
+_CODE_SPAN = re.compile(r"`(?P<v>[^`\s\\]{1,200})`")
+_CONSTANT_SPAN = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
+_LINK = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]{0,30}://")
+_FILE_LINES = re.compile(r":[0-9]+(?:-[0-9]+)?\Z")
+_FILE_NAME = re.compile(r"[\w\-]+(?:\.[\w\-]+)*\.[a-z]{1,5}")
+
+
+def _label_name(text: str, m: re.Match) -> Optional[str]:
+    """The secret's name that the label ending at ``m`` (_LABEL_END) says, or None."""
+    words = _LABEL_WORDS.search(text, max(0, m.start() - _LABEL_REACH), m.start())
+    if words is None or _VERB_PASS.search(words.group(0)):
+        return None
+    marks = m.group("marks") or ""
+    if marks and not marks.strip("_") and not words.group(0).startswith(marks):
+        return None
+    name = _LABEL_BLANKS.sub("_", words.group(0).rstrip(")")).strip("_")
+    return name if _SECRET_NAME.search(name) else None
+
+
+def _reads_as_place(value: str) -> bool:
+    """Whether a value is a path of names or a place in a file ("~/.config/app", "auth.ts:45-60")."""
+    lines = _FILE_LINES.search(value)
+    head = value[: lines.start()] if lines else value
+    if "/" not in head:
+        return lines is not None and _FILE_NAME.fullmatch(head) is not None
+    parts = [part.strip(".~@") for part in head.split("/")]
+    return all(not part or _is_name(part) for part in parts)
+
+
+def _inside_marks(text: str, opening: re.Match, end: int) -> Tuple[int, int]:
+    """The span of a run that ends at ``end``, without the marks that close ``opening`` and what
+    follows them ("**x**."); the whole run when they do not close."""
+    start, marks = opening.end(), opening.group(0)[::-1]
+    close = text.rfind(marks, start, end) if marks else -1
+    if close <= start or text[close + len(marks) : end].strip(".:!?"):
+        return start, end
+    return start, close
+
+
+def _closes_string(text: str, label: int, at: int, start: int) -> bool:
+    """Whether the quote at ``at`` closes the string that the label ending at ``label`` stands in
+    (``"**Token:** " + token``), not opens a value: the same quote comes before the label, on its
+    line, and what follows (at ``start``) goes on as code does."""
+    if text[start] not in " \t,;:)]}+.%&|":
+        return False
+    before = text[max(0, label - _LABEL_REACH) : label]
+    return text[at:start] in before[before.rfind("\n") + 1 :]
+
+
+def _marked_value(text: str, m: re.Match, name: str, runs: "_LooseRuns"):
+    """The span of the secret after the label with markup that ends at ``m``, or None."""
+    at = _BOLD_GAP.match(text, m.end()).end()
+    q = _quoted(text, at)
+    if q is not None:
+        if not q or "\n" in text[slice(*q)] or _reads_as_prose(text[slice(*q)]):
+            return None
+        if _closes_string(text, m.start(), at, q[0]):
+            return None
+        verdict = _reference_verdict(text, *q)
+        return q if verdict is None else verdict or None
+    opening = _OPENING_MARKS.match(text, at)
+    at = opening.end()
+    span = _CODE_SPAN.match(text, at)
+    if span:
+        start, end = inner = span.span("v")
+        if _CONSTANT_SPAN.fullmatch(text, start, end):
+            return None
+    else:
+        run = runs.at(at)
+        if run is None or run[1] or text[at] == "`":
+            return None  # code, or a span of several words ("`curl -H x`")
+        if _LEADING_REFERENCE.match(text, at) or _reads_as_prose(text[at : at + _LABEL_REACH]):
+            return None
+        start, end = inner = _inside_marks(text, opening, run[0])
+        if start == at and end == run[0]:
+            start = opening.start()  # the marks do not close: they may be the value's own
+    value = text[slice(*inner)]
+    if (
+        not _mixed(value)
+        or _placeholder_value(value)
+        or _DOTTED_IDENTIFIER.match(value)
+        or _is_code(value, name, True)
+        or _LINK.match(value)
+        or _reads_as_place(value)
+    ):
+        return None
+    return start, end
+
+
+def _redact_marked_labels(text: str) -> str:
+    out, pos, runs = [], 0, _LooseRuns(text)
+    for m in _LABEL_END.finditer(text):
+        if m.start() < pos:
+            continue
+        name = _label_name(text, m)
+        span = _marked_value(text, m, name, runs) if name else None
+        if span:
+            out += [text[pos : span[0]], ASSIGNMENT_PLACEHOLDER]
+            pos = span[1]
+    return "".join([*out, text[pos:]]) if out else text
+
+
 def _redact_assignments(text: str, wide: bool = False) -> str:
     text = _redact_flag_values(text)  # a flag names its value with a blank, not "=" or ":"
     if "=" not in text and ":" not in text and "＝" not in text and "：" not in text:
@@ -3647,10 +3776,9 @@ def _redact_assignments(text: str, wide: bool = False) -> str:
             out.append(text[pos:start])
             out.append(ASSIGNMENT_PLACEHOLDER)
             pos = end
-    if not out:
-        return text
-    out.append(text[pos:])
-    return "".join(out)
+    if out:
+        text = "".join([*out, text[pos:]])
+    return _redact_marked_labels(text)
 
 
 def redact_documents(documents):

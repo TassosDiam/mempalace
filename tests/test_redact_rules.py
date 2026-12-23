@@ -1794,6 +1794,148 @@ def test_no_line_makes_the_detector_raise():
             pytest.fail(f"{text!r} raised {exc!r}")
 
 
+# ── A label with markup around it ─────────────────────────────────────────
+# Assistant text writes a label in bold, in code marks or in HTML, often of two words ("**Admin
+# password:** x"), and the marks between the label and its value kept the value in clear unless the
+# label was one bold word at the start of its line (2026-12-22 review, F4).
+
+_HID = "[redacted assignment]"
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("**Admin password:** Summer2026x", f"**Admin password:** {_HID}"),
+        ("- **Root password:** Summer2026x", f"- **Root password:** {_HID}"),
+        ("**API key:** Summer2026x", f"**API key:** {_HID}"),
+        ("**API Key**: Summer2026x", f"**API Key**: {_HID}"),
+        ("**Client secret:** Summer2026x", f"**Client secret:** {_HID}"),
+        ("**Password (prod):** Summer2026x", f"**Password (prod):** {_HID}"),
+        ("**Κωδικός πρόσβασης:** Summer2026x", f"**Κωδικός πρόσβασης:** {_HID}"),
+        ("*Password:* Summer2026x", f"*Password:* {_HID}"),
+        ("*Password*: Summer2026x", f"*Password*: {_HID}"),
+        ("Log in: __Password:__ Summer2026x", f"Log in: __Password:__ {_HID}"),
+        ("__Password__: Summer2026x", f"__Password__: {_HID}"),
+        ("`password`: Summer2026x", f"`password`: {_HID}"),
+        ("`password` = Summer2026x", f"`password` = {_HID}"),
+        ("`--password`: Summer2026x", f"`--password`: {_HID}"),
+        ("**`password`:** Summer2026x", f"**`password`:** {_HID}"),
+        ("<b>Password:</b> Summer2026x", f"<b>Password:</b> {_HID}"),
+        ("<strong>Password</strong>: Summer2026x", f"<strong>Password</strong>: {_HID}"),
+        ("<b>Admin password:</b>\u00a0Summer2026x", f"<b>Admin password:</b>\u00a0{_HID}"),
+        ("**Admin password：** Summer2026x", f"**Admin password：** {_HID}"),
+        # Anywhere on a line: after another label, in a sentence, in a table's cell.
+        ("**User:** admin  **Password:** Summer2026x", f"**User:** admin  **Password:** {_HID}"),
+        ("**User:** admin, **Password:** Summer2026x", f"**User:** admin, **Password:** {_HID}"),
+        ("Log in (**password:** `summer26`), then", f"Log in (**password:** `{_HID}`), then"),
+        ("| db | **password:** summer26 | x |", f"| db | **password:** {_HID} | x |"),
+        # The value's own marks stay around the placeholder.
+        ("**Admin password:** `Summer2026x`", f"**Admin password:** `{_HID}`"),
+        ("**Admin password:** *Summer2026x*", f"**Admin password:** *{_HID}*"),
+        ("**Admin password:** **`Summer2026x`**", f"**Admin password:** **`{_HID}`**"),
+        ("**Admin password:** **Summer2026x**.", f"**Admin password:** **{_HID}**."),
+        # Marks that do not close around it may be the password's own.
+        ("**Admin password:** Summer2026x*", f"**Admin password:** {_HID}"),
+        ("**Admin password:** Summer2026_", f"**Admin password:** {_HID}"),
+        ("**Admin password:** *Summer2026x", f"**Admin password:** {_HID}"),
+        ("**Admin password:** *Summer*2026x", f"**Admin password:** {_HID}"),
+        # A quoted value goes whatever it is, as after a plain key.
+        ('**Admin password:** "mysecretpassword"', f'**Admin password:** "{_HID}"'),
+        ("`password`: 'mysecretpassword'", f"`password`: '{_HID}'"),
+        ('**Admin password:** " Summer2026x"', f'**Admin password:** "{_HID}"'),
+        ('It is "new". **Admin password:** "a b1"', f'It is "new". **Admin password:** "{_HID}"'),
+        ('a "b"\n**Admin password:** " Summer2026x"', f'a "b"\n**Admin password:** "{_HID}"'),
+        ('**Admin password:** "${P:-Summer2026x}"', f'**Admin password:** "${{P:-{_HID}}}"'),
+        # Inside a raw JSONL string.
+        (
+            '{"text": "Done.\\n**Admin password:** Summer2026x\\nNext"}',
+            f'{{"text": "Done.\\n**Admin password:** {_HID}\\nNext"}}',
+        ),
+        (
+            '{"text": "**Admin password:** \\"mysecretpassword\\" ok"}',
+            f'{{"text": "**Admin password:** \\"{_HID}\\" ok"}}',
+        ),
+        # What only looks like a name or a path.
+        ("**Admin password:** admin_pass_1", f"**Admin password:** {_HID}"),
+        ("**Admin password:** `Ab3/xY9zK`", f"**Admin password:** `{_HID}`"),
+        ("**Admin password:** `Summer_2026`", f"**Admin password:** `{_HID}`"),
+    ],
+)
+def test_a_value_after_a_label_with_markup_is_hidden(text, expected):
+    assert _settled(text, skip_shapes=True) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Prose, bare and quoted.
+        "**Admin password:** see the vault",
+        "**Admin password:** Rotated yesterday, see the vault",
+        '**Admin password:** "the one in the vault"',
+        "`password`: the admin password of the database",
+        "- `token`: optional",
+        "**Admin password:** *see-the-docs, or ask*",
+        "**Admin password:** Re-generated yesterday",
+        '**Admin password:** "Summer2026x\nends here"',
+        # References, placeholders and masks.
+        "**Admin password:** ${DB_PASSWORD}",
+        "**Admin password:** $DB_PASSWORD",
+        '**Admin password:** "$DB_PASSWORD"',
+        "**Admin password:** `<your-password-1>`",
+        "**Admin password:** ********",
+        "**API key:** [redacted github hmac:0a1b2c3d]",
+        "the password:*** Summer2026x",
+        # Code, a path, a place in a file, a constant in code marks, a link.
+        "**API key:** `process.env.API_KEY`",
+        "**API key:** getApiKey(1)",
+        "**API key:** make%Key2026(1)",
+        "**API key:** `getApiKey2()`",
+        "**API key:** apiKey2.value",
+        "**API key:** `OPENAI_API_KEY`",
+        "**API key** = *`MY_APP_CONFIG_NAME_2`*",
+        "**Auth token:** `src/lib/auth/token-store2.ts`",
+        "**Auth token:** ~/.config/app2/token",
+        "**Auth token:** `auth-store.ts:45-60`",
+        "**Auth token:** `src/auth.ts:45`",
+        "**API key:** https://console.example.com/settings/keys2",
+        "**API key:** `curl -H key1234567`",
+        "**API key:** `docker-login -p x`",
+        # The quote after the label closes the string the label stands in.
+        '{"a": "**API key:** ", "b": "c"}',
+        '["`token`:", "x"]',
+        '"{\\"a\\": \\"**API key:** \\", \\"b\\": \\"c\\"}"',
+        'print("**Admin password:** " + password + " is set")',
+        "s += '**Admin password:** '+pw+' end'",
+        'show("**API key:** " if key else "none")',
+        # Not a label of a secret, or no label at all.
+        "**All tests pass:** 12313/12313",
+        "**Token count:** 12,313-tokens2",
+        "**Summary:** Summer2026x",
+        "const h = `token: ${name1234}`",
+        "f(**token, name=Summer2026x)",
+        "token_ = Summer2026x",
+        "**Admin password:**\nSummer2026x",
+        "**Admin password:**",
+    ],
+)
+def test_prose_code_and_references_after_a_label_with_markup_stay(text):
+    assert redact(text, skip_shapes=True) == text
+
+
+def test_labels_with_markup_scale_linearly():
+    _scales_linearly(lambda n: "**Admin password:** Summer2026x\n" * n, 1000)
+    _scales_linearly(lambda n: "`token`:" * n, 2000)
+    _scales_linearly(lambda n: "token:** " * n, 2000)
+    _scales_linearly(lambda n: "**API key:** `" + "a" * n, 2000)
+    _scales_linearly(lambda n: "**API key:** `x " * n, 2000)
+    _scales_linearly(lambda n: '**API key:** "x ' * n, 2000)
+    _scales_linearly(lambda n: "**API key:** " + "a/" * n, 2000)
+    _scales_linearly(lambda n: "a " * n + "**: x", 2000)
+    _scales_linearly(lambda n: "*`_" * n + ":", 2000)
+    _scales_linearly(lambda n: ":" + "*`" * n, 2000)
+    _scales_linearly(lambda n: "**:" * n + " x", 2000)
+
+
 # ── Code after a secret-named key ────────────────────────────────────────
 # A value that names a variable is not a password (2026-12-19 review, N24): code lines, which the
 # config-line rule reads as "NAME: value", lost their right-hand side ("self.api_key = api_key",

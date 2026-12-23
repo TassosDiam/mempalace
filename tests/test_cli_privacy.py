@@ -34,7 +34,7 @@ def _session(folder, reply):
 @pytest.fixture
 def source(tmp_path):
     return _session(
-        tmp_path / "projects", f"They say {NAME}={WEAK} and then **Admin password:** {WEAK}"
+        tmp_path / "projects", f"They say {NAME}={WEAK} and then the Admin password is {WEAK}"
     )
 
 
@@ -58,7 +58,7 @@ def test_it_prints_what_is_replaced_and_what_is_left(source, monkeypatch, capsys
     assert code == 0 and err == ""
     assert "nothing is stored" in out
     assert _row(out, "assignment")[-2:] == ["1", "1"]
-    assert _row(out, "after a bold or quoted label")[-3:] == ["1", "1", "1"]
+    assert _row(out, "in a sentence,")[-3:] == ["1", "1", "1"]
     assert "--samples" in out
 
 
