@@ -86,8 +86,9 @@ def _toggle() -> Tuple[bool, str]:
 
 
 def enabled() -> bool:
-    """Whether the gates redact. Read again whenever the config file or the variable changes."""
-    return _toggle()[0]
+    """Whether the gates redact. Read again whenever the config file or the variable changes; a
+    trial run (:func:`mempalace.redact.trial`) redacts whatever they say."""
+    return _redact.in_trial() or _toggle()[0]
 
 
 def off_notice() -> Optional[str]:

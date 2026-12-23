@@ -117,6 +117,9 @@ comments below record what each rule was written for in that fork.
 from __future__ import annotations
 
 import bisect
+import collections
+import contextlib
+import contextvars
 import fnmatch
 import functools
 import hashlib
@@ -129,7 +132,7 @@ import re
 import stat
 import threading
 import time
-from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Tuple
+from typing import Any, Counter, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Tuple
 
 from .bip39_words import BIP39_ENGLISH
 from .paths import REDACTION_KEY_FILENAME as KEY_FILE
@@ -1028,6 +1031,11 @@ def patterns() -> List[Pass]:
     return _state()[0]
 
 
+def rules_off() -> List[str]:
+    """The rules ``secret_rules_off`` turns off, in order."""
+    return sorted(_state()[1].off)
+
+
 # --- The placeholder's hash ----------------------------------------------------------------------
 # The 8 hex were the start of a plain SHA-256 of the value, so anyone holding a drawer or a search
 # result could test guesses at a weak value that a shape caught (a quoted password) offline, one
@@ -1164,7 +1172,10 @@ def _key_in(directory: str, make: bool) -> Optional[bytes]:
 
 def _hash_key() -> bytes:
     """This machine's key for placeholder hashes: read from the config directory, or made there
-    on first use."""
+    on first use. A trial has its own."""
+    trial = _TRIAL.get()
+    if trial is not None:
+        return trial.key
     from .config import _default_config_dir
 
     return _key_in(str(_default_config_dir()), make=True)
@@ -1182,6 +1193,50 @@ def check_new_key() -> None:
         folder = os.path.dirname(folder)
     if not (os.path.isdir(folder) and os.access(folder, os.W_OK | os.X_OK)):
         raise _key_not_made(os.path.join(directory, KEY_FILE), "folder not writable")
+
+
+# --- A trial run ---------------------------------------------------------------------------------
+_KIND = re.compile(r"[a-z]+")
+
+
+class _Trial(NamedTuple):
+    """What a trial run keeps: a hash key of its own, and how many values each rule replaced."""
+
+    key: bytes
+    hidden: Counter[str]
+
+
+def _count_added(tally: Counter[str], rule: str, before: str, after: str) -> None:
+    """Add to ``tally`` the placeholders ``rule`` wrote, less those it wrote over. A placeholder's
+    kind is its rule's name, except "assignment", which several rules write."""
+    if after == before:
+        return
+    for text, sign in ((after, 1), (before, -1)):
+        for m in _KEEP.finditer(text):
+            kind = _KIND.match(text, m.start() + len("[redacted ")).group()
+            tally[rule if kind == "assignment" else kind] += sign
+
+
+_TRIAL: contextvars.ContextVar[Optional[_Trial]] = contextvars.ContextVar("trial", default=None)
+
+
+@contextlib.contextmanager
+def trial() -> Iterator[Counter[str]]:
+    """Run the detector to see what it would do: ``redact()`` inside the block works as in a write,
+    but hashes with a key made in memory, so no ``redaction.key`` is made, and the counter this
+    yields says how many values each rule replaced, by the names ``secret_rules_off`` takes. The
+    gates redact inside it even when they are switched off. A config or a ``redaction.key`` that
+    would stop a write raises here too."""
+    run = _Trial(os.urandom(32), collections.Counter())
+    token = _TRIAL.set(run)
+    try:
+        yield run.hidden
+    finally:
+        _TRIAL.reset(token)
+
+
+def in_trial() -> bool:
+    return _TRIAL.get() is not None
 
 
 def _placeholder(kind: str, value: str) -> str:
@@ -1203,22 +1258,41 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     names a digest or an id (a content hash for dedup); every other rule still applies.
     ``skip_shapes=True`` skips the broad prefix-free shapes (token, hex, quoted) and nothing else; it is
     used only for one identifier in an identity metadata field (``_redact_metadata``)."""
+    trial = _TRIAL.get()
+    if trial is None:
+        return _redact(text, skip_hex, skip_shapes)
+    tally: Counter[str] = collections.Counter()
+    clean = _redact(text, skip_hex, skip_shapes, tally)
+    trial.hidden.update(+tally)  # below zero: a placeholder the text already held went away
+    return clean
+
+
+def _redact(
+    text: str, skip_hex: bool, skip_shapes: bool, tally: Optional[Counter[str]] = None
+) -> str:
+    """``redact``, with what each rule replaced counted in ``tally``."""
     passes, settings = _state()
     if not text:
         return text
     off = settings.off
     clean = text
+
+    def done(rule: str, after: str) -> str:
+        if tally is not None:
+            _count_added(tally, rule, clean, after)
+        return after
+
     if settings.env and "env" not in off:
-        clean = _redact_env(clean, settings.env_names, settings.env_ignore)
+        clean = done("env", _redact_env(clean, settings.env_names, settings.env_ignore))
     # Before the passes that keep a placeholder whole.
-    clean = _redact_env_names(clean, settings, skip_hex, skip_shapes)
+    clean = done("env", _redact_env_names(clean, settings, skip_hex, skip_shapes))
     for scan in passes:
 
         def replace(m: re.Match, scan=scan) -> str:
             kind = _kind_at(scan, m)
             return m.group(0) if kind is None else _placeholder(kind, m.group(0))
 
-        clean = scan.combined.sub(replace, clean)
+        clean = done("custom", scan.combined.sub(replace, clean))
     for rule, rewrite in (
         ("pem", _redact_pem_tails),
         ("code", _redact_codes),
@@ -1230,7 +1304,7 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
         ("keypair", _redact_keypairs),
     ):
         if rule not in off:
-            clean = rewrite(clean)
+            clean = done(rule, rewrite(clean))
     # Named values are judged partly by distance (a field's braces, a vault item's marker), and
     # replacing one value moves its neighbours closer. Each pass only adds placeholders (one is
     # never replaced), so passes repeat until nothing changes. A cascade that has not settled by
@@ -1253,20 +1327,20 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
                 again = _redact_assignments(clean)
                 if again == clean:
                     break
-                clean = again
+                clean = done("assignment", again)
             else:
-                clean = _redact_assignments(clean, wide=True)
+                clean = done("assignment", _redact_assignments(clean, wide=True))
         settled = clean
         if "assignment" not in off:
-            clean = _redact_bare_key_values(clean)
+            clean = done("assignment", _redact_bare_key_values(clean))
         if "webhook" not in off:
-            clean = _redact_webhook_ids(clean)
+            clean = done("webhook", _redact_webhook_ids(clean))
         if not skip_shapes:
-            clean = _redact_shapes(clean, skip_hex, off)
+            clean = done("token", _redact_shapes(clean, skip_hex, off))
         if "ethkey" not in off:
             # Last: a 0x value is judged by the words around it, which the passes above may
             # have replaced (see _redact_hex_keys).
-            clean = _redact_hex_keys(clean)
+            clean = done("ethkey", _redact_hex_keys(clean))
         if clean == settled:
             break
     return text if clean == text else clean
@@ -1515,6 +1589,13 @@ def _redact_env(text: str, extra: Tuple[str, ...] = (), ignore: Tuple[str, ...] 
     return combined.sub(replace, text)
 
 
+def redact_exported(text: str) -> str:
+    """``text`` with the values of exported secrets replaced and nothing else, whatever
+    ``secret_env`` and ``secret_rules_off`` say: for text shown to a person, not stored."""
+    settings = _state()[1]
+    return _redact_env(text, settings.env_names, settings.env_ignore)
+
+
 _ENV_PLACEHOLDER = re.compile(r"\[redacted env (?P<name>[A-Za-z_][A-Za-z0-9_]{0,80})\]")
 
 
@@ -1540,7 +1621,7 @@ def _redact_env_names(text: str, settings: _Settings, skip_hex: bool, skip_shape
     def replace(m: re.Match) -> str:
         name = m.group("name")
         if name not in seen:
-            seen[name] = redact(name, skip_hex, skip_shapes)
+            seen[name] = _redact(name, skip_hex, skip_shapes)
         return m.group(0) if seen[name] == name else f"[redacted env {seen[name]}]"
 
     return _ENV_PLACEHOLDER.sub(replace, text)

@@ -1,0 +1,109 @@
+"""The report of ``mempalace privacy check`` as text: numbers and fixed labels only."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from .suspects import SHAPES
+
+_WIDTH = 52
+
+
+def _row(label: str, *numbers: Any) -> str:
+    return f"    {label:<{_WIDTH}}" + "".join(f"{n:>10,}" for n in numbers)
+
+
+def _head(label: str, *columns: str) -> str:
+    return f"  {label:<{_WIDTH + 2}}" + "".join(f"{c:>10}" for c in columns)
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n:,} {word}{'' if n == 1 else 's'}"
+
+
+def _files(files: Dict[str, Any]) -> str:
+    text = f"{files['read']:,} read"
+    if files["failed"]:
+        errors = ", ".join(f"{name}: {n}" for name, n in sorted(files["failed"].items()))
+        text += f", {sum(files['failed'].values()):,} not ({errors})"
+    return text
+
+
+def _known(known: Dict[str, Any]) -> List[str]:
+    looked, skipped = _count(known["values"], "value"), known["skipped"]
+    lines = [
+        _head("Known secrets", "values", "times", "files"),
+        f"    {looked} looked for, {skipped:,} too short or too plain to look for",
+    ]
+    for name, label in (
+        ("found", "in the transcripts"),
+        ("whole", "still whole once redacted"),
+        ("half", "one half left once redacted"),
+    ):
+        row = known[name]
+        lines.append(_row(label, row["values"], row["times"], row["files"]))
+    return [*lines, ""]
+
+
+def render(
+    report: Dict[str, Any], source: str, *, samples: Optional[str] = None, agent: bool = False
+) -> str:
+    """The report for a terminal. ``samples`` is the file the lines went to; ``agent`` says that
+    an AI agent runs the command and reads what is printed."""
+    would = "would be " if report["off"] else ""
+    lines = [
+        "",
+        "  MemPalace privacy check: a report only, nothing is stored",
+        f"  Source:      {source}",
+        f"  Files:       {_files(report['files'])}",
+        f"  Text:        {report['characters'] / 1e6:,.1f} M characters, "
+        f"{_count(report['drawers']['count'], 'drawer')}",
+    ]
+    if report["off"]:
+        lines.append(f"  Note:        {report['off']}")
+        lines.append("               The numbers below are for when it is on.")
+    if report["rules_off"]:
+        lines.append(f"  Rules off:   {', '.join(report['rules_off'])}")
+    lines += ["", _head(f"What {would or 'is '}replaced, by rule", "values", "files")]
+    for name, row in report["hidden"].items():
+        lines.append(_row(name, row["values"], row["files"]))
+    if report["private"]["spans"]:
+        lines.append(_row("<private> spans", *report["private"].values()))
+    if not report["hidden"] and not report["private"]["spans"]:
+        lines.append("    nothing")
+    lines.append("")
+    if report["drawers"]["hidden"]:
+        lines.append(_head("Replaced only once the text is cut into drawers", "values", "files"))
+        for name, row in report["drawers"]["hidden"].items():
+            lines.append(_row(name, row["values"], row["files"]))
+        lines.append("")
+    lines.append(_head("What is left in a secret's place", "values", "files", "mixed"))
+    for name, row in report["left"].items():
+        lines.append(_row(SHAPES[name], row["values"], row["files"], row["mixed"]))
+    if report["left"]:
+        lines += [
+            '    Most of it is code and prose. "mixed" counts the values that join letters with',
+            "    digits or symbols, as a password does.",
+        ]
+    else:
+        lines.append("    nothing")
+    lines.append("")
+    if report["known"]:
+        lines += _known(report["known"])
+    if samples:
+        lines.append(f"  Samples:     {samples}")
+        lines.append(
+            "               They may hold real passwords. Delete the file when you are done."
+        )
+        if agent:
+            lines.append(
+                "               An agent is running this. Open the file yourself: what the agent"
+            )
+            lines.append("               reads goes to its provider.")
+    else:
+        lines.append("  To judge the lines behind a number, add --samples FILE.")
+    lines += [
+        "  In config.json, secret_rules_off turns a rule off and secret_patterns adds your own.",
+        "",
+    ]
+    return "\n".join(lines)

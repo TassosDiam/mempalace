@@ -709,6 +709,50 @@ def main():
         metavar="SCORE",
         help="Exit 2 when the overall score is below SCORE (for CI or cron checks)",
     )
+    p_privacy = sub.add_parser(
+        "privacy", help="Show what redaction does to your transcripts, before you mine them"
+    )
+    privacy_sub = p_privacy.add_subparsers(dest="privacy_action")
+    p_privacy_check = privacy_sub.add_parser(
+        "check",
+        help="Count what would be replaced and what would be left; stores nothing and prints "
+        "numbers only",
+    )
+    p_privacy_check.add_argument(
+        "dir",
+        nargs="?",
+        default=None,
+        help="Conversation folder or file, as for `mine --mode convos` "
+        "(default: Claude Code's own, ~/.claude/projects)",
+    )
+    p_privacy_check.add_argument(
+        "--include-subagents",
+        action="store_true",
+        help="Also read Claude Code's subagents/ folders, as `mine --include-subagents` does",
+    )
+    p_privacy_check.add_argument(
+        "--samples",
+        metavar="FILE",
+        default=None,
+        help="Write a few lines per kind to FILE, a new file only you can read. Long random "
+        "values are masked, short passwords are not",
+    )
+    p_privacy_check.add_argument(
+        "--known-secrets",
+        metavar="FILE",
+        action="append",
+        default=[],
+        help="Read a file of secrets (.env, .netrc, one per line) and count where their values "
+        "stand before and after; repeat for more files. Values are never printed or written",
+    )
+    p_privacy_check.add_argument(
+        "--jobs",
+        type=int,
+        default=max(1, (os.cpu_count() or 2) // 2),
+        metavar="N",
+        help="Processes to read with (default: half the cores)",
+    )
+    p_privacy_check.add_argument("--json", action="store_true", help="Print the report as JSON")
     p_rooms = sub.add_parser(
         "rooms", help="Propose a closed room set for a wing with an LLM, then assign drawers to it"
     )
@@ -1232,6 +1276,7 @@ def main():
         "migrate-wings": cmd_migrate_wings,
         "hallways": cmd_hallways,
         "audit": cmd_audit,
+        "privacy": cmd_privacy,
         "rooms": cmd_rooms,
         "wings": cmd_wings,
         "kg": cmd_kg,

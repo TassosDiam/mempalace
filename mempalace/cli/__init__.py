@@ -26,6 +26,7 @@ Commands:
     mempalace status                      Show what's been filed
     mempalace export <dir>                Export the palace as markdown files
     mempalace audit                       Score how well organized the palace is
+    mempalace privacy check               Count what redaction would do to your transcripts
 
 Examples:
     mempalace init ~/projects/my_app
@@ -88,6 +89,7 @@ _FRAGMENTS = (
     "cmd_sync.py",
     "cmd_query.py",
     "cmd_audit.py",
+    "cmd_privacy.py",
     "cmd_rooms.py",
     "cmd_wings.py",
     "cmd_kg.py",

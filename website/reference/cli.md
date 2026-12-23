@@ -145,6 +145,28 @@ Show what's been filed — drawer count, wing/room breakdown.
 mempalace status
 ```
 
+## `mempalace privacy check`
+
+Count what secret redaction would do to your conversations before you mine them. It reads the files `mine --mode convos` reads, stores nothing, and prints numbers only. It counts even while redaction is off, so you can look before you turn it on.
+
+```bash
+mempalace privacy check                                  # Claude Code's sessions
+mempalace privacy check ~/exports/chats                  # another folder, or one file
+mempalace privacy check --samples ~/privacy-samples.txt  # also write lines to judge
+mempalace privacy check --known-secrets ~/app/.env       # do these values survive?
+```
+
+| Option | Description |
+|--------|-------------|
+| `<dir>` | Conversation folder or file (default: `~/.claude/projects`, or `projects` under `CLAUDE_CONFIG_DIR`) |
+| `--include-subagents` | Also read Claude Code's `subagents/` folders |
+| `--samples FILE` | Write a few lines per kind to a new file only you can read. Long random values are masked, short passwords are not: read it yourself, then delete it |
+| `--known-secrets FILE` | Read a file of secrets (`.env`, `.netrc`, `.pgpass`, JSON, or one per line) and count where their values stand before and after redaction. Repeatable. The values are never printed or written |
+| `--jobs N` | Processes to read with (default: half the cores) |
+| `--json` | Print the report as JSON |
+
+The report has three parts: what is replaced, by the rule names `secret_rules_off` takes; what is replaced only once the text is cut into drawers; and what is left where a secret would stand, such as after a password's name. Most of the last part is code and prose, so read it as a place to look, not as a count of leaks.
+
 ## `mempalace export`
 
 Write the palace out as a folder of markdown files: an `index.md` table of
