@@ -144,7 +144,7 @@ def tool_kg_add(
         # turns into a -32000 response with context). Record the intent's
         # outcome in the WAL before re-raising so the audit trail shows the
         # error instead of a bare ``result: null``.
-        _wal_result("kg_add", {"success": False, "error": str(e)})
+        _wal_result("kg_add", {"success": False, "error": _error_text(e)})
         raise
     outcome = {
         "success": True,
@@ -197,7 +197,7 @@ def tool_kg_invalidate(subject: str, predicate: str, object: str, ended: str = N
             lambda kg: kg.invalidate(subject, predicate, object, ended=resolved_ended)
         )
     except Exception as e:
-        _wal_result("kg_invalidate", {"success": False, "error": str(e)})
+        _wal_result("kg_invalidate", {"success": False, "error": _error_text(e)})
         raise
     matched = int(matched or 0)
     if matched == 0:

@@ -1031,7 +1031,7 @@ def tool_mine(
             logger.exception("tool_mine: mine failed (mode=%s)", mode)
             return {
                 "success": False,
-                "error": f"mine failed: {exc}",
+                "error": f"mine failed: {_error_text(exc)}",
                 "error_class": type(exc).__name__,
             }
         # Cap the echoed summary so a very large mine cannot return a multi-MB

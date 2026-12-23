@@ -1569,6 +1569,101 @@ def test_a_tool_call_is_refused_cleanly_when_the_detector_raises(received, monke
     assert FAKE["github"] not in repr(response) and "could not scan" not in repr(response)
 
 
+# Every tool that runs the detector after the argument gate, called on a palace with one drawer
+# and one fact. "DRAWER" and "EVENT" stand for the ids that the setup made.
+_WRITES = {
+    "mempalace_add_drawer": {"wing": "w", "room": "r", "content": "The lamp is steel."},
+    "mempalace_update_drawer": {"drawer_id": "DRAWER", "content": "The lamp is steel."},
+    "mempalace_diary_write": {"agent_name": "a", "entry": "The lamp is steel."},
+    "mempalace_checkpoint": {"items": [{"wing": "w", "room": "r", "content": "A steel lamp."}]},
+    "mempalace_mine": {"source": "SOURCE", "mode": "projects"},
+    "mempalace_kg_add": {"subject": "lamp", "predicate": "is", "object": "steel"},
+    "mempalace_kg_invalidate": {"subject": "lamp", "predicate": "is", "object": "brass"},
+    "mempalace_kg_supersede": {
+        "subject": "lamp",
+        "predicate": "is",
+        "old_object": "brass",
+        "new_object": "steel",
+    },
+    "mempalace_event_append": {
+        "type": "note",
+        "stream": "p/x",
+        "room": "r",
+        "from_agent": "a",
+        "body": "The lamp is steel.",
+    },
+    "mempalace_event_ack": {"event_id": "EVENT", "from_agent": "b", "body": "Seen."},
+    "mempalace_artifact_put": {"kind": "note", "content": "The lamp is steel.", "created_by": "a"},
+    "mempalace_patch_submit": {"content": "+steel", "from_agent": "a", "stream": "p/x"},
+}
+
+
+@pytest.mark.parametrize("internal", [False, True])
+@pytest.mark.parametrize("tool", sorted(_WRITES))
+def test_a_config_broken_during_a_call_is_named_by_its_file_only(
+    monkeypatch, config, kg, tmp_path, _config, tool, internal
+):
+    import json
+
+    from _mcp_server_helpers import _patch_mcp_server
+
+    from mempalace import mcp_server
+
+    _patch_mcp_server(monkeypatch, config, kg)
+
+    def call(name, arguments, internal=False):
+        params = {"name": name, "arguments": arguments}
+        error, result = mcp_server.call_tool(1, params, internal=internal)
+        return error or result
+
+    drawer = call("mempalace_add_drawer", {"wing": "w", "room": "r", "content": "A brass lamp."})
+    call("mempalace_kg_add", {"subject": "lamp", "predicate": "is", "object": "brass"})
+    event = call("mempalace_event_append", {**_WRITES["mempalace_event_append"], "body": "First."})
+    source = tmp_path / "notes"
+    source.mkdir()
+    (source / "a.md").write_text("The spire lamp is brass.\n" * 20)
+    known = {"DRAWER": drawer["drawer_id"], "EVENT": event["event"]["id"], "SOURCE": str(source)}
+    arguments = {k: known.get(v, v) if isinstance(v, str) else v for k, v in _WRITES[tool].items()}
+
+    # The config is whole at the argument gate and broken from there on.
+    gate = mcp_server.validate_tool_arguments
+
+    def gate_then_break(name, args):
+        checked = gate(name, args)
+        (_config / "config.json").write_text('{"secret_patterns": ["MARKzQ7(unclosed"]}')
+        return checked
+
+    monkeypatch.setattr(mcp_server, "validate_tool_arguments", gate_then_break)
+    reply = json.dumps(call(tool, arguments, internal), default=str)
+
+    assert "MARKzQ7" not in reply
+    refused = "secret redaction is unavailable (fix config.json)"
+    # A client sees the class alone where a tool lets the error through, and the daemon the reason.
+    assert refused in reply or (not internal and '"SecretPatternsUnavailable"' in reply)
+
+
+@pytest.mark.parametrize("tool", ["kg_add", "kg_invalidate"])
+def test_the_wal_names_a_detector_error_by_its_cause_only(monkeypatch, config, kg, tmp_path, tool):
+    """The config may be whole again when the outcome is written, so the WAL does take the line."""
+    from _mcp_server_helpers import _patch_mcp_server
+
+    from mempalace import mcp_server, wal
+    from mempalace.redact import SecretPatternsUnavailable
+
+    _patch_mcp_server(monkeypatch, config, kg)
+    monkeypatch.setattr(wal, "_WAL_FILE", tmp_path / "write_log.jsonl")
+    monkeypatch.setattr(wal, "_WAL_INITIALIZED_DIR", None)
+
+    def refuse(_):
+        raise SecretPatternsUnavailable("bad pattern in config.json: MARKzQ7(unclosed")
+
+    monkeypatch.setattr(mcp_server, "_call_kg", refuse)
+    with pytest.raises(SecretPatternsUnavailable):
+        getattr(mcp_server, f"tool_{tool}")("lamp", "is", "brass")
+    written = (tmp_path / "write_log.jsonl").read_text()
+    assert "secret redaction is unavailable" in written and "MARKzQ7" not in written
+
+
 def _hub_capturing(monkeypatch):
     import contextlib
     import io

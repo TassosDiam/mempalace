@@ -9,14 +9,15 @@ def _internal_tool_error(
     """A -32000 reply naming the exception class; its text only when asked.
 
     ``str(exc)`` can carry paths and internals, so a client sees it only for an
-    input refusal (ValueError) or on an internal path such as the daemon.
+    input refusal (ValueError) or on an internal path such as the daemon, and
+    there an error of the secret detector is named by its cause only.
     """
     logger.exception(f"Tool error in {tool_name}")
     error: dict = {"code": -32000, "message": "Internal tool error"}
     if exc is not None:
         error["data"] = {"error_class": type(exc).__name__}
         if include_message:
-            error["data"]["message"] = str(exc)
+            error["data"]["message"] = _error_text(exc)
     return {
         "jsonrpc": "2.0",
         "id": req_id,

@@ -534,19 +534,27 @@ def _model_mismatch_error(exc) -> dict:
 _unknown_embedding_model_error = _model_mismatch_error
 
 
+def _error_text(exc) -> str:
+    """``str(exc)`` for a reply. An error of the secret detector is named by its cause only: a
+    config error quotes the pattern it could not compile, which may be a password."""
+    from ..redact import SecretPatternsUnavailable, why_unavailable
+
+    return why_unavailable(exc) if isinstance(exc, SecretPatternsUnavailable) else str(exc)
+
+
 def _embed_failure(exc, **fields) -> dict:
     """The result for a tool whose embed or write raised ``exc``.
 
     A model error raised while embedding (an openai-compat endpoint that
     refuses the connection, say) keeps its ``error_class`` so MCP sets
     ``isError``, as a refusal at open does; any other failure stays the
-    plain ``{"error": str(exc)}`` it always was. ``fields`` (such as
-    ``success=False``) lead the result.
+    plain ``{"error": ...}`` it always was (:func:`_error_text`). ``fields``
+    (such as ``success=False``) lead the result.
     """
     refused = _model_mismatch_error(exc)
     if refused is not None:
         return {**fields, **refused}
-    return {**fields, "error": str(exc)}
+    return {**fields, "error": _error_text(exc)}
 
 
 def _no_palace():
