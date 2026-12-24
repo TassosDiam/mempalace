@@ -70,6 +70,7 @@ def test_a_damaged_key_stops_a_trial_as_it_stops_a_write(cfg):
         redact.redact("anything")
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize(
     "text, rule",
     [

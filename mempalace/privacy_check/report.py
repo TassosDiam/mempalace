@@ -45,6 +45,28 @@ def _known(known: Dict[str, Any]) -> List[str]:
     return [*lines, ""]
 
 
+def _claude_ids(ids: Dict[str, Any]) -> List[str]:
+    """Whether the ids of the transcripts still have the form the detector leaves alone."""
+    if not ids["other"]:
+        if not ids["known"]:
+            return []
+        return [
+            f"  Claude ids:  {ids['known']:,} read, every one in the form the detector knows",
+            "",
+        ]
+    lines = [
+        f"  Claude ids:  {ids['known']:,} in the form the detector knows, and these in a new one:"
+    ]
+    for row in ids["other"]:
+        since = f", since Claude Code {row['since']}" if row["since"] else ""
+        lines.append(f"               {row['ids']:,} ids: {row['form']}{since}")
+    return [
+        *lines,
+        "               They are no secrets, but may be replaced as one. Please report the form.",
+        "",
+    ]
+
+
 def render(
     report: Dict[str, Any], source: str, *, samples: Optional[str] = None, agent: bool = False
 ) -> str:
@@ -88,6 +110,7 @@ def render(
     else:
         lines.append("    nothing")
     lines.append("")
+    lines += _claude_ids(report["claude_ids"])
     if report["known"]:
         lines += _known(report["known"])
     if samples:

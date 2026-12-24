@@ -916,6 +916,7 @@ def test_a_label_reaches_only_a_bounded_number_of_lines():
     assert redact(text, skip_shapes=True) == text
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_a_hash_word_inside_a_value_another_rule_takes_does_not_keep_a_key():
     # "Tx" inside a token reads as a hash word until the token rule replaces it; the key's fate is
     # decided on what is left, so a second redact() agrees with the first.
@@ -976,6 +977,7 @@ def test_a_checksummed_address_stays(template):
     assert redact(text) == text
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize(
     "make",
     [
@@ -992,6 +994,7 @@ def test_a_run_that_is_not_exactly_an_address_is_still_hidden(make):
         assert _hidden(value, out), text
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_a_random_segment_beside_an_address_in_a_path_is_still_hidden():
     # The address stays when the rest of the run is no key; else the run goes whole, address too.
     a, key = _address(), _rand(32)
@@ -1016,6 +1019,7 @@ def test_a_digest_after_its_algorithm_label_stays(template):
     assert redact(text) == text
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize(
     "template",
     [
@@ -1045,6 +1049,7 @@ def test_addresses_and_labelled_digests_scale_linearly():
 # under any label, as everywhere: the shape of a git commit sha.
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize(
     "template, n",
     [
@@ -2985,6 +2990,7 @@ _NAMED_VALUES = [
 ]
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize("layout", ["saw {p} here", '{{"stdout": "{p}"}}', "→ {p}\n→ done"])
 @pytest.mark.parametrize("kind, make", _NAMED_VALUES, ids=[k for k, _m in _NAMED_VALUES])
 def test_a_value_written_as_an_env_name_is_redacted_as_it_would_be_bare(kind, make, layout):
@@ -3032,6 +3038,7 @@ def test_an_ordinary_env_name_stays(name):
         assert redact(text) == text
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_a_variable_whose_name_a_rule_would_take_keeps_its_name(clean_env):
     name = "Deploy_Key_" + "Prod2026_v2"  # upper, lower and digits: the token shape
     value = _rand(12, LOW)
@@ -3081,7 +3088,7 @@ MD5 = "9e107d9d372bb6826bd81d3542a419d6"
 
 
 def test_every_rule_is_on_by_default():
-    out = redact(f"{GITHUB} {TOKEN_SHAPED} {MD5}")
+    out = redact(f"{GITHUB} keys {TOKEN_SHAPED} {MD5}")
     assert GITHUB not in out and TOKEN_SHAPED not in out and MD5 not in out
 
 
@@ -3129,9 +3136,9 @@ def test_a_setting_that_cannot_be_used_stops_every_redaction(_config, settings):
 
 def test_a_setting_change_is_read_without_a_restart(_config):
     _settings(_config, secret_rules_off=["hex"])
-    assert redact(MD5) == MD5
+    assert redact(f"key {MD5}") == f"key {MD5}"
     _settings(_config, secret_rules_off=[], note="changed")
-    assert redact(MD5) != MD5
+    assert MD5 not in redact(f"key {MD5}")
 
 
 def test_env_values_can_be_turned_off(clean_env, _config):

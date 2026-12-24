@@ -17,6 +17,7 @@ import pytest
 
 from mempalace import privacy_check
 from mempalace.convo_miner import mine_convos
+from mempalace.privacy_check.report import render
 from mempalace.redact import SecretPatternsUnavailable
 
 _rng = random.Random(23122026)
@@ -667,3 +668,102 @@ def test_a_plain_value_is_not_looked_for_even_under_a_secrets_name(tmp_path):
         f"MAIL_PASSWORD={WEAK}\n"
     )
     assert KnownSecrets.read([str(path)]) == ((WEAK,), 3)
+
+
+# ── The ids of Claude Code ───────────────────────────────────────────────
+
+B58 = "".join(c for c in ALNUM if c not in "0OIl")
+
+
+def _id(prefix: str, size: int = 22) -> str:
+    return f"{prefix}_01{_rand(size - 3, B58)}aA1"
+
+
+def _claude_session(path, version, message_id, request_id, tool_id):
+    records = [
+        {"type": "user", "version": version, "message": {"role": "user", "content": "List it"}},
+        {
+            "type": "assistant",
+            "version": version,
+            "requestId": request_id,
+            "message": {
+                "id": message_id,
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "Running it now for you."},
+                    {"type": "tool_use", "id": tool_id, "name": "Bash", "input": {"id": "x"}},
+                ],
+            },
+        },
+        {
+            "type": "user",
+            "version": version,
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": tool_id, "content": "done"}],
+            },
+        },
+    ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in records) + "no json\n[1]\n")
+
+
+def test_ids_in_the_known_form_are_counted(tmp_path):
+    folder = tmp_path / "projects"
+    _claude_session(folder / "a.jsonl", "2.1.0", _id("msg"), _id("req"), _id("toolu"))
+    ids = privacy_check.check(str(folder))["claude_ids"]
+    assert ids == {"known": 3, "other": []}
+
+
+def test_a_new_form_is_named_with_the_version_that_first_wrote_it(tmp_path):
+    folder = tmp_path / "projects"
+    new = [f"toolu_02{_rand(27)}" for _ in range(2)]
+    _claude_session(folder / "a.jsonl", "2.10.0", _id("msg"), _id("req"), new[0])
+    _claude_session(folder / "b.jsonl", "2.9.4", _id("msg"), _id("req"), new[1])
+    report = privacy_check.check(str(folder))
+    assert report["claude_ids"] == {
+        "known": 4,
+        "other": [{"form": "toolu_, 35 characters", "ids": 2, "since": "2.9.4"}],
+    }
+    text = render(report, "x")
+    assert "2 ids: toolu_, 35 characters, since Claude Code 2.9.4" in text
+    assert not any(value[8:] in text + json.dumps(report) for value in new)
+
+
+def test_an_id_no_shape_takes_is_no_new_form(tmp_path):
+    folder = tmp_path / "projects"
+    uuid = "2ca17ab7-9efe-4c37-bc71-2a23568bc11c"
+    _claude_session(folder / "a.jsonl", "2.1.0", uuid, "17", _id("toolu"))
+    assert privacy_check.check(str(folder))["claude_ids"] == {"known": 1, "other": []}
+
+
+def test_a_text_that_looks_like_an_id_is_not_one_of_the_formats(source):
+    _session(
+        source / "ids.jsonl",
+        f"The log holds toolu_02{_rand(27)} and nothing else",
+        "I see it there, thank you very much",
+    )
+    ids = privacy_check.check(str(source))["claude_ids"]
+    assert ids == {"known": 0, "other": []}
+    assert "Claude ids" not in render(privacy_check.check(str(source)), "x")
+
+
+# ── Runs left because nothing beside them says secret ────────────────────
+
+
+def test_a_bare_random_run_is_counted_as_left_and_masked_in_the_samples(tmp_path):
+    folder = tmp_path / "projects"
+    bare, named = _rand(32), _rand(32)
+    _session(
+        folder / "one.jsonl",
+        "Which build is on the staging server today?",
+        f"The build is {bare} there.\nThe passcode is {named} there.\nIn parseHttp2RequestHeaders.",
+    )
+    out = tmp_path / "samples.txt"
+    report = privacy_check.check(str(folder), samples=str(out))
+    assert report["left"]["random-run"] == {"values": 1, "files": 1, "mixed": 1}
+    assert report["hidden"] == {"token": {"values": 1, "files": 1}}
+    text = out.read_text(encoding="utf-8")
+    assert "== left: random-run (1 value) ==" in text
+    assert "⟦<32 random>⟧" in text
+    assert bare not in text and named not in text

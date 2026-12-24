@@ -588,6 +588,14 @@ def pytest_configure(config):
 
 
 @pytest.fixture
+def all_shapes(tmp_path_factory, monkeypatch):
+    """A config where a shape takes every run (``"secret_shapes": "all"``), also a bare one."""
+    folder = tmp_path_factory.mktemp("all-shapes")
+    (folder / "config.json").write_text('{"secret_shapes": "all"}')
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(folder))
+
+
+@pytest.fixture
 def kg(tmp_dir):
     """An isolated KnowledgeGraph using a temp SQLite file."""
     db_path = os.path.join(tmp_dir, "test_kg.sqlite3")

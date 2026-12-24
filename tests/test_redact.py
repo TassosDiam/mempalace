@@ -954,6 +954,7 @@ def _ph(kind, value):
     return _placeholder(kind, value)
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize(
     "template",
     [
@@ -969,6 +970,7 @@ def test_619_bare_mixed_token_is_redacted(template):
     assert "[redacted" in out
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_619_hex_runs_of_32_or_more_but_not_a_git_sha():
     rnd = _random.Random(32)
     h32 = "".join(rnd.choice("0123456789abcdef") for _ in range(32))
@@ -980,6 +982,7 @@ def test_619_hex_runs_of_32_or_more_but_not_a_git_sha():
     assert sha1 in out  # exactly 40 hex: a git sha, kept for recall
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_619_quoted_secret_alphabet_is_redacted_but_paths_urls_times_are_not():
     q = "Ab3dEf+hJkLmNoP/q9"  # 18 chars, base64 alphabet, 3 classes
     out = redact(f'cfg "{q}" end')
@@ -1016,6 +1019,7 @@ def test_619_negative_controls_unchanged(plain):
     assert redact(plain) == plain
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_619_idempotent_on_new_kinds():
     rnd = _random.Random(7)
     hexrun = "".join(rnd.choice("0123456789abcdef") for _ in range(32))
@@ -1024,6 +1028,7 @@ def test_619_idempotent_on_new_kinds():
     assert redact(once) == once
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_619_long_runs_are_redacted_whole_and_fast(scales_linearly):
     rnd = _random.Random(5000)
     alpha = _string.ascii_letters + _string.digits
@@ -1047,6 +1052,7 @@ def test_619_an_all_digit_run_is_a_number_not_hex():
     assert redact(f"n {digits} m") == f"n {digits} m"
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_619_metadata_hash_and_id_fields_keep_their_value_but_text_fields_do_not():
     rnd = _random.Random(64)
     h = "".join(rnd.choice("0123456789abcdef") for _ in range(64))
@@ -1066,6 +1072,7 @@ def test_619_metadata_hash_and_id_fields_keep_their_value_but_text_fields_do_not
     assert SHAPE_TOKEN not in out["entities"][0]  # an extracted entity is not an id field
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_619_the_id_field_exemption_is_narrow():
     out = redact_metadatas(
         {
@@ -1079,6 +1086,7 @@ def test_619_the_id_field_exemption_is_narrow():
         assert SHAPE_TOKEN not in str(out[k]), k
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_619_the_exemption_never_reaches_nested_values_or_lookalike_keys():
     rnd = _random.Random(65)
     h = "".join(rnd.choice("0123456789abcdef") for _ in range(64))
@@ -1097,6 +1105,7 @@ def test_619_the_exemption_never_reaches_nested_values_or_lookalike_keys():
     assert out["recipe"]["inner_hash"] == h  # a whole-hex value under a digest key, at any depth
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_619_a_list_of_digests_under_a_digest_key_is_kept():
     rnd = _random.Random(66)
     hs = ",".join("".join(rnd.choice("0123456789abcdef") for _ in range(64)) for _ in range(3))
@@ -1107,6 +1116,7 @@ def test_619_a_list_of_digests_under_a_digest_key_is_kept():
     )
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_619_a_key_with_a_trailing_newline_is_not_a_digest_field():
     h = "0123456789abcdef" * 4
     assert redact_metadatas({"content_hash\n": h})["content_hash\n"] != h
@@ -1472,6 +1482,7 @@ def test_bcrypt_scanning_stays_linear(scales_linearly):
     )
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_identity_fields_are_never_rewritten_but_content_fields_still_are():
     # 2026-11-17: the broad token shape rewrote a project directory segment inside source_file; a re-mine
     # then looked for the real path, saw none of the file's drawers, and collided with them.
@@ -1509,6 +1520,7 @@ def test_a_named_assignment_in_an_identity_field_is_still_redacted():
     assert value not in out["drawer_id"]
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_the_identity_list_is_explicit_not_a_suffix_rule():
     out = redact_metadatas({"credential_id": SHAPE_TOKEN, "session_ids": SHAPE_TOKEN})
     assert SHAPE_TOKEN not in str(out)
@@ -1868,6 +1880,7 @@ def test_a_git_sha_after_a_url_escape_is_left_whole(esc):
     assert redact(text) == text
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize("esc", ["%0A", "%20", "%3D"])
 @pytest.mark.parametrize(
     "kind,value",
@@ -2065,6 +2078,7 @@ def _encoded_probes():
             yield body, ctx
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_base64_secrets_leak_no_run_of_eight():
     runs = [_longest_surviving_run(body, redact(ctx)) for body, ctx in _encoded_probes()]
     leaks = [n for n in runs if n]
@@ -2090,6 +2104,7 @@ def _key_has_marker(body):
     return "+" in body or "/" in body or body.endswith("=")
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize("nbytes", [15, 16, 18, 24, 32, 33, 48, 66, 96])
 @pytest.mark.parametrize("variant", ["std", "std-nopad", "url", "url-nopad"])
 @pytest.mark.parametrize("prefix", ["pat_", ""], ids=["pat", "bare"])
@@ -2119,6 +2134,7 @@ def test_base64_keys_by_length_context_and_variant(nbytes, variant, prefix):
     assert checked >= 8 * 20
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_residual_rates_for_bare_keys_are_what_the_docstring_says():
     import base64
 
@@ -2133,6 +2149,7 @@ def test_residual_rates_for_bare_keys_are_what_the_docstring_says():
     )  # measured 2 in 21,600 across lengths; 4 of 2000 here would be a regression
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_a_json_escaped_slash_and_url_escapes_do_not_cut_a_key():
     body = "Ab3dEf9hJkLmNoPq/rStUv2xYz+aB4dEfGh/jK"
     assert _longest_surviving_run(body, redact(body.replace("/", "\\/"))) == 0
@@ -2144,6 +2161,7 @@ def test_a_json_escaped_slash_and_url_escapes_do_not_cut_a_key():
     )
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_a_key_longer_than_any_old_bound_is_taken_whole():
     import base64
 
@@ -2180,6 +2198,7 @@ def test_a_pat_token_gets_its_own_kind_and_redaction_is_idempotent():
     assert redact(out) == out
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_a_bare_base64_key_with_slashes_is_one_placeholder():
     import base64
 
@@ -2255,6 +2274,7 @@ def _rand_seg(rnd, n, alphabet=_string.ascii_letters + _string.digits):
             return s
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize("lens", [(17, 5, 27), (8, 15, 26), (12, 3, 30)])
 def test_a_run_cut_at_inner_equals_is_taken_whole_and_idempotent(lens):
     rnd = _random.Random(sum(lens))
@@ -2266,6 +2286,7 @@ def test_a_run_cut_at_inner_equals_is_taken_whole_and_idempotent(lens):
         assert redact(out) == out
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize("name", ["SESSION_ID", "x-goog-auth"])
 @pytest.mark.parametrize("eq", ["=", "%3D", "%3d"])
 def test_a_named_value_with_inner_equals_keeps_the_name_and_no_value_byte(name, eq):
@@ -2276,6 +2297,7 @@ def test_a_named_value_with_inner_equals_keeps_the_name_and_no_value_byte(name, 
     assert redact(out) == out
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize("eq", ["=", "%3D", "%3d"])
 def test_a_name_that_would_read_as_padding_goes_with_its_value(eq):
     """xreview r1 of #691: "abcdefghijklmnopqRst=" left alone is padded base64 to the next redact(), so
@@ -2289,6 +2311,7 @@ def test_a_name_that_would_read_as_padding_goes_with_its_value(eq):
     assert redact(out) == out
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize(
     "tail", ["[redacted nonsense", "[redacted token hmac:12345678] k"], ids=["malformed", "valid"]
 )
@@ -2310,6 +2333,7 @@ def test_a_credential_name_is_the_assignment_kinds_and_stays_idempotent(name):
     assert redact(out) == out
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize("eq", ["=", "%3D", "%3d"])
 def test_a_head_that_is_no_name_goes_with_an_encoded_tail(eq):
     """xreview r1 of #691: the "name=<encoded value>" shortcut kept any head, so a 19-character random
@@ -2321,6 +2345,7 @@ def test_a_head_that_is_no_name_goes_with_an_encoded_tail(eq):
     assert redact(out) == out
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_a_run_the_later_pass_cuts_in_several_pieces_is_one_placeholder():
     rnd = _random.Random(31)
     run = "=".join([_rand_seg(rnd, 17), _rand_seg(rnd, 25), _rand_seg(rnd, 25)])
@@ -2329,6 +2354,7 @@ def test_a_run_the_later_pass_cuts_in_several_pieces_is_one_placeholder():
     assert redact(out) == out
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_skip_hex_leaves_a_hex_value_and_still_takes_a_cut_token():
     rnd = _random.Random(32)
     head = _rand_seg(rnd, 17)
@@ -2340,6 +2366,7 @@ def test_skip_hex_leaves_a_hex_value_and_still_takes_a_cut_token():
     assert redact(out, skip_hex=True) == out
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_a_stored_head_left_before_a_placeholder_goes_and_a_short_name_stays():
     """Drawers written before this fix hold "<head>=<5>=[redacted token …]": that 20+ unit head ends in
     "=" and is taken as padded base64 on the next redact() (as before), once; a short name stays."""
@@ -2371,6 +2398,7 @@ def test_a_short_head_before_a_taken_value_is_a_known_residual(text):
     assert "aB3cD4eF5gH6jK7mN8" not in redact(text)
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_runs_with_inner_equals_are_idempotent_and_leak_no_value_byte():
     """Seeded A=B[=C[=D]] runs (each part mixed case with a digit) in prose. Once any part is taken,
     what is left besides placeholders is exactly the context, plus the first part and its "=" only when
@@ -2634,6 +2662,7 @@ def _digitless_keys(nbytes, count, seed):
     return out
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize("nbytes,max_missed", [(24, 30), (36, 12)])
 def test_a_bare_key_with_no_digit_and_no_marker_is_taken(nbytes, max_missed):
     """Of 2000 random digitless keys, at most 30 of 32 characters (1.5%; measured 0.8% by
@@ -2651,6 +2680,7 @@ def test_a_bare_key_with_no_digit_and_no_marker_is_taken(nbytes, max_missed):
 _LETTER_KEY = "aBCdEFgHIjKLmNOpQRsTU"  # a fixed digitless key-shaped run the letters kind takes
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize(
     "wrap",
     [
@@ -2672,12 +2702,14 @@ def test_letters_kind_takes_a_key_where_the_token_kind_takes_one(wrap):
         assert out.replace(out[out.index("[redacted") : out.index("]") + 1], k) == wrap(k)
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_letters_kind_never_starts_after_a_slash():
     """A run right after "/" is part of a longer path run: that whole run is the encoded kind's to judge."""
     out = redact(f"/tmp/{_LETTER_KEY}/x")
     assert "[redacted token" not in out
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize("nbytes", [18, 24, 36])
 def test_redact_is_idempotent_with_the_letters_kind(nbytes):
     contexts = [
@@ -2701,6 +2733,7 @@ def test_generated_placeholders_are_not_taken_again():
         assert redact(f"x {ph} y") == f"x {ph} y"
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_skip_shapes_skips_the_letters_kind_and_skip_hex_does_not():
     """skip_shapes is for metadata values that must stay (the broad shapes off); the letters kind is one of them.
     skip_hex skips only the hex kind."""
@@ -2709,6 +2742,7 @@ def test_skip_shapes_skips_the_letters_kind_and_skip_hex_does_not():
     assert _LETTER_KEY not in redact(text, skip_hex=True)
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize("name", ["CILinearToSRGBToneCurve", "Py_BEGIN_ALLOW_THREADS"])
 def test_the_accepted_price_acronym_dense_names_are_taken(name):
     """The measured cost (0.57% of 12,014 source names): acronym-dense and C API names break case like keys."""
@@ -2954,6 +2988,7 @@ def test_a_bracketed_placeholder_item_does_not_make_the_list_fall_back(ph):
     assert redact(out) == out
 
 
+@pytest.mark.usefixtures("all_shapes")
 @pytest.mark.parametrize(
     "build",
     [

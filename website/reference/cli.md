@@ -165,7 +165,11 @@ mempalace privacy check --known-secrets ~/app/.env       # do these values survi
 | `--jobs N` | Processes to read with (default: half the cores) |
 | `--json` | Print the report as JSON |
 
-The report has three parts: what is replaced, by the rule names `secret_rules_off` takes; what is replaced only once the text is cut into drawers; and what is left where a secret would stand, such as after a password's name. Most of the last part is code and prose, so read it as a place to look, not as a count of leaks.
+The report has three parts: what is replaced, by the rule names `secret_rules_off` takes; what is replaced only once the text is cut into drawers; and what is left where a secret would stand, such as after a password's name, or as a long random-looking run with no word such as `key` or `token` near it. Most of the last part is code, prose, digests and ids, so read it as a place to look, not as a count of leaks.
+
+It also checks that the ids Claude Code writes still have the form redaction leaves alone. If a later version changes it, the report names the new form by its prefix, its length and the version that first wrote it, never by an id.
+
+Long random-looking runs are replaced only near a word that says they may be a secret. To replace every one, names in code and digests included, set `"secret_shapes": "all"` in the palace's `config.json`.
 
 ## `mempalace export`
 

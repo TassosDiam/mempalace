@@ -32,14 +32,20 @@ right before them), and ``quoted`` (a quoted 17+
 run from the secret alphabet [A-Za-z0-9+/=_-] with three classes, or two plus
 "+" or "="; not starting "/"; quoted paths, URLs, dotted names and timestamps
 are left, so a quoted secret holding "." or ":" passes this rule). A bare
-lower-case password matches no shape.
+lower-case password matches no shape. A shape cannot tell a key from a name in code, a digest or
+an id, so a run that has one goes only when its line says it may be a secret (a word such as
+``key``, ``token`` or ``password`` near it, or the line above that announces it) and it does not
+read as a name or a path. An id of the Claude API (``toolu_01…``) always stays. ``secret_shapes``
+in the palace config set to ``"all"`` takes every other run, whatever stands beside it.
 
 Known limits. Vendor shapes catch tokens with a recognisable prefix. A bare
 password or a provider token without one is caught only beside a secret-ish
 name (``NEXTAUTH_SECRET=…``, ``"password": "…"``) or as a URL's password
 (``postgres://user:…@``), by :func:`_redact_assignments`, which keeps the
-name and writes ``[redacted assignment]``; one printed alone passes through,
-and so does a secret written as a URL's user with no password (``https://…@host``).
+name and writes ``[redacted assignment]``, or as a shape near a secret's word;
+one printed alone passes through (``mempalace privacy check`` counts such runs).
+A secret written as a URL's user with no password (``https://…@host``) goes only
+when it has a shape.
 A quoted value, or one after a tight ``=``, is replaced whatever it looks
 like; a bare value after ``: `` or `` = `` (YAML, prose, code) only when it is
 8+ characters of two or more kinds, so ``password: hunter2`` stays readable.
@@ -104,7 +110,7 @@ label: 64 digits after ``sha256:``, 96 after ``sha384:``, 128 after ``sha512:`` 
 after the colon, in any case). Hex of another length after a label is redacted like any other.
 
 Settings in the palace config, beside ``secret_patterns``: ``secret_rules_off`` lists rules to
-turn off (:func:`rule_names`); ``secret_env`` (on unless it is the JSON value ``false``; see
+turn off (:func:`rule_names`); ``secret_shapes`` is ``"hinted"`` (the default) or ``"all"``; ``secret_env`` (on unless it is the JSON value ``false``; see
 :func:`config_switch`), ``secret_env_names`` and ``secret_env_ignore`` tune the exported-value
 rule. A list of the wrong type, or an unknown rule name, fails closed like a pattern that does
 not compile.
@@ -658,6 +664,12 @@ _ENC_ESCAPES = (
 # An address in any case: 0x and exactly 40 hex digits. It is public, so no shape takes it.
 _ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
 
+# An id of the Claude API: a prefix, "01" and 22 characters of base58. A transcript is full of
+# them and each is an identifier, no key. Measured 2026-12-24 on one machine: all 107,388 distinct
+# ids in Claude Code's own fields have this form. Only the whole form counts; `mempalace privacy
+# check` says when the ids of a transcript no longer have it.
+CLAUDE_ID = re.compile(r"(?:toolu|srvtoolu|msg|req)_01[1-9A-HJ-NP-Za-km-z]{22}")
+
 
 def _looks_encoded(s: str) -> bool:
     """Whether a proposed run is a key rather than a path, a URL or a date.
@@ -684,13 +696,14 @@ def _looks_encoded(s: str) -> bool:
         return True
     if "/" not in s:
         return False
-    if "0x" in s:
+    if "0x" in s or "_01" in s:
         parts = s.split("/")
-        rest = [p for p in parts if not _ADDRESS.fullmatch(p)]
+        rest = [p for p in parts if not _ADDRESS.fullmatch(p) and not CLAUDE_ID.fullmatch(p)]
         if len(rest) < len(parts):
             # A public address as a whole segment ("…/address/0x<40 hex>/…", an explorer URL) is
-            # no key, so the rest of the run is judged without it. When the rest is no key either,
-            # the token kind sees the address and keeps it; when it is, the run goes whole.
+            # no key, nor is an id of the Claude API ("tool-results/toolu_…"), so the rest of the
+            # run is judged without it. When the rest is no key either, the token kind sees the
+            # segment and keeps it; when it is, the run goes whole.
             return _looks_encoded("/".join(rest))
     if upper * 100 < 15 * n or lower * 100 < 15 * n:
         return False
@@ -749,7 +762,7 @@ def _shape_spans(s: str, skip_hex: bool) -> List[Tuple[int, int]]:
         kind = _kind_at(shapes, m)
         if kind is None or len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
             continue
-        if not (skip_hex and kind == "hex"):
+        if not (skip_hex and kind == "hex") and not CLAUDE_ID.fullmatch(m.group(0)):
             spans.append(m.span())
     return spans
 
@@ -794,19 +807,190 @@ def _keeps_name(s: str, eq: int) -> bool:
     return _is_name(_name_of(s, eq)) and not _is_encoded(s[:eq])
 
 
-def _redact_encoded(text: str, skip_hex: bool = False) -> str:
+# --- Which of those runs go -----------------------------------------------------------------------
+# A shape cannot tell a key from a name in code, a digest or an id. Counted on local transcripts
+# (2026-12-24, 348 files as a mine stores them), the four shapes took 1,567 distinct runs: 314 read
+# as a name or a path, 375 were hex, and few had a secret's word near them. So a run goes when a
+# word near it on its line says it may be a secret and it does not read as a name or a path, which
+# leaves 102 of them; `"secret_shapes": "all"` takes every run. What that costs: a bare key
+# printed with nothing beside it stays (`mempalace privacy check` counts such runs,
+# ``unhinted_runs``).
+SHAPE_MODES = ("hinted", "all")
+_HINT_REACH = 250  # characters before the run in which a word counts, on its line
+_HINT_AFTER = 80  # and after it: "<key> is the new password"
+_HINT = re.compile(
+    # Long words need no left end ("dbpassword", "accessToken"); short ones start a word, a part
+    # after "_" or a camelCase hump. Every one ends its part: not "tokenizer", "author", "keyboard".
+    # "login" is not one: on local transcripts it stood on the lines of 92 runs, in file listings.
+    r"(?:(?i:secret|token|pass(?:word|wd|phrase|code)|credential|webhook|mnemonic"
+    r"|passwort|kennwort|contrase[ñn]a)"
+    r"|(?:(?<![^\W\d_])|(?<=[a-z0-9])(?=[A-Z])|(?=[A-Z][a-z]))"
+    r"(?i:(?:api|priv|private|auth|access|secret|master|ssh|aes|rsa|enc|sign|signing)?key"
+    r"|pwd|creds?|bearer|auth(?:orization|entication)?|oauth|session|cookie|seed|jwt"
+    r"|t?otp|hmac|dsn|clave))"
+    r"(?i:s)?(?![a-zà-ÿ])(?!(?<=[A-Z])[A-Z])"
+    r"|(?i:κωδικ|κλειδ|συνθηματικ|μυστικ)"
+    # A name no list knows, right before its value: DBPASS=, dbpw:, and a signed URL's sig=.
+    r"|(?<!by)(?<!BY)(?<!com)(?<!COM)(?i:pass|pw)[0-9]{0,2}(?=\\?[\"']?[ \t]*[=:])|(?<=[?&])sig(?==)"
+)
+_HINT_SCAN = re.compile(rf"(?P<gone>{_PLACEHOLDER})|(?P<hint>{_HINT.pattern})")
+# What counts as one character of the distance: a placeholder and a long run, so that replacing a
+# value brings no word nearer to the next one and a second redact() judges the same.
+_HINT_FILLER = re.compile(rf"{_PLACEHOLDER}|{_ENC_UNIT}{{17,}}")
+_ANNOUNCES = re.compile(r"[:：][ \t*_`]*\Z")
+_ABOVE_REACH = 300
+
+
+class _Judge:
+    """Whether a run that has a shape is taken, for the runs of one text.
+
+    ``anywhere`` takes every run (``"secret_shapes": "all"``); None takes none and collects every
+    one in ``left``. The words of a line are read once,
+    when its first run is met, whatever the number of runs in it. ``left`` collects the runs that
+    stay only because no word stands near them."""
+
+    def __init__(
+        self,
+        text: str,
+        anywhere: Optional[bool],
+        left: Optional[List[Tuple[int, int]]] = None,
+    ):
+        self.text, self.anywhere, self.left = text, anywhere, left
+        self._lo, self._hi = 0, -1  # the line read last
+        self._starts: List[int] = []  # of its words, and their ends
+        self._ends: List[int] = []
+        self._fillers: List[int] = []  # ends of its fillers, and the characters saved up to each
+        self._saved: List[int] = []
+        self._announced: Optional[bool] = None
+
+    def takes(self, start: int, end: int) -> bool:
+        if self.anywhere is None:
+            if self.left is not None:
+                self.left.append((start, end))
+            return False
+        value = self.text[start:end]
+        if CLAUDE_ID.fullmatch(value):
+            return False
+        if self.anywhere:
+            return True
+        if _reads_as_name(value):
+            return False
+        if self._hinted(start, end):
+            return True
+        if self.left is not None:
+            self.left.append((start, end))
+        return False
+
+    def _read(self, start: int, end: int) -> None:
+        text = self.text
+        self._lo = text.rfind("\n", 0, start) + 1
+        self._hi = text.find("\n", end)
+        if self._hi == -1:
+            self._hi = len(text)
+        words = [
+            m.span()
+            for m in _HINT_SCAN.finditer(text, self._lo, self._hi)
+            if m.group("gone") is None
+        ]
+        self._starts, self._ends = [a for a, _ in words], [b for _, b in words]
+        self._fillers, self._saved, saved = [], [], 0
+        if words:
+            for m in _HINT_FILLER.finditer(text, self._lo, self._hi):
+                saved += len(m.group(0)) - 1
+                self._fillers.append(m.end())
+                self._saved.append(saved)
+        self._announced = None
+
+    def _place(self, at: int) -> int:
+        """``at``, with each filler before it counted as one character."""
+        i = bisect.bisect_right(self._fillers, at)
+        return at - (self._saved[i - 1] if i else 0)
+
+    def _hinted(self, start: int, end: int) -> bool:
+        text = self.text
+        if not (self._lo <= start and end <= self._hi):
+            self._read(start, end)
+        i = bisect.bisect_left(self._starts, end)
+        if i:  # the last word before the run's end: in it ("acme_token_<random>"), or before it
+            if self._place(start) - self._place(self._ends[i - 1]) <= _HINT_REACH:
+                return True
+        if i < len(self._starts):
+            if self._place(self._starts[i]) - self._place(end) <= _HINT_AFTER:
+                return True
+        user = start  # https://<key>@host: the run may have taken the slashes
+        while user < end and text[user] == "/":
+            user += 1
+        if text.startswith("@", end) and text[max(0, user - 3) : user] == "://":
+            return True
+        return self._under_a_label(start)
+
+    def _under_a_label(self, start: int) -> bool:
+        """Whether the run opens its line and the line above it ends in ":" and names a secret
+        ("Here is the API key:"), a blank line or a code fence between them or not."""
+        if start - self._lo > 40 or re.search(r"\w", self.text[self._lo : start]):
+            return False
+        if self._announced is None:
+            above = self.text[max(0, self._lo - _ABOVE_REACH) : self._lo].split("\n")
+            above = [line for line in above if line.strip() and not line.lstrip().startswith("```")]
+            label = above[-1] if above else ""
+            self._announced = bool(_ANNOUNCES.search(label)) and any(
+                m.group("gone") is None for m in _HINT_SCAN.finditer(label)
+            )
+        return self._announced
+
+
+_WORD_RUN = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+_VOWEL = re.compile(r"[aeiouyAEIOUY]")
+_UNSAID = re.compile(r"[^aeiouyAEIOUY]{5}")
+_RUN_PART = re.compile(r"[^_/.=%\\+-]+")
+
+
+def _said(s: str) -> Tuple[int, int]:
+    """The letters of ``s`` that stand in words one can say, and all its letters."""
+    words = _WORD_RUN.findall(s)
+    said = [w for w in words if len(w) >= 3 and _VOWEL.search(w) and not _UNSAID.search(w)]
+    return sum(map(len, said)), sum(map(len, words))
+
+
+def _reads_as_name(s: str) -> bool:
+    """Whether a run is words written together, as a name in code or a path is
+    ("parseHttp2RequestHeaders", "src/Components/OAuth2Screen"): four letters in five in a word
+    one can say, and every part of 8 or more made of words too, so that "acme_live_<random>" is no
+    name. Measured 2026-12-24: of invented random keys of 20 characters 0.2% read so, of 32 0.03%;
+    of 770 names of that shape in source code 87%."""
+    said, letters = _said(s)
+    if not letters or said * 10 < letters * 8:
+        return False
+    for part in _RUN_PART.findall(s):
+        if len(part) >= 8:
+            said, letters = _said(part)
+            if not letters or said * 10 < letters * 7 or _class_changes(part) * 10 >= len(part) * 4:
+                return False
+    return True
+
+
+def _redact_encoded(
+    text: str,
+    skip_hex: bool = False,
+    anywhere: Optional[bool] = True,
+    left: Optional[List[Tuple[int, int]]] = None,
+) -> str:
+    judge = _Judge(text, anywhere, left)
+
     def replace(m: re.Match) -> str:
         s = m.group(0)
+        at = m.start()
         # "name=value" ("code=<key>" in a URL query, "token=<key>"): a lower-case name dilutes the
         # run's mix, so the value is judged alone first, and only it is replaced; the name stays when
         # it has a name's shape, else it is value bytes too and the whole run goes (review round 1).
         eq = _assignment_end(s)
         if eq > 0 and _is_encoded(s[eq:]):
-            if _keeps_name(s, eq):
-                return s[:eq] + _placeholder("encoded", s[eq:])
-            return _placeholder("encoded", s)
+            start = eq if _keeps_name(s, eq) else 0
+            if not judge.takes(at + start, m.end()):
+                return s
+            return s[:start] + _placeholder("encoded", s[start:])
         if _is_encoded(s):
-            return _placeholder("encoded", s)
+            return _placeholder("encoded", s) if judge.takes(at, m.end()) else s
         # A run with an inner "=" that the later pass would cut a piece from (2026-12-13): it took
         # only the tail after the last "=", so "<17 random>=<5>=<27 random>" kept 24 characters of
         # the value in clear, and that kept head, ending in "=", read as padded base64 on the next
@@ -817,7 +1001,7 @@ def _redact_encoded(text: str, skip_hex: bool = False) -> str:
             spans = _shape_spans(s, skip_hex)
             if spans:
                 start = eq if _keeps_name(s, eq) else 0
-                if spans != [(start, len(s))]:
+                if spans != [(start, len(s))] and judge.takes(at + start, m.end()):
                     return s[:start] + _placeholder("encoded", s[start:])
         return s
 
@@ -866,7 +1050,11 @@ def _case_breaks(s: str) -> int:
     return n
 
 
-def _redact_letters(text: str) -> str:
+def _redact_letters(
+    text: str, anywhere: Optional[bool] = True, left: Optional[List[Tuple[int, int]]] = None
+) -> str:
+    judge = _Judge(text, anywhere, left)
+
     def replace(m: re.Match) -> str:
         s = m.group(0)
         b = _case_breaks(s)
@@ -874,6 +1062,7 @@ def _redact_letters(text: str) -> str:
             len(set(s)) < _SHAPE_MIN_DISTINCT
             or b < _LETTERS_MIN_BREAKS
             or b * _LETTERS_PER_BREAK < len(s)
+            or not judge.takes(*m.span())
         ):
             return s
         return _placeholder("token", s)
@@ -881,26 +1070,60 @@ def _redact_letters(text: str) -> str:
     return _LETTERS.sub(replace, text)
 
 
-def _redact_shapes(text: str, skip_hex: bool = False, off: FrozenSet[str] = frozenset()) -> str:
+def _redact_shapes(
+    text: str,
+    skip_hex: bool = False,
+    off: FrozenSet[str] = frozenset(),
+    anywhere: Optional[bool] = True,
+    left: Optional[List[Tuple[int, int]]] = None,
+) -> str:
+    """``text`` without the runs that have a shape, those ``_Judge`` takes: every one, or, not
+    ``anywhere``, those a secret's word stands beside."""
     if not _SHAPE_HINT.search(text):
         return text
     if "encoded" not in off:
-        text = _redact_encoded(text, skip_hex)
+        text = _redact_encoded(text, skip_hex, anywhere, left)
     shapes = _shape_pass(off)
-    if shapes is None:
-        return text if "token" in off else _redact_letters(text)
+    if shapes is not None:
+        judge = _Judge(text, anywhere, left)
 
-    def replace(m: re.Match) -> str:
-        kind = _kind_at(shapes, m)
-        if kind is None or len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
-            return m.group(0)
-        if skip_hex and kind == "hex":
-            return m.group(0)
-        return _placeholder(kind, m.group(0))
+        def replace(m: re.Match) -> str:
+            kind = _kind_at(shapes, m)
+            if kind is None or len(set(m.group(0))) < _SHAPE_MIN_DISTINCT:
+                return m.group(0)
+            if (skip_hex and kind == "hex") or not judge.takes(*m.span()):
+                return m.group(0)
+            return _placeholder(kind, m.group(0))
 
-    text = shapes.combined.sub(replace, text)
+        text = shapes.combined.sub(replace, text)
     # The letters rule writes token placeholders, so "token" turns it off too.
-    return text if "token" in off else _redact_letters(text)
+    return text if "token" in off else _redact_letters(text, anywhere, left)
+
+
+def _shape_runs(text: str) -> List[Tuple[int, int]]:
+    """Every run of ``text`` that has a shape, one in another too; ids of the Claude API as well."""
+    runs: List[Tuple[int, int]] = []
+    _redact_shapes(text, anywhere=None, left=runs)
+    return runs
+
+
+def has_shape(value: str) -> bool:
+    """Whether a shape would take the whole of ``value`` alone, were no word needed beside it."""
+    return (0, len(value)) in _shape_spans(value, False)
+
+
+def unhinted_runs(text: str) -> List[Tuple[int, int]]:
+    """The runs of ``text``, already redacted, that have a secret's shape and stay because no word
+    near them says they are one; names, paths and ids of the Claude API are not among them."""
+    settings = _state()[1]
+    left: List[Tuple[int, int]] = []
+    if not settings.shapes_anywhere:
+        _redact_shapes(text, False, settings.off, False, left)
+    out: List[Tuple[int, int]] = []
+    for start, end in sorted(left, key=lambda span: (span[0], -span[1])):
+        if not out or start >= out[-1][1]:  # not a part of the run before it
+            out.append((start, end))
+    return out
 
 
 _lock = threading.Lock()
@@ -940,6 +1163,7 @@ class _Settings(NamedTuple):
     env: bool = True
     env_names: Tuple[str, ...] = ()
     env_ignore: Tuple[str, ...] = ()
+    shapes_anywhere: bool = False
 
 
 def config_switch(config: Dict[str, Any], key: str) -> bool:
@@ -967,6 +1191,15 @@ def _string_list(config: Dict[str, Any], key: str) -> Tuple[str, ...]:
     if not isinstance(raw, list) or not all(isinstance(v, str) and v for v in raw):
         raise SecretPatternsUnavailable(f"{key} must be a list of non-empty strings")
     return tuple(raw)
+
+
+def _shapes_anywhere(config: Dict[str, Any]) -> bool:
+    mode = config.get("secret_shapes")
+    if mode is None:
+        return False
+    if not isinstance(mode, str) or mode not in SHAPE_MODES:
+        raise SecretPatternsUnavailable(f"secret_shapes must be one of {list(SHAPE_MODES)}")
+    return mode == "all"
 
 
 def _stat_sig(path: str) -> Optional[Tuple[int, ...]]:
@@ -1006,6 +1239,7 @@ def _load() -> Tuple[List[Pass], _Settings]:
         env=config_switch(file_config, "secret_env"),
         env_names=_string_list(file_config, "secret_env_names"),
         env_ignore=_string_list(file_config, "secret_env_ignore"),
+        shapes_anywhere=_shapes_anywhere(file_config),
     )
     return _compile(extra, off), settings
 
@@ -1268,10 +1502,16 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
 
 
 def _redact(
-    text: str, skip_hex: bool, skip_shapes: bool, tally: Optional[Counter[str]] = None
+    text: str,
+    skip_hex: bool,
+    skip_shapes: bool,
+    tally: Optional[Counter[str]] = None,
+    anywhere: bool = False,
 ) -> str:
-    """``redact``, with what each rule replaced counted in ``tally``."""
+    """``redact``, with what each rule replaced counted in ``tally``. ``anywhere`` takes a run that
+    has a shape without a word beside it, whatever ``secret_shapes`` says."""
     passes, settings = _state()
+    anywhere = anywhere or settings.shapes_anywhere
     if not text:
         return text
     off = settings.off
@@ -1336,7 +1576,7 @@ def _redact(
         if "webhook" not in off:
             clean = done("webhook", _redact_webhook_ids(clean))
         if not skip_shapes:
-            clean = done("token", _redact_shapes(clean, skip_hex, off))
+            clean = done("token", _redact_shapes(clean, skip_hex, off, anywhere))
         if "ethkey" not in off:
             # Last: a 0x value is judged by the words around it, which the passes above may
             # have replaced (see _redact_hex_keys).
@@ -1621,7 +1861,8 @@ def _redact_env_names(text: str, settings: _Settings, skip_hex: bool, skip_shape
     def replace(m: re.Match) -> str:
         name = m.group("name")
         if name not in seen:
-            seen[name] = _redact(name, skip_hex, skip_shapes)
+            # Alone, a name has no word beside it: any run that has a shape goes.
+            seen[name] = _redact(name, skip_hex, skip_shapes, anywhere=True)
         return m.group(0) if seen[name] == name else f"[redacted env {seen[name]}]"
 
     return _ENV_PLACEHOLDER.sub(replace, text)
@@ -2135,13 +2376,25 @@ def _hex_name_says(name: str) -> Optional[bool]:
     return None if last in _HEX_FORM_WORDS else False
 
 
+def _blank_runs(text: str) -> str:
+    """``text`` with a blank for each character of a run that has a secret's shape."""
+    out, at = [], 0
+    for start, end in sorted(_shape_runs(text)):
+        if end > at:
+            start = max(start, at)
+            out += [text[at:start], " " * (end - start)]
+            at = end
+    return "".join(out) + text[at:]
+
+
 def _hex_line(text: str, lo: int, hi: int) -> _HexLine:
     """What one line says about a 0x value on it or below it."""
     at = _LINE_LEAD.match(text, lo, hi).end()
     content = text[at:hi].rstrip(" \t")
     if not content:
         return _HexLine(True, False, False, False, False, False, False, False)
-    words = _PLACEHOLDER_RE.sub(" ", content)
+    # Without the runs that have a secret's shape: "Tx" in a random token that stays says nothing.
+    words = _PLACEHOLDER_RE.sub(" ", _blank_runs(content))
     parts = _hex_parts(words)
     hint = bool(_HEX_KEY_HINT.search(words)) or not _HEX_NAME_HINTS.isdisjoint(parts)
     hashed = _hex_line_names_hash(words)
@@ -2163,9 +2416,17 @@ def _hex_line(text: str, lo: int, hi: int) -> _HexLine:
 
 
 def _hex_own_name(text: str, lo: int, start: int) -> Optional[str]:
-    """The key right before a value on its line ("r": "0x…", txHash=0x…), or None."""
+    """The key right before a value on its line ("r": "0x…", txHash=0x…), or None. The end of a
+    random run ("<random>Tx=0x…") is no name."""
+    lo = max(lo, start - 200)
     m = _HEX_OWN_NAME.search(text, max(lo, start - 100), start)
-    return m.group("name") if m else None
+    if m is None:
+        return None
+    before = text[lo:start]
+    for a, b in _shape_runs(before):
+        if a < m.end("name") - lo and m.start("name") - lo < b and not _reads_as_name(before[a:b]):
+            return None
+    return m.group("name")
 
 
 def _redact_hex_keys(text: str) -> str:

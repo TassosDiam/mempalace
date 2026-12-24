@@ -26,7 +26,7 @@ from ..config import MempalaceConfig
 from ..convo_miner import MIN_CHUNK_SIZE, chunk_exchanges, scan_convos
 from ..normalize import normalize_conversations_with_mtime, recording_transforms
 from ..privacy import PRIVATE_MARKER, redact_private_spans
-from . import known as known_values, samples as sample_lines
+from . import claude_ids, known as known_values, samples as sample_lines
 from .known import KnownSecrets
 from .samples import SAMPLES_PER_KIND
 from .suspects import SHAPES, suspects
@@ -63,6 +63,7 @@ class _Found:
     left: Counter[str] = dataclasses.field(default_factory=collections.Counter)
     left_mixed: Counter[str] = dataclasses.field(default_factory=collections.Counter)
     known: Dict[str, Counter[int]] = dataclasses.field(default_factory=dict)
+    ids: claude_ids.Forms = dataclasses.field(default_factory=dict)
     samples: Dict[str, sample_lines.Section] = dataclasses.field(default_factory=dict)
 
 
@@ -109,6 +110,7 @@ def _read(path: str, options: _Options) -> _Found:
     if options.samples:
         changed = [(a, b) for a, b in zip(drawers, stored) if a != b]
         found.samples = sample_lines.collect(source, text, changed, left, _hider(options.known))
+    found.ids = claude_ids.read(path)
     found.characters = len(source)
     found.drawers = len(chunks)
     if PRIVATE_MARKER in text:
@@ -225,5 +227,6 @@ def _check(
             "hidden": _rows(f.hidden_in_drawers for f in read),
         },
         "left": left,
+        "claude_ids": claude_ids.report(claude_ids.merge(f.ids for f in read)),
         "known": known_values.rows(known, [f.known for f in read]) if known else None,
     }

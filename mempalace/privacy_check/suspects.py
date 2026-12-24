@@ -2,7 +2,8 @@
 
 Nobody labels their transcripts, so what the detector missed cannot be counted. What can be
 counted is what stands in a secret's place: a visible value after a secret's name, in a table
-cell beside one, after a flag. Most of it is code, prose and references the detector keeps on
+cell beside one, after a flag. Beside those, the long random-looking runs that stay because no
+word near them says secret. Most of it is code, prose and references the detector keeps on
 purpose, which is why each value also says whether it mixes letters with digits or symbols, as
 a password does and a word does not. The numbers point at the shape to look at; they are not a
 count of leaks.
@@ -29,6 +30,7 @@ SHAPES: Dict[str, str] = {
     "other-name": "under a name no rule knows, like DBPASS",
     "url-user": "as the user of a URL",
     "hex-context": "0x and 64 digits, a key word in the lines above",
+    "random-run": "a long random-looking run, no secret's word near it",
 }
 
 
@@ -236,11 +238,16 @@ def _elsewhere(text: str) -> Iterator[Tuple[str, int, int]]:
             yield ("hex-context", *m.span())
 
 
+def _bare_runs(text: str) -> Iterator[Tuple[str, int, int]]:
+    for start, end in redact.unhinted_runs(text):
+        yield "random-run", start, end
+
+
 def suspects(text: str) -> List[Suspect]:
     """The visible values of ``text``, already redacted, that stand in a secret's place. A value
     counts once, under the first shape that finds it."""
     found: Dict[int, Suspect] = {}
-    for rule in (_named, _tables, _elsewhere):
+    for rule in (_named, _tables, _elsewhere, _bare_runs):
         for shape, start, end in rule(text):
             span = _visible(text, start, end)
             if span and span[0] not in found:

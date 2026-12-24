@@ -305,6 +305,7 @@ def test_a_lookup_key_still_loses_a_provider_token():
     assert FAKE["github"] not in repr(redact_metadatas(meta))
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_free_text_under_a_lookup_key_gets_every_rule():
     from mempalace.redact_gates import redact_metadatas
 
@@ -322,6 +323,7 @@ def test_a_token_written_as_an_env_name_is_hidden_at_every_gate():
     assert BARE not in repr(redact_metadatas([{"room": held}]))
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_an_unlisted_key_gets_every_rule():
     from mempalace.redact_gates import redact_metadatas
 
@@ -950,6 +952,7 @@ def test_an_entity_keeps_no_secret_in_its_type_or_its_nested_properties(tmp_path
     assert json.loads(props)["nested"]["password"] == A
 
 
+@pytest.mark.usefixtures("all_shapes")
 def test_a_replicated_row_the_detector_would_change_is_refused_whole(tmp_path):
     from mempalace.knowledge_graph import KnowledgeGraph
 
