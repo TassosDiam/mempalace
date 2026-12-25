@@ -1799,6 +1799,78 @@ def test_no_line_makes_the_detector_raise():
             pytest.fail(f"{text!r} raised {exc!r}")
 
 
+# ── Random lower-case letters inside a line ──────────────────────────────
+
+# Made up here, one per form: glued, the shortest taken, in groups as an app password is shown.
+RANDOM_LETTERS = ["xkqzvbnmtrwqplhd", "qjxkvbzw", "wqzr-kfjx-bvnp-tkdc", "hgvq_zxkt_pwnb"]
+
+
+@pytest.mark.parametrize("value", RANDOM_LETTERS)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "the login is app, password: {v} for now",
+        "log in with token = {v} and go on",
+        "ask for it (secret: {v}) first",
+        "ο χρήστης είναι app και ο κωδικός: {v} προς το παρόν",
+        "the old password: {v}. It still works",
+        "the **password:** {v} still works",
+        "the `password`: `{v}` still works",
+        "see token:rotated token:{v} here",
+    ],
+)
+def test_random_letters_after_a_secrets_name_are_hidden_inside_a_line(template, value):
+    out = _settled(template.format(v=value))
+    assert value not in out
+    assert out == template.format(v="[redacted assignment]").replace("].", "]")
+
+
+@pytest.mark.parametrize("value", RANDOM_LETTERS)
+@pytest.mark.parametrize("lead", ["- **Password:** ", "# password: ", "> token = "])
+def test_random_letters_before_words_are_hidden_on_a_line_of_their_own(lead, value):
+    """Prose after a label or in a comment is kept, but not a first word that is no word."""
+    assert value not in _settled(f"{lead}{value} still works")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Words, also written together, and names as code writes them.
+        "the password: authenticationrequired for this page",
+        "the old password: compromised, the new token: unchanged",
+        "the **password:** ask for it, **token:** unchanged since May",
+        "with token = webhookhandler and password: postgrespassword as names",
+        "the credentials = default_credentials_provider of the client",
+        "the secret: kubernetes-external-secrets of the cluster",
+        "the token: strengthlessness is a word",  # one pair words do not hold is no sign
+        "the token: json-file is a format",
+        "the token = queuequota of the client",
+        # Too short to tell, a call, and no secret's name beside it.
+        "the password: xkqzvbn is seven letters",
+        "the password: xkqz-vbn is seven letters too",
+        "the token = xkqzvbnmtrwqplhd() is a call",
+        "the branch: xkqzvbnmtrwqplhd was merged",
+        "the token of xkqzvbnmtrwqplhd was merged",
+        "a password. xkqzvbnmtrwqplhd was merged",
+    ],
+)
+def test_words_and_letters_elsewhere_are_kept_inside_a_line(text):
+    assert _settled(text) == text
+
+
+@pytest.mark.parametrize("size, share", [(8, 0.85), (12, 0.95), (16, 0.98), (32, 0.99)])
+def test_most_random_letters_are_told_from_words(size, share):
+    rng = random.Random(size)
+    values = ["".join(rng.choices(string.ascii_lowercase, k=size)) for _ in range(400)]
+    hidden = sum(v not in redact(f"the password: {v} for now", skip_shapes=True) for v in values)
+    assert hidden >= share * len(values)
+
+
+def test_random_letters_scale_linearly():
+    _scales_linearly(lambda n: "x token: " + "xkqzvbnm" * n, 8_000)
+    _scales_linearly(lambda n: "x token: xkqzvbnm" * n, 2_000)
+
+
 # ── A label with markup around it ─────────────────────────────────────────
 # Assistant text writes a label in bold, in code marks or in HTML, often of two words ("**Admin
 # password:** x"), and the marks between the label and its value kept the value in clear unless the

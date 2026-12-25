@@ -2678,6 +2678,43 @@ def _mixed(value: str) -> bool:
     return len(value) >= 8 and sum(kinds) >= 2
 
 
+# Random lower-case letters ("the password: xkqzvbnmtrwqplhd for now"; an app password is 16 of
+# them) are of one kind, so _mixed leaves them with the words. The pairs of letters tell them apart:
+# after each first letter, those that fewer than 1 word in 500 holds next to it, counted in 65,269
+# English words and 12,996 names in Python source. A value goes when it has two such pairs and one
+# in every six. Of invented values that takes 92% of 8 letters, 98.8% of 12 and 99.2% of 16; of the
+# words of 8 letters and more 0.7%, of two words written together 2.9%.
+_RARE_PAIRS = frozenset(
+    group[0] + letter
+    for group in (
+        "aahjoq bcdfghjkmnpqtvwxz cbdfgjmnpqvwxz dbcfhjkmnpqtvwxz ejkz fbcdghjkmnpqvwxz"
+        " gbcdfjkmpqtvwxz hbcdfghjkmnpqvwxz ihijquwy jbcdfghijklmnpqrstvwxyz"
+        " kbcdfghjkmopqrtuvwxyz lbghjnqrwxz mcdfghjklnqrtvwxyz njmqwxz ohjqz pbcdfgjkmnqvwxz"
+        " qabcdefghijklmnopqrstvwxyz rjqwxz sbdfgjrvxz tbdgjknpqvxz uhjkquvwxyz"
+        " vbcdfghjklmnpqrstuvwxyz wbcdfgjkmpqtuvwxyz xabdfghjklmnoqrsuvwxyz ybdfghjkoqruvwxyz"
+        " zbcdfghjklmnopqrstuvwxy"
+    ).split()
+    for letter in group[1:]
+)
+_LOWER_CASE = re.compile(r"[a-z]+(?:[_.\-]+[a-z]+)*\.*")
+_LOWER_CASE_MIN = 8  # letters, as many as _mixed asks for
+
+
+def _random_letters(value: str) -> bool:
+    """Whether a value of lower-case letters, whole or in groups ("wqzr-kfjx-bvnp-tkdc"), holds
+    more pairs of letters than words do that words almost never hold (see _RARE_PAIRS)."""
+    if len(value) < _LOWER_CASE_MIN or not _LOWER_CASE.fullmatch(value):
+        return False
+    pairs = [a + b for a, b in itertools.pairwise(value) if a.isalpha() and b.isalpha()]
+    letters = sum(map(str.isalpha, value))
+    rare = sum(pair in _RARE_PAIRS for pair in pairs)
+    return letters >= _LOWER_CASE_MIN and rare >= 2 and rare * 6 >= len(pairs)
+
+
+def _no_word(value: str) -> bool:
+    return _mixed(value) or _random_letters(value)
+
+
 def _plain_quote_end(text: str, i: int, quote: str):
     """Index of the quote closing a value that starts at ``i``, honouring backslash escapes and
     spanning lines; None when the text ends first."""
@@ -3267,7 +3304,7 @@ def _value_span(text: str, key: re.Match, anchors: "_Anchors", runs: "_LooseRuns
     code = "=" in sep or "＝" in sep or text.startswith((",", ";", ")"), end)
     if _is_code(value, key.group("name"), code):
         return None  # "x = 1; token = authToken"
-    return (at, end) if _mixed(value) else None
+    return (at, end) if _no_word(value) else None
 
 
 # A flat list after a secret-named key and ":" or a spaced "=": ``'aesKey': ['…', '…']``,
@@ -3971,14 +4008,16 @@ def _marked_value(text: str, m: re.Match, name: str, runs: "_LooseRuns"):
         run = runs.at(at)
         if run is None or run[1] or text[at] == "`":
             return None  # code, or a span of several words ("`curl -H x`")
-        if _LEADING_REFERENCE.match(text, at) or _reads_as_prose(text[at : at + _LABEL_REACH]):
+        if _LEADING_REFERENCE.match(text, at):
+            return None
+        if _reads_as_prose(text[at : at + _LABEL_REACH]) and not _random_letters(text[at : run[0]]):
             return None
         start, end = inner = _inside_marks(text, opening, run[0])
         if start == at and end == run[0]:
             start = opening.start()  # the marks do not close: they may be the value's own
     value = text[slice(*inner)]
     if (
-        not _mixed(value)
+        not _no_word(value)
         or _placeholder_value(value)
         or _DOTTED_IDENTIFIER.match(value)
         or _is_code(value, name, True)
