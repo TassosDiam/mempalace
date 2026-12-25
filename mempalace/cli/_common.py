@@ -63,6 +63,20 @@ def _origin_sample_files(project_dir) -> list:
     return scan_for_detection(project_dir, max_files=_PASS_ZERO_MAX_FILES)
 
 
+def _holds_transcripts(project_dir, sampled) -> bool:
+    """Whether the folder's content is session transcripts (``capture.belongs_to_convos``).
+
+    ``sampled`` is what :func:`_origin_sample_files` gave: with a file to sample
+    there is more in the folder than transcripts, and it need not be walked again.
+    """
+    from ..capture import belongs_to_convos
+    from ..miner import scan_project
+
+    transcripts: list = []
+    files = sampled or scan_project(str(project_dir), quiet=True, transcripts=transcripts)
+    return belongs_to_convos(project_dir, files, transcripts)
+
+
 def _gather_origin_samples(project_dir, files=None) -> list:
     """Collect Tier-1 samples for corpus-origin detection.
 
@@ -151,12 +165,21 @@ def _run_pass_zero(project_dir, palace_dir, llm_provider) -> dict:
 
     files = _origin_sample_files(project_dir)
     samples = _gather_origin_samples(project_dir, files=files)
-    if not samples:
+    if _holds_transcripts(project_dir, files):
+        # Known by the format. The transcripts are not among the samples: they
+        # hold tool outputs, which are not the user's prose.
+        result = CorpusOriginResult(
+            likely_ai_dialogue=True,
+            confidence=1.0,
+            primary_platform="Claude Code (Anthropic)",
+            evidence=["the folder holds session transcripts"],
+        )
+    elif not samples:
         print("  Skipping corpus-origin detection -- no readable samples.")
         return None
-
-    # Tier 1 — always runs. Cheap regex grep, no API.
-    result = detect_origin_heuristic(samples)
+    else:
+        # Tier 1 — always runs. Cheap regex grep, no API.
+        result = detect_origin_heuristic(samples)
 
     # Tier 2 — runs only when an LLM provider is available. The provider
     # contract is best-effort: corpus_origin internally falls back to a

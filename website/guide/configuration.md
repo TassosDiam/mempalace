@@ -301,7 +301,7 @@ python -m mempalace.mcp_server --palace /custom/palace
 | Variable | Description |
 |----------|-------------|
 | `MEMPALACE_PALACE_PATH` | Override palace path (same as `--palace`) |
-| `MEMPAL_DIR` | Directory for auto-mining in hooks |
+| `MEMPAL_DIR` | Project directory for auto-mining in hooks |
 | `MEMPALACE_MAX_BACKUPS` | Override `max_backups` retention count (`0` disables pruning) |
 | `MEMPALACE_POST_MINE_INTEGRITY_CHECK` | Override `post_mine_integrity_check` (`scoped` or `full`) |
 | `MEMPALACE_INTEGRITY_FULL_CHECK_INTERVAL_HOURS` | Override `integrity_full_check_interval_hours` (`0` disables the interval trigger) |

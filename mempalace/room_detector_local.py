@@ -319,7 +319,7 @@ def _write_backup(path: Path, data: bytes) -> Path:
     raise OSError(f"no free backup name next to {path}")
 
 
-def save_config(project_dir: str, project_name: str, rooms: list):
+def save_config(project_dir: str, project_name: str, rooms: list, convos: bool = False):
     config = {
         "wing": project_name,
         "rooms": [
@@ -396,7 +396,7 @@ def save_config(project_dir: str, project_name: str, rooms: list):
 
     print(f"\n  Config saved: {config_path}")
     print("\n  Next step:")
-    print(f"    mempalace mine {project_dir}")
+    print(f"    mempalace mine {project_dir}{' --mode convos' if convos else ''}")
     print(f"\n{'=' * 55}\n")
 
 
@@ -412,9 +412,12 @@ def detect_rooms_local(project_dir: str, yes: bool = False):
         sys.exit(1)
 
     # Count files
+    from .capture import belongs_to_convos
     from .miner import scan_project
 
-    files = scan_project(project_dir)
+    transcripts: list = []
+    files = scan_project(project_dir, transcripts=transcripts)
+    convos = belongs_to_convos(project_dir, files, transcripts)
 
     # Try folder structure first
     rooms = detect_rooms_from_folders(project_dir)
@@ -435,4 +438,4 @@ def detect_rooms_local(project_dir: str, yes: bool = False):
         approved_rooms = rooms
     else:
         approved_rooms = get_user_approval(rooms)
-    save_config(project_dir, project_name, approved_rooms)
+    save_config(project_dir, project_name, approved_rooms, convos=convos)

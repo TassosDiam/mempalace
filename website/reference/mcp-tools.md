@@ -185,7 +185,7 @@ Mine a directory into the palace — the MCP equivalent of `mempalace mine`. `mo
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `source` | string | **Yes** | Directory to mine, or one conversation file with `mode='convos'` |
-| `mode` | string | No | `projects` (code/docs, default), `convos` (chat transcripts), or `extract` (office docs; needs the `mempalace[extract]` extra) |
+| `mode` | string | No | `projects` (code/docs, default; leaves Claude Code session transcripts out and refuses the folder that holds them), `convos` (chat transcripts), or `extract` (office docs; needs the `mempalace[extract]` extra) |
 | `wing` | string | No | Target wing (default: source directory name) |
 | `agent` | string | No | Recorded on every drawer (default: `mempalace`) |
 | `limit` | integer | No | Max files to process (0 = all; default 0) |

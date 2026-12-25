@@ -53,6 +53,7 @@ from .palace import (
     write_file_drawers,
 )
 from .privacy import redact_private_spans, redact_private_text
+from .project_config import MEMPALACE_PROJECT_FILES
 from .redact_gates import print_off_notice
 from .source_identity import identity_metadata, source_directory_identity
 from .timeutil import parse_timestamp, utc_now_iso
@@ -652,7 +653,8 @@ def scan_convos(convo_dir: str, include_subagents: bool = False) -> list:
             if d not in CONVO_SKIP_DIRS and (include_subagents or d.lower() != "subagents")
         ]
         for filename in filenames:
-            if filename.endswith(".meta.json"):
+            # MemPalace's own files: ``init`` writes them into the folder it then offers to mine.
+            if filename.endswith(".meta.json") or filename in MEMPALACE_PROJECT_FILES:
                 continue
             # Claude Code session artifacts, not conversations (workflow state, classifier dumps)
             if filename == "auto-mode-classifier-error.txt" or (

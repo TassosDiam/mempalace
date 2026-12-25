@@ -68,6 +68,8 @@ mempalace mine <dir> --wing myapp
 | `--no-gitignore` | — | Don't respect .gitignore |
 | `--include-ignored` | — | Always scan these paths even if ignored |
 
+`projects` mode leaves Claude Code session transcripts out and counts them (`Session transcripts skipped: N`). It refuses the folder that holds them, `~/.claude/projects`, and exits `1`: use `--mode convos`. After `mempalace init` on such a folder, the mine it offers is one of conversations.
+
 Exits `1` when one or more files could not be mined (a stale-drawer purge failed). The summary shows `Files failed: N`, and stderr reports the failed files. Those files keep their existing drawers and are retried by the next mine.
 
 ## `mempalace search`

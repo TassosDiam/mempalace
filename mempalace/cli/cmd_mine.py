@@ -62,6 +62,7 @@ def cmd_mine(args):
         EmbedderIdentityRecordError,
         EmbeddingFunctionMismatchError,
     )
+    from ..capture import TranscriptsFolderError
     from ..embedding import (
         EmbeddingAPIError,
         EmbeddingFunctionUnavailableError,
@@ -183,6 +184,9 @@ def cmd_mine(args):
                 include_ignored=include_ignored,
                 max_chunks_per_file=getattr(args, "max_chunks_per_file", None),
             )
+    except TranscriptsFolderError as exc:
+        print(f"mempalace: {exc}", file=sys.stderr)
+        sys.exit(1)
     except MineAlreadyRunning as exc:
         # A live MCP server or another mine is already writing to this
         # palace. Surface the holder identity so the operator knows what

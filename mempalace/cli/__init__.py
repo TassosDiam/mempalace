@@ -56,7 +56,7 @@ from ..cli_write_routing import (
     resolve_cli_write_routing,
 )
 from ..config import MempalaceConfig
-from ..corpus_origin import detect_origin_heuristic, detect_origin_llm
+from ..corpus_origin import CorpusOriginResult, detect_origin_heuristic, detect_origin_llm
 from ..llm_client import LLMError, get_provider
 from ..version import __version__
 from ..write_routing import WriteRoutingError

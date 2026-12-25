@@ -22,6 +22,13 @@ from typing import Optional
 
 from . import paths
 from ._env import env_str, parse_number
+from .capture import (
+    TRANSCRIPT_EXTENSIONS,
+    is_session_folder,
+    is_transcript_file,
+    is_transcript_text,
+    refuse_transcripts_folder,
+)
 from .entity_detector import (
     _apply_known_systems_prepass,
     _entity_blocklist,
@@ -1773,7 +1780,9 @@ def process_file(
     surface a separate counter in the mine summary. It is
     ``"purge_failed"`` when the stale-drawer purge raised: the new drawers
     stay marked unfinished, and the mine counts it as an error rather than a
-    skip.
+    skip. It is ``"transcript"`` for an AI session transcript:
+    :func:`scan_project` leaves those out, but a caller's own file list may
+    name one, and a file may show it only further in than the scan reads.
 
     ``mined_mtimes`` is :func:`prefetch_complete_mtimes`'s map for this
     mine. A file it proves already filed is skipped without querying the
@@ -1793,6 +1802,8 @@ def process_file(
     if read_result is None:
         return 0, "general", None
     content, read_mtime, source_encoding = read_result
+    if is_transcript_text(content, jsonl=filepath.suffix.lower() == ".jsonl"):
+        return 0, "general", "transcript"
     content = redact_private_text(content)
 
     content = content.strip()
@@ -1951,8 +1962,14 @@ def scan_project(
     include_ignored: list = None,
     exclude_patterns: list = None,
     quiet: bool = False,
+    transcripts: list = None,
 ) -> list:
     """Return list of all readable file paths under ``project_dir``.
+
+    Session transcripts are left out, with the folders Claude Code keeps beside
+    them (see :mod:`mempalace.capture`): they are for ``--mode convos``. An
+    explicit include does not bring them back. ``transcripts``, a list, receives
+    the transcripts left out.
 
     Skips symlinks and oversized files. Each skipped symlink is logged to
     ``sys.stderr`` with a ``  SKIP: <relative-path> (symlink)`` line so the
@@ -1972,6 +1989,9 @@ def scan_project(
     """
     project_path = Path(project_dir).expanduser().resolve()
     files = []
+    transcripts = [] if transcripts is None else transcripts
+    if any(map(is_session_folder, (project_path, *project_path.parents))):
+        return files
     active_matchers = []
     matcher_cache = {}
     include_paths = normalize_include_paths(include_ignored)
@@ -2003,8 +2023,11 @@ def scan_project(
         dirs[:] = [
             d
             for d in dirs
-            if is_force_included(root_path / d, project_path, include_paths)
-            or not should_skip_dir(root_path / d)
+            if not is_session_folder(root_path / d)
+            and (
+                is_force_included(root_path / d, project_path, include_paths)
+                or not should_skip_dir(root_path / d)
+            )
         ]
         if respect_gitignore and active_matchers:
             dirs[:] = [
@@ -2091,6 +2114,9 @@ def scan_project(
                         file=sys.stderr,
                     )
                 continue
+            if filepath.suffix.lower() in TRANSCRIPT_EXTENSIONS and is_transcript_file(filepath):
+                transcripts.append(filepath)
+                continue
             files.append(filepath)
     return files
 
@@ -2124,8 +2150,12 @@ def mine(
     :func:`_resolve_max_chunks_per_file`). ``None`` defers to
     ``MEMPALACE_MAX_CHUNKS_PER_FILE`` or ``MAX_CHUNKS_PER_FILE``; ``0``
     disables the cap entirely.
+
+    Raises :class:`~mempalace.capture.TranscriptsFolderError` for the folder
+    where Claude Code keeps its sessions; those are for ``--mode convos``.
     """
     try:
+        refuse_transcripts_folder(project_dir)
         if dry_run:
             return _mine_impl(
                 project_dir,
@@ -2184,6 +2214,34 @@ def _project_wing(raw, project_path: Path) -> str:
     return wing
 
 
+def _print_files_skipped(
+    other: int, transcripts: int, chunk_capped: int, chunk_cap: int, dry_run: bool
+) -> None:
+    """The skip lines of the mine summary; ``other`` is every skip not named below it."""
+    # The residual skip bucket label depends on mode: dry-run bypasses
+    # the already-mined check, so the only paths producing (0, room,
+    # None) under dry_run are OSError / too-short / post-lock re-check
+    # (and re-check itself is unreachable when nothing is being
+    # written). Outside dry_run, the dominant case is "already filed".
+    residual_label = (
+        "Files skipped (read error or too short)"
+        if dry_run
+        else "Files skipped (already filed or other)"
+    )
+    print(f"  {residual_label}: {other}")
+    if transcripts:
+        print(f"  Session transcripts skipped: {transcripts} (mine them with --mode convos)")
+    if chunk_capped > 0:
+        # ``chunk_cap`` is necessarily > 0 here: ``process_file`` only emits
+        # the ``"chunk_cap"`` skip_reason when its own ``effective_cap > 0``
+        # guard passes (see ``process_file``).
+        print(
+            f"  Files skipped (chunk cap {chunk_cap}): {chunk_capped} "
+            f"(raise via --max-chunks-per-file or MEMPALACE_MAX_CHUNKS_PER_FILE; "
+            f"set 0 to disable)"
+        )
+
+
 def _mine_impl(
     project_dir: str,
     palace_path: str,
@@ -2211,12 +2269,14 @@ def _mine_impl(
     rooms = config.get("rooms", [{"name": "general", "description": "All project files"}])
     exclude_patterns = config.get("exclude_patterns", [])
 
+    transcripts: list = []
     if files is None:
         files = scan_project(
             project_dir,
             respect_gitignore=respect_gitignore,
             include_ignored=include_ignored,
             exclude_patterns=exclude_patterns,
+            transcripts=transcripts,
         )
     elif exclude_patterns:
         files = _apply_exclude_patterns_to_prescanned_files(
@@ -2264,6 +2324,7 @@ def _mine_impl(
     files_mined = 0
     files_skipped = 0
     files_skipped_chunk_cap = 0
+    files_skipped_transcript = 0
     files_failed: list = []
     files_processed = 0
     last_file = None
@@ -2309,6 +2370,10 @@ def _mine_impl(
             # that failed is neither skipped nor mined.
             if skip_reason == "purge_failed":
                 files_failed.append(str(filepath))
+            elif skip_reason == "transcript":
+                transcripts.append(filepath)
+                files_skipped += 1
+                files_skipped_transcript += 1
             elif drawers == 0:
                 files_skipped += 1
                 if skip_reason == "chunk_cap":
@@ -2380,26 +2445,13 @@ def _mine_impl(
         print("  Done.")
         print(f"  Files processed: {files_processed - files_skipped - len(files_failed)}")
         print_files_failed(files_failed)
-        # The residual skip bucket label depends on mode: dry-run bypasses
-        # the already-mined check, so the only paths producing (0, room,
-        # None) under dry_run are OSError / too-short / post-lock re-check
-        # (and re-check itself is unreachable when nothing is being
-        # written). Outside dry_run, the dominant case is "already filed".
-        residual_label = (
-            "Files skipped (read error or too short)"
-            if dry_run
-            else "Files skipped (already filed or other)"
+        _print_files_skipped(
+            max(0, files_skipped - files_skipped_chunk_cap - files_skipped_transcript),
+            len(transcripts),
+            files_skipped_chunk_cap,
+            effective_chunk_cap,
+            dry_run,
         )
-        print(f"  {residual_label}: {max(0, files_skipped - files_skipped_chunk_cap)}")
-        if files_skipped_chunk_cap > 0:
-            # ``effective_chunk_cap`` is necessarily > 0 here: ``process_file``
-            # only emits the ``"chunk_cap"`` skip_reason when its own
-            # ``effective_cap > 0`` guard passes (see ``process_file``).
-            print(
-                f"  Files skipped (chunk cap {effective_chunk_cap}): {files_skipped_chunk_cap} "
-                f"(raise via --max-chunks-per-file or MEMPALACE_MAX_CHUNKS_PER_FILE; "
-                f"set 0 to disable)"
-            )
         print(f"  Drawers filed: {total_drawers}")
         _print_room_counts(room_counts)
         print('\n  Next: mempalace search "what you\'re looking for"')

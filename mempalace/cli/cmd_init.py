@@ -285,6 +285,9 @@ def _maybe_run_mine_after_init(args, cfg) -> None:
     when ``--auto-mine`` was passed. Extracted so the prompt path is
     unit-testable.
 
+    A folder of session transcripts is offered as a mine of conversations. In
+    any other folder the transcripts are left out of the mine and counted.
+
     Behaviour matrix:
 
     - default (no flags) — prompt, default Yes, mine in-process if accepted
@@ -297,9 +300,13 @@ def _maybe_run_mine_after_init(args, cfg) -> None:
     The pre-scan that produces the file-count estimate is reused as the
     mine input so we never walk the corpus twice.
     """
+    from ..capture import belongs_to_convos
+    from ..convo_miner import mine_convos, scan_convos
     from ..miner import mine, scan_project
 
     project_dir = args.dir
+    convos = False
+    transcripts: list = []
     auto_mine = bool(getattr(args, "auto_mine", False))
 
     # Single corpus walk: this scan feeds BOTH the "what would be mined"
@@ -307,7 +314,10 @@ def _maybe_run_mine_after_init(args, cfg) -> None:
     # process. We pass the result into mine() via the `files` kwarg so it
     # doesn't re-walk the tree.
     try:
-        scanned_files = scan_project(project_dir)
+        scanned_files = scan_project(project_dir, transcripts=transcripts)
+        convos = belongs_to_convos(project_dir, scanned_files, transcripts)
+        if convos:
+            scanned_files = scan_convos(project_dir)
         file_count = len(scanned_files)
         total_bytes = 0
         for fp in scanned_files:
@@ -331,16 +341,25 @@ def _maybe_run_mine_after_init(args, cfg) -> None:
             print(f"  ~{file_count} files (~{size_str}) would be mined into this palace.\n")
         else:
             print(f"  ~{file_count} files would be mined into this palace.\n")
+    mode_flag = " --mode convos" if convos else ""
+    if transcripts and not convos:
+        print(
+            f"  {len(transcripts)} session transcript(s) left out: mine them with --mode convos.\n"
+        )
 
     if not auto_mine:
+        what = "the conversations in this directory" if convos else "this directory"
         try:
-            answer = input("  Mine this directory now? [Y/n] ").strip().lower()
+            answer = input(f"  Mine {what} now? [Y/n] ").strip().lower()
         except EOFError:
             # Non-interactive stdin (e.g. piped) — treat like decline so
             # we don't block. User can re-run with --auto-mine to opt in.
             answer = "n"
         if answer not in ("", "y", "yes"):
-            print(f"\n  Skipped. Run `mempalace mine {shlex.quote(project_dir)}` when ready.")
+            print(
+                f"\n  Skipped. Run `mempalace mine {shlex.quote(project_dir)}{mode_flag}` "
+                "when ready."
+            )
             return
 
     palace_path = cfg.palace_path
@@ -351,7 +370,7 @@ def _maybe_run_mine_after_init(args, cfg) -> None:
     if routing.use_daemon:
         payload = {
             "source": os.path.abspath(os.path.expanduser(project_dir)),
-            "mode": "projects",
+            "mode": "convos" if convos else "projects",
             "wing": None,
             "agent": "mempalace",
             "limit": 0,
@@ -363,7 +382,7 @@ def _maybe_run_mine_after_init(args, cfg) -> None:
             "redetect_origin": False,
             "files": (
                 [str(file_path) for file_path in scanned_files]
-                if scanned_files is not None
+                if scanned_files is not None and not convos
                 else None
             ),
         }
@@ -376,11 +395,14 @@ def _maybe_run_mine_after_init(args, cfg) -> None:
         )
         return
     try:
-        mine(
-            project_dir=project_dir,
-            palace_path=palace_path,
-            files=scanned_files,
-        )
+        if convos:
+            mine_convos(convo_dir=project_dir, palace_path=palace_path)
+        else:
+            mine(
+                project_dir=project_dir,
+                palace_path=palace_path,
+                files=scanned_files,
+            )
     except KeyboardInterrupt:
         # mine() handles its own SIGINT summary + sys.exit(130); re-raise
         # any KeyboardInterrupt that escapes (shouldn't happen) so the

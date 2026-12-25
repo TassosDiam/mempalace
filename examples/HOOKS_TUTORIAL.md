@@ -63,4 +63,4 @@ mempalace mine ~/.claude/projects/ --mode convos
 
 - **`SAVE_INTERVAL=15`** — How many human messages between saves
 - **`MEMPALACE_PYTHON`** — Python interpreter with mempalace + chromadb. Auto-detects: env var → repo venv → system python3
-- **`MEMPAL_DIR`** — Optional directory for auto-ingest via `mempalace mine`
+- **`MEMPAL_DIR`** — Optional project directory for auto-ingest via `mempalace mine`
