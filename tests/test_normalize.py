@@ -18,7 +18,6 @@ from mempalace.normalize import (
     _try_continue_json,
     _try_gemini_json,
     _try_gemini_jsonl,
-    _try_normalize_json,
     _try_normalize_json_split,
     _try_pi_jsonl,
     _try_slack_json,
@@ -757,7 +756,7 @@ def test_gemini_jsonl_invalid_json_lines_skipped():
 
 def test_gemini_jsonl_does_not_match_codex():
     """Codex JSONL passed in must NOT be parsed by the gemini adapter — the
-    dispatch chain in _try_normalize_json relies on each adapter returning
+    dispatch chain in _try_normalize_json_split relies on each adapter returning
     None when it doesn't recognize a format."""
     lines = [
         json.dumps({"type": "session_meta", "payload": {}}),
@@ -1821,16 +1820,16 @@ def test_continue_json_integration_via_normalize(tmp_path):
     assert "A memory system for AI." in result
 
 
-# ── _try_normalize_json ────────────────────────────────────────────────
+# ── _try_normalize_json_split ──────────────────────────────────────────
 
 
-def test_try_normalize_json_invalid_json():
-    result = _try_normalize_json("not json at all {{{")
+def test_try_normalize_json_split_invalid_json():
+    result = _try_normalize_json_split("not json at all {{{")
     assert result is None
 
 
-def test_try_normalize_json_valid_but_unknown_schema():
-    result = _try_normalize_json(json.dumps({"random": "data"}))
+def test_try_normalize_json_split_valid_but_unknown_schema():
+    result = _try_normalize_json_split(json.dumps({"random": "data"}))
     assert result is None
 
 

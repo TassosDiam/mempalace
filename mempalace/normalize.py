@@ -25,10 +25,12 @@ import re
 import secrets
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from pathlib import Path
 from typing import Optional, Tuple
 
 from ._source_state import SourceChangedDuringReadError
+from .capture import CLAUDE_CODE, transcript_platform
 from .fsio import read_source_text
 from .privacy import hide_private_unit
 
@@ -267,29 +269,7 @@ def normalize(filepath: str) -> str:
 
     if not content.strip():
         return content
-
-    # Already has > markers — pass through unchanged.
-    lines = content.split("\n")
-    if sum(1 for line in lines if line.strip().startswith(">")) >= 3:
-        return content
-
-    ext = Path(filepath).suffix.lower()
-
-    # Try Aider markdown normalization (filename fingerprint to avoid false positives)
-    if ext == ".md" and Path(filepath).name == ".aider.chat.history.md":
-        normalized = _try_aider_md(content)
-        if normalized:
-            return normalized
-
-    # Try JSON normalization. strip_noise is applied inside the Claude Code
-    # JSONL parser (the only format that injects system tags/hook chrome);
-    # other formats pass through verbatim.
-    if ext in (".json", ".jsonl") or content.strip()[:1] in ("{", "["):
-        normalized = _try_normalize_json(content)
-        if normalized:
-            return normalized
-
-    return content
+    return "\n\n".join(_split_conversations(content, filepath))
 
 
 def normalize_conversations(filepath: str, *, source_metadata: Optional[dict] = None) -> list:
@@ -316,26 +296,34 @@ def _split_conversations(content: str, filepath: str) -> list:
     if not content.strip():
         return []
 
-    lines = content.split("\n")
-    if sum(1 for line in lines if line.strip().startswith(">")) >= 3:
-        return [content]
-
     ext = Path(filepath).suffix.lower()
 
-    # An Aider history holds one conversation, so this is always a one-element
-    # list. It still has to run here: convo_miner ingests through this function,
-    # never through normalize().
+    # Known by its records, before any parser runs: the session that would be
+    # filed as JSON, with every tool output in it, is the one that yields no
+    # conversation.
+    session = transcript_platform(content, jsonl=ext == ".jsonl") == CLAUDE_CODE
+
+    # Already has > markers — pass through unchanged.
+    lines = content.split("\n")
+    if not session and sum(1 for line in lines if line.strip().startswith(">")) >= 3:
+        return [content]
+
+    # Aider markdown is known by its filename, to avoid false positives. It
+    # holds one conversation.
     if ext == ".md" and Path(filepath).name == ".aider.chat.history.md":
         normalized = _try_aider_md(content)
         if normalized:
             return [normalized]
 
+    # strip_noise is applied inside the Claude Code JSONL parser (the only
+    # format that injects system tags/hook chrome); other formats pass through
+    # verbatim.
     if ext in (".json", ".jsonl") or content.strip()[:1] in ("{", "["):
-        split = _try_normalize_json_split(content)
+        split = _try_normalize_json_split(content, session=session)
         if split:
             return split
 
-    return [content]
+    return [] if session else [content]
 
 
 def _try_aider_md(content: str) -> Optional[str]:
@@ -378,16 +366,6 @@ def _try_aider_md(content: str) -> Optional[str]:
     return None
 
 
-def _try_normalize_json(content: str) -> Optional[str]:
-    """Try all known JSON chat schemas, joining a multi-conversation bundle
-    into one string. See ``_try_normalize_json_split`` for the unjoined form.
-    """
-    split = _try_normalize_json_split(content)
-    if split is None:
-        return None
-    return "\n\n".join(split)
-
-
 def _attempt(parser, source):
     """Run one parser, keeping the transformations it recorded only when it
     parsed ``source``: a parser that gives up leaves the text unchanged."""
@@ -404,12 +382,15 @@ def _attempt(parser, source):
     return result
 
 
-def _try_normalize_json_split(content: str) -> Optional[list]:
+def _try_normalize_json_split(content: str, *, session: bool = False) -> Optional[list]:
     """Try all known JSON chat schemas, returning each conversation found as
     a separate list entry (bundle formats) or a single-element list.
+
+    ``session`` says that ``content`` is a session of Claude Code, so one turn
+    is enough: nothing has to tell it from another format any more.
     """
 
-    normalized = _attempt(_try_claude_code_jsonl, content)
+    normalized = _attempt(partial(_try_claude_code_jsonl, fewest=1 if session else 2), content)
     if normalized:
         return [normalized]
 
@@ -465,8 +446,8 @@ def _try_normalize_json_split(content: str) -> Optional[list]:
     return None
 
 
-def _try_claude_code_jsonl(content: str) -> Optional[str]:
-    """Claude Code JSONL sessions."""
+def _try_claude_code_jsonl(content: str, *, fewest: int = 2) -> Optional[str]:
+    """Claude Code JSONL sessions of at least ``fewest`` turns."""
     lines = [line.strip() for line in content.strip().split("\n") if line.strip()]
     messages = []
     tool_use_map = {}  # tool_use_id → tool_name
@@ -529,7 +510,7 @@ def _try_claude_code_jsonl(content: str) -> Optional[str]:
                 else:
                     messages.append(("assistant", text))
 
-    if len(messages) >= 2:
+    if len(messages) >= fewest:
         return _messages_to_transcript(messages, hidden=True)
     return None
 
@@ -1074,8 +1055,7 @@ def _try_chatgpt_export_json_split(data) -> Optional[list]:
     arbitrary offsets, and every speaker turn is gone.
 
     Each conversation is kept as its own segment rather than concatenated (see
-    ``normalize_conversations``); the joined form is reached through
-    ``_try_normalize_json``.
+    ``normalize_conversations``); ``normalize`` joins them.
 
     Runs after ``_try_gemini_json`` and ``_try_claude_ai_json_split`` and before
     the ``_try_chatgpt_json``/``_try_continue_json``/``_try_slack_json`` loop.

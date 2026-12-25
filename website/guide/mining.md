@@ -54,6 +54,8 @@ Supports five chat formats automatically:
 - Markdown conversations
 - Plain text transcripts
 
+A Claude Code session is never stored as the JSON it is written in, which holds every tool output whole. Only its conversation is, also when that is a single message; a session without one stores nothing.
+
 ### General Extraction
 
 Auto-classifies conversation content into five memory types:
