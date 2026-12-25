@@ -14,7 +14,7 @@ mempalace mine ~/projects/myapp
 
 Each file becomes a drawer, tagged with a wing (project name) and room (topic). Rooms are auto-detected from your folder structure during `mempalace init`.
 
-Session transcripts of Claude Code and Codex are left out, wherever they are and whatever they are called, and so are the folders Claude Code keeps beside them (`tool-results/`, `subagents/`). They hold tool output and the files the agent read, not only your conversation. The summary counts the transcripts, and `~/.claude/projects` itself is refused: mine it with `--mode convos`.
+Session transcripts of Claude Code, Codex, Gemini CLI and Pi are left out, wherever they are and whatever they are called, and so are the folders kept beside them (`tool-results/` and `subagents/` of Claude Code, `tool-outputs/` of Gemini CLI). They hold tool output and the files the agent read, not only your conversation. The summary counts the transcripts, and `~/.claude/projects` itself is refused: mine it with `--mode convos`.
 
 Options:
 ```bash

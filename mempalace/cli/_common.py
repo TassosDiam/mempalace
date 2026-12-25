@@ -64,20 +64,24 @@ def _origin_sample_files(project_dir) -> list:
 
 
 def _transcripts_platform(project_dir, sampled):
-    """The platform of the session transcripts that are the folder's content, or None
-    when they are not (``capture.belongs_to_convos``).
+    """The platform of most of the session transcripts that are the folder's content, or
+    None when they are not (``capture.belongs_to_convos``).
 
     ``sampled`` is what :func:`_origin_sample_files` gave: with a file to sample
     there is more in the folder than transcripts, and it need not be walked again.
     """
-    from ..capture import CLAUDE_CODE, CODEX, belongs_to_convos, file_platform
+    from collections import Counter
+
+    from ..capture import CLAUDE_CODE, belongs_to_convos, file_platform
     from ..miner import scan_project
 
     transcripts: list = []
     files = sampled or scan_project(str(project_dir), quiet=True, transcripts=transcripts)
     if not belongs_to_convos(project_dir, files, transcripts):
         return None
-    return CODEX if {file_platform(path) for path in transcripts} == {CODEX} else CLAUDE_CODE
+    # None were listed when Claude Code's folder has a file to sample (``memory/``).
+    counts = Counter(map(file_platform, transcripts)) or {CLAUDE_CODE: 1}
+    return max(sorted(counts), key=counts.get)
 
 
 def _gather_origin_samples(project_dir, files=None) -> list:

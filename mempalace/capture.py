@@ -7,8 +7,9 @@ harness's own bookkeeping. Only the conversation reader (``normalize.py``) knows
 which parts are the conversation, so a file recognized here is never read as
 plain text by the project miner or by ``init``.
 
-A transcript of Claude Code or Codex is recognized by the shape of its records,
-not by its name or folder, so a copy saved in a project is recognized too.
+A transcript of Claude Code, Codex, Gemini CLI or Pi is recognized by the shape
+of its records, not by its name or folder, so a copy saved in a project is
+recognized too.
 
 Public:
     transcript_platform(text) -> str | None
@@ -31,6 +32,7 @@ from typing import Optional
 from .fsio import decode_source, open_source_file
 
 CLAUDE_CODE, CODEX = "Claude Code (Anthropic)", "Codex (OpenAI)"
+GEMINI, PI = "Gemini CLI (Google)", "Pi"
 
 # How much of a file ``file_platform`` reads. A session names itself in its
 # first few records; a mine looks at the whole text again before it stores any.
@@ -43,10 +45,18 @@ TRANSCRIPT_EXTENSIONS = {".jsonl", ".json", ".txt", ".md"}
 _ID_KEYS = ("sessionId", "agentId", "uuid", "parentUuid")
 # The records of a Codex rollout the conversation reader knows (normalize._try_codex_jsonl).
 _CODEX_TYPES = ("session_meta", "event_msg", "response_item")
-# What a line of either has to hold; the line is parsed only then.
-_MARK = re.compile(
-    rf'"(?:{"|".join(_ID_KEYS)})"\s*:\s*"[^"]|"type"\s*:\s*"(?:{"|".join(_CODEX_TYPES)})"'
-)
+# The first record of a Gemini CLI session as the conversation reader expects it. Gemini CLI itself
+# writes one with no type, known by _GEMINI_KEYS.
+_GEMINI_TYPE = "session_metadata"
+_GEMINI_KEYS = ("sessionId", "projectHash")
+_TYPES = "|".join((*_CODEX_TYPES, _GEMINI_TYPE, "session"))
+# What a line of any of them has to hold; the line is parsed only then.
+_MARK = re.compile(rf'"(?:{"|".join(_ID_KEYS)})"\s*:\s*"[^"]|"type"\s*:\s*"(?:{_TYPES})"')
+
+# The fields at the start of a JSON object, up to its first list or inner object. Older versions of
+# Gemini CLI wrote a session as one document, with both keys there.
+_FIRST_FIELDS = re.compile(r"\s*\{[^\[{]*")
+_GEMINI_FIELDS = [re.compile(rf'"{key}"\s*:\s*"[^"]') for key in _GEMINI_KEYS]
 
 # A JSON object alone on the first line, and more after it.
 _STARTS_WITH_RECORD = re.compile(r"\s*\{[^\n]*\}[ \t\r]*\n\s*\S")
@@ -64,23 +74,42 @@ def _record_platform(line: str) -> Optional[str]:
         record = json.loads(line)
     except (ValueError, RecursionError):
         return None
-    if not isinstance(record, dict) or not isinstance(record.get("type"), str):
+    if not isinstance(record, dict):
         return None
-    if any(isinstance(record.get(key), str) and record[key] for key in _ID_KEYS):
+
+    def named(key):
+        return isinstance(record.get(key), str) and record[key] != ""
+
+    kind = record.get("type")
+    if kind == _GEMINI_TYPE or all(map(named, _GEMINI_KEYS)):
+        return GEMINI
+    if not isinstance(kind, str):
+        return None
+    if any(map(named, _ID_KEYS)):
         return CLAUDE_CODE
-    if record["type"] in _CODEX_TYPES and isinstance(record.get("payload"), dict):
+    if kind in _CODEX_TYPES and isinstance(record.get("payload"), dict):
         return CODEX
+    # The first record of a Pi session. Its version is missing from the oldest ones.
+    if kind == "session" and named("id") and named("cwd"):
+        return PI
     return None
+
+
+def _is_gemini_document(text: str) -> bool:
+    fields = _FIRST_FIELDS.match(text)
+    return fields is not None and all(key.search(fields.group()) for key in _GEMINI_FIELDS)
 
 
 def transcript_platform(text: str, *, jsonl: bool = False) -> Optional[str]:
     """Whose session transcript ``text`` is, or None: JSON lines, one of them a
-    typed record with an id of Claude Code or a record of a Codex rollout.
+    record that only this agent writes, or a session of Gemini CLI in one document.
 
     ``jsonl`` says the file's name promises JSON lines. Any other text has to
     begin with a JSON object on a line of its own, so a JSON document or a page
     that quotes a record is not taken for one.
     """
+    if _is_gemini_document(text):
+        return GEMINI
     if not jsonl and not _STARTS_WITH_RECORD.match(text):
         return None
     end = 0
@@ -160,24 +189,41 @@ def in_claude_projects(path) -> bool:
     )
 
 
+def _is_gemini_project(path: Path) -> bool:
+    """The folder Gemini CLI keeps for a project: ``~/.gemini/tmp/<name>``, or a copy
+    of it with a session in ``chats/``."""
+    if path.parent.name == "tmp" and path.parent.parent.name == ".gemini":
+        return True
+    try:
+        return any(
+            p.suffix in (".json", ".jsonl") and file_platform(p) == GEMINI
+            for p in (path / "chats").iterdir()
+        )
+    except OSError:
+        return False
+
+
 def is_session_folder(path) -> bool:
-    """Whether ``path`` is a folder Claude Code keeps for a session beside its
-    transcript: tool outputs too long for it, transcripts of subagents, the state
-    of workflows. None of it is a document of the user's.
+    """Whether ``path`` is a folder an agent keeps beside its transcripts. Claude Code
+    has one per session: tool outputs too long for it, transcripts of subagents, the
+    state of workflows. Gemini CLI has ``tool-outputs/`` for all sessions of a project.
+    None of it is a document of the user's.
     """
     path = Path(path)
+    if path.name == "tool-outputs":
+        return _is_gemini_project(path.parent)
     if _SESSION_ID.fullmatch(path.name):
         return path.with_name(f"{path.name}.jsonl").is_file() or in_claude_projects(path)
     return path.name.lower() in _SESSION_SUBFOLDERS and in_claude_projects(path)
 
 
 def refuse_transcripts_folder(path) -> None:
-    """Raise :class:`TranscriptsFolderError` when all there is to mine in ``path``
-    is Claude Code's sessions."""
+    """Raise :class:`TranscriptsFolderError` for the folder of Claude Code's sessions
+    and for a session folder: there is nothing else to mine in them."""
     path = Path(path).expanduser().resolve()
     if is_claude_projects_folder(path) or any(map(is_session_folder, (path, *path.parents))):
         raise TranscriptsFolderError(
-            f"{path} holds Claude Code sessions, which a mine of project files does not "
+            f"{path} holds files of AI sessions, which a mine of project files does not "
             "read: use --mode convos"
         )
 

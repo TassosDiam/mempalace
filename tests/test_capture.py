@@ -93,6 +93,58 @@ def codex_text():
     )
 
 
+GEMINI_HEADER = {
+    "sessionId": SESSION,
+    "projectHash": "app",
+    "startTime": "2026-12-01T10:00:00.000Z",
+    "lastUpdated": "2026-12-01T10:00:00.000Z",
+    "kind": "main",
+}
+
+
+def _gemini_messages():
+    output = {"functionResponse": {"id": "c1", "response": {"output": f"REGION={STDOUT}"}}}
+    call = {"id": "c1", "name": "run_shell_command", "args": {"command": "env"}, "result": [output]}
+    ask = [{"text": "Why does the deploy fail? " * 5}]
+    return [
+        {"id": "m1", "timestamp": "t", "type": "user", "content": ask},
+        {
+            "id": "m2",
+            "timestamp": "t",
+            "type": "gemini",
+            "content": "The region is not set. " * 5,
+            "toolCalls": [call],
+        },
+    ]
+
+
+def gemini_text():
+    """A session as Gemini CLI writes it: a first line with no type, then the messages."""
+    return "\n".join(map(json.dumps, [GEMINI_HEADER, *_gemini_messages()]))
+
+
+def gemini_document(**kwargs):
+    """The same as older versions of Gemini CLI wrote it, one JSON document."""
+    return json.dumps({**GEMINI_HEADER, "messages": _gemini_messages()}, **kwargs)
+
+
+def pi_text():
+    """A session of the Pi agent with a value in the output of a command."""
+    result = {"role": "toolResult", "toolName": "bash", "content": [{"type": "text"}]}
+    result["content"][0]["text"] = f"REGION={STDOUT}"
+    messages = [
+        {"role": "user", "content": "Why does the deploy fail? " * 5},
+        result,
+        {"role": "assistant", "content": [{"type": "text", "text": "The region is not set."}]},
+    ]
+    records = [{"type": "session", "version": 3, "id": SESSION, "timestamp": "t", "cwd": "/w/app"}]
+    records += [
+        {"type": "message", "id": str(n), "parentId": None, "timestamp": "t", "message": message}
+        for n, message in enumerate(messages)
+    ]
+    return "\n".join(map(json.dumps, records))
+
+
 def _write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -183,6 +235,53 @@ def test_a_record_of_a_codex_rollout_is_a_transcript(kind):
 )
 def test_other_records_with_such_names_are_not(record):
     assert not capture.is_transcript_text(json.dumps(record), jsonl=True)
+
+
+@pytest.mark.parametrize(
+    "text, jsonl",
+    [
+        (gemini_text(), True),
+        (gemini_text(), False),
+        (gemini_document(), False),
+        (gemini_document(indent=2), False),
+        ("\n" + gemini_document(indent=2) + "\n", False),
+        (json.dumps({"type": "session_metadata", **GEMINI_HEADER}), True),
+        (json.dumps({"type": "session_metadata"}), True),
+        ('{"$set": {"summary": "s"}}\n' + gemini_text(), True),  # the header is not first
+    ],
+)
+def test_a_session_of_gemini_cli_is_a_transcript(text, jsonl):
+    assert capture.transcript_platform(text, jsonl=jsonl) == capture.GEMINI
+
+
+@pytest.mark.parametrize("version", [{"version": 3}, {}])  # the first version had no number
+def test_a_session_of_pi_is_a_transcript(version):
+    header = {"type": "session", **version, "id": SESSION, "timestamp": "t", "cwd": "/w/app"}
+    assert capture.transcript_platform(json.dumps(header), jsonl=True) == capture.PI
+    assert capture.transcript_platform(pi_text()) == capture.PI
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"sessionId": SESSION, "startTime": "t"},
+        {"sessionId": SESSION, "projectHash": None},
+        {"sessionId": "", "projectHash": "app"},
+        {"sessionId": SESSION, "projectHash": ""},
+        {"projectHash": "app", "startTime": "t"},
+        {"session": {"sessionId": SESSION, "projectHash": "app"}},
+        {"type": "session", "version": 3},
+        {"type": "session", "id": "a1", "version": 3},
+        {"type": "session", "cwd": "/w/app"},
+        {"type": "session", "id": 7, "cwd": "/w/app"},
+        {"type": "session", "id": "", "cwd": "/w/app"},
+        {"type": "login", "id": "a1", "cwd": "/w/app"},
+        {"type": "login", "id": "a1", "cwd": "/w/app", "of": {"type": "session"}},
+    ],
+)
+def test_other_records_and_documents_of_sessions_are_not(record):
+    assert not capture.is_transcript_text(json.dumps(record), jsonl=True)
+    assert not capture.is_transcript_text(json.dumps(record, indent=2))
 
 
 def test_one_record_among_other_lines_is_enough():
@@ -313,6 +412,26 @@ def test_a_dash_folder_of_codex_sessions_is_not_claude_codes(tmp_path):
     assert not capture.is_claude_projects_folder(tmp_path / "root")
 
 
+def test_geminis_tool_outputs_are_a_session_folder(tmp_path):
+    """Gemini CLI keeps the long outputs of all sessions of a project beside ``chats/``."""
+    known = tmp_path / ".gemini" / "tmp" / "app" / "tool-outputs"
+    known.mkdir(parents=True)
+    assert capture.is_session_folder(known)
+    copied = _write(tmp_path / "backup" / "chats" / "session-1.json", gemini_document()).parent
+    (copied.parent / "tool-outputs").mkdir()
+    assert capture.is_session_folder(copied.parent / "tool-outputs")
+    assert not capture.is_session_folder(copied)
+
+
+@pytest.mark.parametrize("chat", [None, "{}", "[]"])
+def test_a_projects_own_tool_outputs_are_not(tmp_path, chat):
+    _write(tmp_path / "app" / "tool-outputs" / "a.txt", f"{KEPT} " * 40)
+    if chat:
+        _write(tmp_path / "app" / "chats" / "one.json", chat)
+    assert not capture.is_session_folder(tmp_path / "app" / "tool-outputs")
+    assert "tool-outputs/a.txt" in scanned(tmp_path / "app")
+
+
 def test_a_session_folder_is_known_beside_its_transcript(tmp_path):
     """Also in a copy of one project's folder, where nothing above it says Claude Code."""
     copy = fill_project_folder(tmp_path / "copy")
@@ -408,6 +527,39 @@ def test_nothing_of_a_codex_rollout_is_stored(tmp_path, capsys, name):
     assert KEPT.encode() in stored
     assert STDOUT.encode() not in stored
     assert "Session transcripts skipped: 1 " in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "name, text",
+    [
+        ("chats/session-1.jsonl", gemini_text()),
+        ("chats/session-1.json", gemini_document(indent=2)),
+        ("saved.json", gemini_document()),
+        ("saved.txt", gemini_text()),
+        ("logs/1_a.jsonl", pi_text()),
+        ("saved.md", pi_text()),
+    ],
+)
+def test_nothing_of_a_gemini_or_pi_session_is_stored(tmp_path, capsys, name, text):
+    _write(tmp_path / "app" / "notes.md", f"{KEPT} " * 40)
+    _write(tmp_path / "app" / name, text)
+    stored = stored_text(_mine(tmp_path / "app", tmp_path))
+    assert KEPT.encode() in stored
+    assert STDOUT.encode() not in stored
+    assert "Session transcripts skipped: 1 " in capsys.readouterr().out
+
+
+def test_nothing_of_geminis_tool_outputs_is_stored(tmp_path, capsys):
+    folder = tmp_path / ".gemini" / "tmp" / "app"
+    _write(folder / "notes.md", f"{KEPT} " * 40)
+    _write(folder / "chats" / "session-1.jsonl", gemini_text())
+    _write(folder / "tool-outputs" / f"session-{SESSION}" / "shell_1.txt", f"{PAGED} " * 40)
+    stored = stored_text(_mine(folder, tmp_path))
+    assert KEPT.encode() in stored
+    assert STDOUT.encode() not in stored
+    assert PAGED.encode() not in stored
+    with pytest.raises(capture.TranscriptsFolderError):
+        _mine(folder / "tool-outputs", tmp_path)
 
 
 def test_nothing_of_a_session_folder_is_stored(claude_root, tmp_path, capsys):
@@ -623,7 +775,7 @@ def test_a_folder_of_transcripts_is_a_dialogue_with_an_ai(claude_root, tmp_path,
 
 
 def test_a_folder_of_codex_sessions_is_named_as_codexs(tmp_path):
-    """And one that holds both is Claude Code's, which ``--mode convos`` reads as well."""
+    """And one with as many of Claude Code's is named as Claude Code's."""
     from mempalace.cli import _run_pass_zero
 
     root = tmp_path / ".codex" / "sessions"
@@ -637,6 +789,24 @@ def test_a_folder_of_codex_sessions_is_named_as_codexs(tmp_path):
     assert platform() == "Codex (OpenAI)"
     _write(root / "a.jsonl", session_text())
     assert platform() == "Claude Code (Anthropic)"
+
+
+@pytest.mark.parametrize("text, name", [(gemini_text(), "Gemini CLI (Google)"), (pi_text(), "Pi")])
+def test_the_origin_is_the_agent_of_most_sessions(tmp_path, text, name):
+    from mempalace.cli import _run_pass_zero
+
+    def platform():
+        result = _run_pass_zero(str(tmp_path / "saved"), str(tmp_path / "palace"), None)
+        return result["result"]["primary_platform"]
+
+    _write(tmp_path / "saved" / "b.jsonl", text)
+    assert platform() == name
+    _write(tmp_path / "saved" / "a.jsonl", codex_text())
+    _write(tmp_path / "saved" / "c.jsonl", text)
+    assert platform() == name
+    _write(tmp_path / "saved" / "d.jsonl", codex_text())
+    _write(tmp_path / "saved" / "e.jsonl", codex_text())
+    assert platform() == "Codex (OpenAI)"
 
 
 def test_a_project_with_a_transcript_is_judged_by_its_own_files(project, tmp_path):
