@@ -75,6 +75,24 @@ def session_text():
     )
 
 
+def codex_text():
+    """A short Codex rollout with a value in the output of a command."""
+    call = {"type": "function_call", "name": "shell", "arguments": "{}", "call_id": "c1"}
+    output = {"type": "function_call_output", "call_id": "c1", "output": f"REGION={STDOUT}"}
+    records = [
+        ("session_meta", {"id": SESSION, "cwd": "/w/app", "cli_version": "0.166.0"}),
+        ("event_msg", {"type": "user_message", "message": "Why does the deploy fail? " * 5}),
+        ("response_item", call),
+        ("response_item", output),
+        ("event_msg", {"type": "agent_message", "message": "The region is not set. " * 5}),
+    ]
+    stamp = "2026-12-01T10:00:00.000Z"
+    return "\n".join(
+        json.dumps({"timestamp": stamp, "type": kind, "payload": payload})
+        for kind, payload in records
+    )
+
+
 def _write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -147,6 +165,24 @@ def test_a_typed_record_with_an_id_of_claude_code_is_a_transcript(key):
 def test_other_json_lines_are_not_a_transcript(record):
     line = json.dumps(record)
     assert not capture.is_transcript_text(f"{line}\n{line}\n", jsonl=True)
+
+
+@pytest.mark.parametrize("kind", ["session_meta", "event_msg", "response_item"])
+def test_a_record_of_a_codex_rollout_is_a_transcript(kind):
+    assert capture.is_transcript_text(json.dumps({"type": kind, "payload": {}}), jsonl=True)
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"type": "session_meta"},
+        {"type": "event_msg", "payload": "text"},
+        {"type": "order", "payload": {"type": "event_msg"}},
+        {"data": {"type": "event_msg", "payload": {}}},
+    ],
+)
+def test_other_records_with_such_names_are_not(record):
+    assert not capture.is_transcript_text(json.dumps(record), jsonl=True)
 
 
 def test_one_record_among_other_lines_is_enough():
@@ -272,6 +308,11 @@ def test_a_dash_folder_without_a_transcript_means_nothing(tmp_path):
     assert not capture.is_claude_projects_folder(tmp_path / "data" / "-old" / "events.jsonl")
 
 
+def test_a_dash_folder_of_codex_sessions_is_not_claude_codes(tmp_path):
+    _write(tmp_path / "root" / "-w-app" / "rollout-1.jsonl", codex_text())
+    assert not capture.is_claude_projects_folder(tmp_path / "root")
+
+
 def test_a_session_folder_is_known_beside_its_transcript(tmp_path):
     """Also in a copy of one project's folder, where nothing above it says Claude Code."""
     copy = fill_project_folder(tmp_path / "copy")
@@ -357,6 +398,16 @@ def test_nothing_of_a_transcript_is_stored(project, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "Session transcripts skipped: 1 (mine them with --mode convos)" in out
     assert "Files:   1\n" in out
+
+
+@pytest.mark.parametrize("name", ["rollout-1.jsonl", "saved.txt"])
+def test_nothing_of_a_codex_rollout_is_stored(tmp_path, capsys, name):
+    _write(tmp_path / "app" / "notes.md", f"{KEPT} " * 40)
+    _write(tmp_path / "app" / "logs" / name, codex_text())
+    stored = stored_text(_mine(tmp_path / "app", tmp_path))
+    assert KEPT.encode() in stored
+    assert STDOUT.encode() not in stored
+    assert "Session transcripts skipped: 1 " in capsys.readouterr().out
 
 
 def test_nothing_of_a_session_folder_is_stored(claude_root, tmp_path, capsys):
@@ -569,6 +620,23 @@ def test_a_folder_of_transcripts_is_a_dialogue_with_an_ai(claude_root, tmp_path,
         assert "Claude Code" in result["primary_platform"]
         assert "transcripts" in " ".join(result["evidence"])
     assert "Detected: Claude Code" in capsys.readouterr().out
+
+
+def test_a_folder_of_codex_sessions_is_named_as_codexs(tmp_path):
+    """And one that holds both is Claude Code's, which ``--mode convos`` reads as well."""
+    from mempalace.cli import _run_pass_zero
+
+    root = tmp_path / ".codex" / "sessions"
+    _write(root / "2026" / "12" / "01" / "rollout-1.jsonl", codex_text())
+
+    def platform():
+        result = _run_pass_zero(str(root), str(tmp_path / "palace"), None)["result"]
+        assert result["likely_ai_dialogue"] is True
+        return result["primary_platform"]
+
+    assert platform() == "Codex (OpenAI)"
+    _write(root / "a.jsonl", session_text())
+    assert platform() == "Claude Code (Anthropic)"
 
 
 def test_a_project_with_a_transcript_is_judged_by_its_own_files(project, tmp_path):

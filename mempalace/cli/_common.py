@@ -63,18 +63,21 @@ def _origin_sample_files(project_dir) -> list:
     return scan_for_detection(project_dir, max_files=_PASS_ZERO_MAX_FILES)
 
 
-def _holds_transcripts(project_dir, sampled) -> bool:
-    """Whether the folder's content is session transcripts (``capture.belongs_to_convos``).
+def _transcripts_platform(project_dir, sampled):
+    """The platform of the session transcripts that are the folder's content, or None
+    when they are not (``capture.belongs_to_convos``).
 
     ``sampled`` is what :func:`_origin_sample_files` gave: with a file to sample
     there is more in the folder than transcripts, and it need not be walked again.
     """
-    from ..capture import belongs_to_convos
+    from ..capture import CLAUDE_CODE, CODEX, belongs_to_convos, file_platform
     from ..miner import scan_project
 
     transcripts: list = []
     files = sampled or scan_project(str(project_dir), quiet=True, transcripts=transcripts)
-    return belongs_to_convos(project_dir, files, transcripts)
+    if not belongs_to_convos(project_dir, files, transcripts):
+        return None
+    return CODEX if {file_platform(path) for path in transcripts} == {CODEX} else CLAUDE_CODE
 
 
 def _gather_origin_samples(project_dir, files=None) -> list:
@@ -165,13 +168,14 @@ def _run_pass_zero(project_dir, palace_dir, llm_provider) -> dict:
 
     files = _origin_sample_files(project_dir)
     samples = _gather_origin_samples(project_dir, files=files)
-    if _holds_transcripts(project_dir, files):
+    platform = _transcripts_platform(project_dir, files)
+    if platform:
         # Known by the format. The transcripts are not among the samples: they
         # hold tool outputs, which are not the user's prose.
         result = CorpusOriginResult(
             likely_ai_dialogue=True,
             confidence=1.0,
-            primary_platform="Claude Code (Anthropic)",
+            primary_platform=platform,
             evidence=["the folder holds session transcripts"],
         )
     elif not samples:

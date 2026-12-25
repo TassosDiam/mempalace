@@ -7,10 +7,12 @@ harness's own bookkeeping. Only the conversation reader (``normalize.py``) knows
 which parts are the conversation, so a file recognized here is never read as
 plain text by the project miner or by ``init``.
 
-A transcript is recognized by the shape of its records, not by its name or
-folder, so a copy saved in a project is recognized too.
+A transcript of Claude Code or Codex is recognized by the shape of its records,
+not by its name or folder, so a copy saved in a project is recognized too.
 
 Public:
+    transcript_platform(text) -> str | None
+    file_platform(path) -> str | None
     is_transcript_text(text) -> bool
     is_transcript_file(path) -> bool
     is_claude_projects_folder(path) -> bool
@@ -24,10 +26,13 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import Optional
 
 from .fsio import decode_source, open_source_file
 
-# How much of a file ``is_transcript_file`` reads. A session names itself in its
+CLAUDE_CODE, CODEX = "Claude Code (Anthropic)", "Codex (OpenAI)"
+
+# How much of a file ``file_platform`` reads. A session names itself in its
 # first few records; a mine looks at the whole text again before it stores any.
 HEAD_BYTES = 1024 * 1024
 
@@ -36,7 +41,12 @@ TRANSCRIPT_EXTENSIONS = {".jsonl", ".json", ".txt", ".md"}
 
 # A field every record of a Claude Code transcript has at least one of.
 _ID_KEYS = ("sessionId", "agentId", "uuid", "parentUuid")
-_ID_FIELD = re.compile(rf'"(?:{"|".join(_ID_KEYS)})"\s*:\s*"[^"]')
+# The records of a Codex rollout the conversation reader knows (normalize._try_codex_jsonl).
+_CODEX_TYPES = ("session_meta", "event_msg", "response_item")
+# What a line of either has to hold; the line is parsed only then.
+_MARK = re.compile(
+    rf'"(?:{"|".join(_ID_KEYS)})"\s*:\s*"[^"]|"type"\s*:\s*"(?:{"|".join(_CODEX_TYPES)})"'
+)
 
 # A JSON object alone on the first line, and more after it.
 _STARTS_WITH_RECORD = re.compile(r"\s*\{[^\n]*\}[ \t\r]*\n\s*\S")
@@ -49,40 +59,46 @@ class TranscriptsFolderError(ValueError):
     """The project miner was pointed at the folder where session transcripts are kept."""
 
 
-def _is_transcript_record(line: str) -> bool:
+def _record_platform(line: str) -> Optional[str]:
     try:
         record = json.loads(line)
     except (ValueError, RecursionError):
-        return False
-    return (
-        isinstance(record, dict)
-        and isinstance(record.get("type"), str)
-        and any(isinstance(record.get(key), str) and record[key] for key in _ID_KEYS)
-    )
+        return None
+    if not isinstance(record, dict) or not isinstance(record.get("type"), str):
+        return None
+    if any(isinstance(record.get(key), str) and record[key] for key in _ID_KEYS):
+        return CLAUDE_CODE
+    if record["type"] in _CODEX_TYPES and isinstance(record.get("payload"), dict):
+        return CODEX
+    return None
 
 
-def is_transcript_text(text: str, *, jsonl: bool = False) -> bool:
-    """Whether ``text`` is a session transcript: JSON lines, one of them a typed
-    record with an id of Claude Code.
+def transcript_platform(text: str, *, jsonl: bool = False) -> Optional[str]:
+    """Whose session transcript ``text`` is, or None: JSON lines, one of them a
+    typed record with an id of Claude Code or a record of a Codex rollout.
 
     ``jsonl`` says the file's name promises JSON lines. Any other text has to
     begin with a JSON object on a line of its own, so a JSON document or a page
     that quotes a record is not taken for one.
     """
     if not jsonl and not _STARTS_WITH_RECORD.match(text):
-        return False
+        return None
     end = 0
-    while field := _ID_FIELD.search(text, end):
-        start = text.rfind("\n", end, field.start()) + 1 or end
-        end = text.find("\n", field.end())
+    while mark := _MARK.search(text, end):
+        start = text.rfind("\n", end, mark.start()) + 1 or end
+        end = text.find("\n", mark.end())
         end = len(text) if end < 0 else end
-        if _is_transcript_record(text[start:end]):
-            return True
-    return False
+        if platform := _record_platform(text[start:end]):
+            return platform
+    return None
 
 
-def is_transcript_file(path) -> bool:
-    """``is_transcript_text`` for the first ``HEAD_BYTES`` of a file.
+def is_transcript_text(text: str, *, jsonl: bool = False) -> bool:
+    return transcript_platform(text, jsonl=jsonl) is not None
+
+
+def file_platform(path) -> Optional[str]:
+    """``transcript_platform`` for the first ``HEAD_BYTES`` of a file.
 
     A file that cannot be read, or is no regular file, is not a transcript here;
     whoever reads it next reports it.
@@ -93,11 +109,15 @@ def is_transcript_file(path) -> bool:
         with os.fdopen(fd, "rb") as handle:
             raw = handle.read(1024)
             if not jsonl and raw.lstrip(b"\xef\xbb\xbf \t\r\n")[:1] not in (b"{", b""):
-                return False
+                return None
             raw += handle.read(HEAD_BYTES - len(raw))
     except OSError:
-        return False
-    return is_transcript_text(decode_source(raw, universal_newlines=True)[0], jsonl=jsonl)
+        return None
+    return transcript_platform(decode_source(raw, universal_newlines=True)[0], jsonl=jsonl)
+
+
+def is_transcript_file(path) -> bool:
+    return file_platform(path) is not None
 
 
 def _is_named_projects(path: Path) -> bool:
@@ -106,11 +126,11 @@ def _is_named_projects(path: Path) -> bool:
 
 def _is_project_slug(path: Path) -> bool:
     """A folder named as Claude Code names a project's (``/w/app`` is ``-w-app``)
-    that holds a transcript."""
+    that holds a transcript of its own."""
     if not path.name.startswith("-"):
         return False
     try:
-        return any(p.suffix == ".jsonl" and is_transcript_file(p) for p in path.iterdir())
+        return any(p.suffix == ".jsonl" and file_platform(p) == CLAUDE_CODE for p in path.iterdir())
     except OSError:
         return False
 
