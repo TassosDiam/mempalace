@@ -52,9 +52,10 @@ opt-in.
 | **PreCompact Hook** | `preCompact` — right before context compaction | Runs `mempalace mine` synchronously on the transcript before compaction summarises it. Drops a pending-save marker so the next stop forces a save followup. |
 
 **Two-layer capture:** the save and precompact hooks both mine the JSONL
-transcript directly into the palace (capturing verbatim tool output — Shell
-results, search findings, build errors). The save hook also nudges the AI
-to write structured drawers and a diary entry. Belt-and-suspenders.
+transcript, and the save hook also nudges the AI to write structured drawers
+and a diary entry. The first layer stores nothing yet with the default
+settings: MemPalace has no reader for Cursor's format, and a file of unknown
+format is stored, as it is, only with `convo.capture` set to `"all"`.
 
 ## Install — Cursor
 
@@ -325,8 +326,8 @@ mine --mode convos` captures the verbatim transcript on its own (because
 nudge is opt-in behind `MEMPAL_VERBOSE`.
 
 Cursor is different. Cursor's transcript format is **undocumented** and
-`normalize.py` has **no Cursor parser**, so the background mine is
-best-effort only and does not yet yield clean verbatim drawers. That makes
+`normalize.py` has **no Cursor parser**, so the background mine stores
+nothing with the default `convo.capture`, and raw JSON with `"all"`. That makes
 the `followup_message` — which drives the agent to file its own in-context
 verbatim quotes via `mempalace_add_drawer` / `mempalace_diary_write` — the
 **load-bearing verbatim-capture path** for Cursor. Turning it off by
@@ -351,8 +352,8 @@ default flips to silent to match Claude.
 - **Transcript file format is opaque.** Cursor does not document the
   schema of the file at `transcript_path`, and `mempalace/normalize.py`
   has no Cursor parser yet, so the background `mempalace mine --mode
-  convos` is **best-effort** for Cursor — it does not yet produce clean
-  verbatim conversation drawers. The `followup_message` is the
+  convos` counts the file as one of unknown format and does not store it,
+  unless `convo.capture` is `"all"`. The `followup_message` is the
   load-bearing capture path (see below). Adding a Cursor parser to
   `normalize.py` is tracked follow-up work; once it lands, the followup
   can default to silent like the Claude hook.

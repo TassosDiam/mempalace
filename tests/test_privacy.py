@@ -587,6 +587,8 @@ class TestConvoMinerPrivateUnits:
     @pytest.fixture(autouse=True)
     def _switch_on(self, monkeypatch):
         monkeypatch.delenv("MEMPALACE_REDACT_PRIVATE_SPANS", raising=False)
+        # Only then is the output of a tool stored, and read for tags.
+        monkeypatch.setenv("MEMPALACE_CONVO_CAPTURE", "all")
 
     @pytest.mark.parametrize(
         "inside",

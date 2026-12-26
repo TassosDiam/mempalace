@@ -47,7 +47,7 @@ chmod +x /absolute/path/to/hooks/mempal_precompact_hook.sh
 
 Both hooks now have **two-layer capture**:
 
-1. **Auto-mine**: Before blocking the AI, the hook runs the normalizer on the JSONL transcript and upserts chunks directly into the palace. This captures raw tool output (Bash results, search findings, build errors) that the AI would otherwise summarize away.
+1. **Auto-mine**: Before blocking the AI, the hook runs the normalizer on the JSONL transcript and upserts chunks directly into the palace. This captures the messages word for word, which the AI would otherwise summarize away. The output of tools (Bash results, search findings, build errors) is captured too with `convo.capture` set to `"all"` in `config.json`.
 
 2. **Updated reason messages**: The block reason now explicitly tells the AI to save tool output verbatim — not just topics and decisions.
 

@@ -22,6 +22,7 @@ from concurrent.futures import ProcessPoolExecutor
 from typing import Any, Counter, Dict, Iterable, Iterator, List, Optional, Sequence, TextIO
 
 from .. import redact, redact_gates
+from ..capture import Capture
 from ..config import MempalaceConfig
 from ..convo_miner import MIN_CHUNK_SIZE, chunk_exchanges, scan_convos
 from ..normalize import normalize_conversations_with_mtime, recording_transforms
@@ -46,6 +47,7 @@ class _Options:
     min_chunk_size: int
     spellcheck: bool
     redact_private: bool
+    capture: Capture
     samples: bool
     known: Optional[KnownSecrets]
 
@@ -75,13 +77,14 @@ def _options(samples: bool, known: Optional[KnownSecrets]) -> _Options:
         min_chunk_size=MIN_CHUNK_SIZE if explicit_min is None else explicit_min,
         spellcheck=config.convo_spellcheck,
         redact_private=bool(config.redact_private_spans),
+        capture=config.convo_capture,
         samples=samples,
         known=known,
     )
 
 
 def _joined(path: str, options: _Options, redact_private: bool) -> str:
-    with recording_transforms(spellcheck=options.spellcheck, redact_private=redact_private):
+    with recording_transforms(options.spellcheck, redact_private, options.capture):
         conversations, _ = normalize_conversations_with_mtime(path)
     return "\n\n".join(c for c in conversations if c)
 

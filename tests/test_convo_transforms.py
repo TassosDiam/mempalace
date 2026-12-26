@@ -71,7 +71,8 @@ def _mine(tmp_path, files):
     return {m["source_file"].rsplit("/", 1)[-1].rsplit("\\", 1)[-1]: m for m in rows["metadatas"]}
 
 
-def test_truncated_tool_output_is_stamped_on_the_drawers(tmp_path):
+def test_truncated_tool_output_is_stamped_on_the_drawers(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEMPALACE_CONVO_CAPTURE", "all")
     metas = _mine(tmp_path, {"long.jsonl": _bash_session(100), "short.jsonl": _bash_session(3)})
     assert "tool_result_truncate" in metas["long.jsonl"]["transforms"].split(",")
     assert "tool_result_truncate" not in metas["short.jsonl"].get("transforms", "").split(",")

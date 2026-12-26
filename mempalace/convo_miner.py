@@ -1094,6 +1094,15 @@ def _print_room_counts(room_counts) -> None:
             print(f"    {room:20} {count} drawers")
 
 
+def _print_not_stored(files_unknown: int, left_out: Counter) -> None:
+    """What ``convo.capture`` at "messages" left out, besides the output of tools."""
+    if files_unknown:
+        print(f"  Files of unknown format, not stored: {files_unknown}")
+    if left_out:
+        reasons = sorted(left_out.items(), key=lambda x: (-x[1], x[0]))
+        print(f"  Left out, not typed by you: {', '.join(f'{r} {n}' for r, n in reasons)}")
+
+
 def _yield_and_reopen(palace_path: str, collection, dry_run: bool):
     """Pass a file boundary, reopening the collection if requests ran in it.
 
@@ -1144,6 +1153,7 @@ def _mine_convos_impl(
     cfg_chunk_size = palace_config.chunk_size
     spellcheck = palace_config.convo_spellcheck
     redact_private = bool(getattr(palace_config, "redact_private_spans", True))
+    capture = palace_config.convo_capture
     # Only override convo_miner's MIN_CHUNK_SIZE when the user has set
     # min_chunk_size explicitly. min_chunk_size_explicit returns the
     # validated value or None — None keeps convo's lower 30-char floor
@@ -1203,6 +1213,8 @@ def _mine_convos_impl(
     files_skipped = 0
     files_failed: list = []
     files_processed = 0
+    files_unknown = 0
+    left_out: Counter = Counter()
     room_counts = defaultdict(int)
 
     for i, filepath in enumerate(files, 1):
@@ -1235,7 +1247,7 @@ def _mine_convos_impl(
 
             source_metadata: dict = {}
             with recording_transforms(
-                spellcheck=spellcheck, redact_private=redact_private
+                spellcheck=spellcheck, redact_private=redact_private, capture=capture
             ) as normalize_run:
                 normalized = _normalize_convo_conversations(
                     filepath,
@@ -1247,6 +1259,8 @@ def _mine_convos_impl(
                     dry_run,
                     source_metadata=source_metadata,
                 )
+            left_out.update(normalize_run.left_out)
+            files_unknown += normalize_run.unknown_format
             if normalized is None:
                 continue
             conversations, source_mtime = normalized
@@ -1358,6 +1372,7 @@ def _mine_convos_impl(
     print(f"  Files processed: {files_processed - files_skipped - len(files_failed)}")
     print_files_failed(files_failed)
     print(f"  Files skipped (already filed): {files_skipped}")
+    _print_not_stored(files_unknown, left_out)
     print(f"  Drawers filed: {total_drawers}")
     _print_room_counts(room_counts)
     print('\n  Next: mempalace search "what you\'re looking for"')

@@ -24,6 +24,7 @@ import json
 import os
 import re
 import secrets
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
@@ -32,11 +33,16 @@ from typing import Optional, Tuple
 
 from ._source_state import SourceChangedDuringReadError
 from .capture import (
+    ALL,
     ANTIGRAVITY,
     ANTIGRAVITY_USERS,
     CLAUDE_CODE,
     CODEX,
     PI,
+    Capture,
+    TypedRecords,
+    is_subagent_file,
+    is_users_answer,
     transcript_platform,
 )
 from .fsio import read_source_text
@@ -53,6 +59,9 @@ _SLACK_PROVENANCE_FOOTER = (
     "\n[source: slack-export | multi-party chat — speaker roles are positional, not verified]"
 )
 
+# What is stored of a conversation when nobody says: what the parser reads.
+_EVERYTHING = Capture(ALL)
+
 # The ``NormalizeRun`` of an open ``recording_transforms`` block; None (the
 # default) records nothing and keeps user turns as written.
 _NORMALIZE_RUN = ContextVar("_NORMALIZE_RUN", default=None)
@@ -63,6 +72,13 @@ def _record(transform: str) -> None:
     run = _NORMALIZE_RUN.get()
     if run is not None:
         run.applied.add(transform)
+
+
+def _messages_only() -> Optional[Capture]:
+    """The ``convo.capture`` of the open ``recording_transforms`` block when it stores messages
+    only, else None."""
+    run = _NORMALIZE_RUN.get()
+    return run.capture if run is not None and run.capture.messages_only else None
 
 
 def _hide_private_unit(text, kind):
@@ -314,10 +330,13 @@ def _split_conversations(content: str, filepath: str) -> list:
         normalized = _attempt(_SESSION_READERS[platform], content)
         return [normalized] if normalized else []
     session = platform == CLAUDE_CODE
+    # Which part of a record in an unknown format is the output of a tool, nobody can tell.
+    records = _messages_only() is not None and (platform or ext in (".json", ".jsonl"))
 
     # Already has > markers — pass through unchanged.
     lines = content.split("\n")
-    if not session and sum(1 for line in lines if line.strip().startswith(">")) >= 3:
+    quoted = sum(1 for line in lines if line.strip().startswith(">"))
+    if not session and not records and quoted >= 3:
         return [content]
 
     # Aider markdown is known by its filename, to avoid false positives. It
@@ -331,11 +350,17 @@ def _split_conversations(content: str, filepath: str) -> list:
     # format that injects system tags/hook chrome); other formats pass through
     # verbatim.
     if ext in (".json", ".jsonl") or content.strip()[:1] in ("{", "["):
-        split = _try_normalize_json_split(content, session=session)
+        subagent = session and _messages_only() is not None and is_subagent_file(filepath)
+        split = _try_normalize_json_split(content, session=session, subagent=subagent)
         if split:
             return split
 
-    return [] if session else [content]
+    if session:
+        return []
+    if records:
+        _NORMALIZE_RUN.get().unknown_format = True
+        return []
+    return [content]
 
 
 def _try_aider_md(content: str) -> Optional[str]:
@@ -394,15 +419,19 @@ def _attempt(parser, source):
     return result
 
 
-def _try_normalize_json_split(content: str, *, session: bool = False) -> Optional[list]:
+def _try_normalize_json_split(
+    content: str, *, session: bool = False, subagent: bool = False
+) -> Optional[list]:
     """Try all known JSON chat schemas, returning each conversation found as
     a separate list entry (bundle formats) or a single-element list.
 
     ``session`` says that ``content`` is a session of Claude Code, so one turn
-    is enough: nothing has to tell it from another format any more.
+    is enough: nothing has to tell it from another format any more. ``subagent``
+    says that it is one of a subagent.
     """
 
-    normalized = _attempt(partial(_try_claude_code_jsonl, fewest=1 if session else 2), content)
+    claude_code = partial(_try_claude_code_jsonl, fewest=1 if session else 2, subagent=subagent)
+    normalized = _attempt(claude_code, content)
     if normalized:
         return [normalized]
 
@@ -458,11 +487,19 @@ def _try_normalize_json_split(content: str, *, session: bool = False) -> Optiona
     return None
 
 
-def _try_claude_code_jsonl(content: str, *, fewest: int = 2) -> Optional[str]:
-    """Claude Code JSONL sessions of at least ``fewest`` turns."""
+def _try_claude_code_jsonl(
+    content: str, *, fewest: int = 2, subagent: bool = False
+) -> Optional[str]:
+    """Claude Code JSONL sessions of at least ``fewest`` turns.
+
+    With ``convo.capture`` at "messages", ``TypedRecords`` first takes out of the
+    records what the user did not type; ``subagent`` is for it.
+    """
     lines = [line.strip() for line in content.strip().split("\n") if line.strip()]
     messages = []
     tool_use_map = {}  # tool_use_id → tool_name
+    capture, left_out = _messages_only(), Counter()
+    typed = capture and TypedRecords(capture, left_out, subagent=subagent)
 
     for line in lines:
         try:
@@ -471,6 +508,10 @@ def _try_claude_code_jsonl(content: str, *, fewest: int = 2) -> Optional[str]:
             continue
         if not isinstance(entry, dict):
             continue
+        if typed is not None:
+            entry = typed.take(entry)
+            if entry is None:
+                continue
         msg_type = entry.get("type", "")
         # system, summary and other entries carry session bookkeeping and UI
         # chrome rather than conversation, so skipping them is not recorded.
@@ -507,6 +548,10 @@ def _try_claude_code_jsonl(content: str, *, fewest: int = 2) -> Optional[str]:
                     messages[-1] = (prev_role, prev_text + "\n" + text)
                 elif not is_tool_only:
                     messages.append(("user", text))
+                elif capture is not None:
+                    # What is left of a result here was asked for, so no reply open to add
+                    # it to is no reason to lose it: a queued prompt can stand between.
+                    messages.append(("assistant", text))
                 else:
                     _record("tool_result_omitted")
         elif msg_type == "assistant":
@@ -522,6 +567,8 @@ def _try_claude_code_jsonl(content: str, *, fewest: int = 2) -> Optional[str]:
                 else:
                     messages.append(("assistant", text))
 
+    if left_out and (len(messages) >= fewest or fewest == 1):
+        _NORMALIZE_RUN.get().left_out.update(left_out)
     if len(messages) >= fewest:
         return _messages_to_transcript(messages, hidden=True)
     return None
@@ -1063,6 +1110,12 @@ def _claude_conversation(chat_msgs) -> Optional[str]:
     return None
 
 
+def _has_tool_result(content) -> bool:
+    return isinstance(content, list) and any(
+        isinstance(block, dict) and block.get("type") == "tool_result" for block in content
+    )
+
+
 def _collect_claude_messages(items) -> list:
     """Extract (role, text) pairs from a Claude.ai message list.
 
@@ -1075,7 +1128,10 @@ def _collect_claude_messages(items) -> list:
         if not isinstance(item, dict):
             continue
         role = item.get("role") or item.get("sender", "")
-        text = _extract_content(item.get("content", "")) or (item.get("text") or "").strip()
+        content = item.get("content", "")
+        text = _extract_content(content)
+        if not text and not (_messages_only() and _has_tool_result(content)):
+            text = (item.get("text") or "").strip()
         if not text:
             continue
         if role in ("user", "human"):
@@ -1280,7 +1336,8 @@ def _try_continue_json(data) -> Optional[str]:
     Sessions contain a ``history`` array of ``{role, content}`` message objects,
     plus optional metadata (``title``, ``sessionId``, ``dateCreated``).
     System messages are skipped.  Tool-call messages (role ``tool``) are
-    formatted inline when they contain text content.
+    formatted inline when they contain text content, and left out when only
+    messages are stored.
     """
     if not isinstance(data, dict) or "history" not in data:
         return None
@@ -1313,6 +1370,9 @@ def _try_continue_json(data) -> Optional[str]:
             continue
 
         if not text:
+            continue
+        if role == "tool" and _messages_only():
+            _record("tool_result_omitted")
             continue
         # Before a tool message joins the assistant turn.
         text, before, after = _hide_private_unit(text, "t" if role == "tool" else "m")
@@ -1364,7 +1424,8 @@ def _extract_content(content, tool_use_map: dict = None) -> str:
                     tid = item.get("tool_use_id", "")
                     tname = (tool_use_map or {}).get(tid, "Unknown")
                     result_content = item.get("content", "")
-                    formatted = _format_tool_result(result_content, tname)
+                    is_error = item.get("is_error") is True
+                    formatted = _format_tool_result(result_content, tname, is_error)
                     if formatted:
                         parts.append(formatted)
                 else:
@@ -1420,7 +1481,13 @@ def _format_tool_use(block: dict) -> str:
         _note_input_left_out(inp, ("file_path",))
         return f"[{name} {path}]"
 
-    # Unknown tool — serialize input, truncate
+    # Unknown tool — what it was given can hold anything, a file or the answer of another tool
+    if _messages_only():
+        if inp:
+            _record("conversations.tool_input_summarize")
+        return f"[{name}]"
+
+    # Serialize input, truncate
     summary, before, after = _hide_private_unit(json.dumps(inp, separators=(",", ":")), "t")
     if len(summary) > 200:
         _record("conversations.tool_input_summarize")
@@ -1445,12 +1512,13 @@ def _record_truncation() -> None:
     _record("synthesized_marker")
 
 
-def _format_tool_result(content, tool_name: str) -> str:
+def _format_tool_result(content, tool_name: str, is_error: bool = False) -> str:
     """Format a tool_result based on the originating tool's type.
 
     Args:
         content: Result text (str) or list of content blocks (list of dicts).
         tool_name: Name of the tool that produced this result.
+        is_error: Whether the result is marked as an error.
 
     Returns:
         Formatted string prefixed with ``→ ``, or empty string if omitted.
@@ -1473,6 +1541,16 @@ def _format_tool_result(content, tool_name: str) -> str:
     text = text.strip()
     if not text:
         return ""
+
+    # Only messages are stored: a result is one when the user gave it, and then it stays whole.
+    capture = _messages_only()
+    if capture is not None:
+        if is_users_answer(tool_name, text, is_error):
+            text, before, after = _hide_private_unit(text, "t")
+            return f"{before}→ {text}{after}"
+        if not capture.keeps_output(tool_name):
+            _record("tool_result_omitted")
+            return ""
 
     # Read/Edit/Write — omit result (content is in palace or git)
     if tool_name in ("Read", "Edit", "Write"):
@@ -1525,12 +1603,20 @@ def _cut_tool_result(text: str, tool_name: str) -> str:
 class NormalizeRun:
     """What one file's parse inside ``recording_transforms`` did: the RFC 002
     transformations it applied (``applied``) and the codec its bytes decoded
-    with (``encoding``)."""
+    with (``encoding``). When ``capture`` stores messages only, also how many
+    records or blocks were left out as not typed by the user, by reason
+    (``left_out``), and whether the file was, as one of a format no parser
+    knows (``unknown_format``)."""
 
-    def __init__(self, spellcheck: bool, redact_private: bool = False):
+    def __init__(
+        self, spellcheck: bool, redact_private: bool = False, capture: Capture = _EVERYTHING
+    ):
         self.spellcheck = spellcheck
         self.redact_private = redact_private
+        self.capture = capture
         self.applied: set = set()
+        self.left_out: Counter = Counter()
+        self.unknown_format = False
         self.encoding = "utf-8"
         self._half_pair = ""  # what every mark of this run starts with, once there is one
 
@@ -1559,7 +1645,9 @@ class NormalizeRun:
 
 
 @contextmanager
-def recording_transforms(spellcheck: bool = False, redact_private: bool = False):
+def recording_transforms(
+    spellcheck: bool = False, redact_private: bool = False, capture: Capture = _EVERYTHING
+):
     """Record the transformations applied to conversations parsed inside this
     block, and spell-correct their user messages when ``spellcheck`` is on.
 
@@ -1567,9 +1655,11 @@ def recording_transforms(spellcheck: bool = False, redact_private: bool = False)
     tool call or tool output at a time, where each one's end is still known,
     and a pair left in two of them hides what lies between.
 
+    ``capture`` is what to keep of a conversation (``MempalaceConfig.convo_capture``).
+
     Yields a ``NormalizeRun``. Turns are kept as written otherwise.
     """
-    run = NormalizeRun(spellcheck, redact_private)
+    run = NormalizeRun(spellcheck, redact_private, capture)
     token = _NORMALIZE_RUN.set(run)
     try:
         yield run

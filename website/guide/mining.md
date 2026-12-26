@@ -56,6 +56,38 @@ Supports five chat formats automatically:
 
 A session of Claude Code, Codex, Antigravity or Pi is never stored as the JSON it is written in, which holds every tool output whole. Only its conversation is, also when that is a single message; a session without one stores nothing. Neither does a Codex session of a sub-agent. A Codex session in a form this version cannot read is reported and tried again at the next run.
 
+### What Is Stored
+
+By default a conversation is stored as its messages: what you wrote and what the assistant answered, without the output of tools. Command output, file contents and API answers are where a session holds things nobody meant to keep.
+
+| Part of a session | Stored |
+|---|---|
+| Your messages, also those typed while the assistant was working, and the assistant's text | yes |
+| Your answers to questions and plans, and your words when you turn a tool call down | yes, whole |
+| A `Bash` command, up to 200 characters; the path of `Read`, `Edit` and `Write`; the pattern of `Grep` and `Glob` | one line |
+| A call to any other tool | its name |
+| The output of tools, and of commands typed with `!` or `/` | no |
+| Sub-agents (`--include-subagents` alone does not add them) | no |
+| What Claude Code or an IDE adds to your messages: reminders, selected lines, opened files, notifications of tasks, summaries, messages of other sessions | no |
+
+A `.json` or `.jsonl` file in a format MemPalace does not know, a Gemini CLI or Cursor session for example, is not stored either, since nobody can tell which part of it is the output of a tool. The summary of the run counts these files, and what was left out of your messages by reason.
+
+The settings are in `~/.mempalace/config.json`:
+
+```json
+{
+  "convo": {
+    "capture": "messages",
+    "keep_tool_output": ["Agent"]
+  }
+}
+```
+
+- `capture`: `"messages"`, or `"all"` to store the output of tools too (shortened) and files of unknown format as they are. `MEMPALACE_CONVO_CAPTURE` wins over it. Any other value is taken as `"messages"`, with a warning.
+- `keep_tool_output`: tools whose output is stored with `"messages"` too, by the name the session has for them. `"Agent"` also brings back the messages of sub-agents, and with `--include-subagents` their own files.
+
+A change applies to files mined from then on: a file that did not change is not read again, and what is already stored stays. `mempalace sweep`, the Hermes provider and what an agent stores itself through MCP do not follow this setting yet.
+
 ### General Extraction
 
 Auto-classifies conversation content into five memory types:

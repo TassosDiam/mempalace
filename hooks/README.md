@@ -25,11 +25,11 @@ the interpreter, so keep the four scripts together.
 
 | Hook | When It Fires | What Happens |
 |------|--------------|-------------|
-| **Save Hook** | Every 15 human messages | Auto-mines transcript (tool output included), then blocks the AI to save topics/decisions/quotes |
+| **Save Hook** | Every 15 human messages | Auto-mines the messages of the transcript, then blocks the AI to save topics/decisions/quotes |
 | **SessionEnd Hook** | Clean session exit | Backgrounds a final transcript mine (when a transcript exists) so short sessions aren't lost; returns immediately so teardown is never delayed. A lightweight diary checkpoint is written in the detached child. |
 | **PreCompact Hook** | Right before context compaction | Auto-mines transcript, then emergency save — forces the AI to save EVERYTHING before losing context |
 
-**Two-layer capture:** Hooks auto-mine the JSONL transcript directly into the palace (capturing raw tool output — Bash results, search findings, build errors). They also block the AI with a reason message telling it to save verbatim tool output and key context. Belt and suspenders — tool output gets stored even if the AI summarizes instead of quoting.
+**Two-layer capture:** Hooks auto-mine the JSONL transcript directly into the palace: the messages, without the output of tools unless `convo.capture` is `"all"` in `config.json`. They also block the AI with a reason message telling it to save verbatim quotes and key context.
 
 ## Install — Claude Code
 

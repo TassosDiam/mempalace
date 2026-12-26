@@ -20,6 +20,7 @@ from pathlib import Path
 from . import fsio, paths
 from ._env import env_flag, env_float, env_int, env_str, parse_bool, parse_number
 from ._once import first_time
+from .capture import ALL, MESSAGES, Capture
 from .secret_env import read_secret_env
 from .write_routing import (
     ResolvedWriteRoutingPolicy,
@@ -516,6 +517,12 @@ def _json_type_name(value) -> str:
     return type(value).__name__
 
 
+def _warn_unknown_once(source: str, value, expected: str) -> None:
+    shown = repr(value)
+    if first_time("config", "unknown", source, shown):
+        logger.warning("%s is %s, not %s", source, shown[:40], expected)
+
+
 def _warn_unusable_config_once(config_file: Path, problem: str) -> None:
     """Say on stderr that ``config_file`` is being ignored, once per process.
 
@@ -987,6 +994,35 @@ class MempalaceConfig:
         convo = self._file_config.get("convo")
         value = convo.get("spellcheck", False) if isinstance(convo, dict) else False
         return parse_bool(value) is True
+
+    @property
+    def convo_capture(self) -> Capture:
+        """What the conversation miner stores: the messages only, unless told otherwise.
+
+        ``convo.capture`` is ``"messages"`` or ``"all"``, which adds the output of tools;
+        ``MEMPALACE_CONVO_CAPTURE`` wins over it. ``convo.keep_tool_output`` lists the tools
+        whose output is stored with ``"messages"`` too. A value that is neither stores less,
+        not more, with one warning.
+        """
+        convo = self._file_config.get("convo")
+        convo = convo if isinstance(convo, dict) else {}
+        source, mode = "MEMPALACE_CONVO_CAPTURE", env_str("MEMPALACE_CONVO_CAPTURE")
+        if mode is None:
+            source, mode = "convo.capture", convo.get("capture")
+        if mode is None:
+            mode = MESSAGES
+        elif mode not in (MESSAGES, ALL):
+            _warn_unknown_once(source, mode, f'"{MESSAGES}" or "{ALL}"; only messages are stored')
+            mode = MESSAGES
+        tools = convo.get("keep_tool_output")
+        if tools is None:
+            tools = []
+        elif not isinstance(tools, list) or not all(isinstance(t, str) and t for t in tools):
+            _warn_unknown_once(
+                "convo.keep_tool_output", tools, "a list of tool names; it is ignored"
+            )
+            tools = []
+        return Capture(mode, frozenset(tools))
 
     @property
     def redact_private_spans(self) -> bool:

@@ -1,5 +1,5 @@
 """
-capture.py — Which files are AI session transcripts, and where Claude Code keeps them.
+capture.py — Which files are AI session transcripts, and what of one is stored.
 
 A session transcript is not a document: each line is a record, and next to the
 conversation it holds every tool output whole, the files the agent read and the
@@ -11,7 +11,15 @@ A transcript of Claude Code, Codex, Gemini CLI, Antigravity or Pi is recognized 
 the shape of its records, not by its name or folder, so a copy saved in a project is
 recognized too.
 
+What is stored of a conversation is the setting ``convo.capture`` (:class:`Capture`):
+"messages", what the user wrote and the assistant answered, or "all", with the output
+of tools too. :class:`TypedRecords` tells what a user typed from what a harness wrote
+in a record of the user's.
+
 Public:
+    Capture(mode, keep_tool_output)
+    TypedRecords(capture, left_out).take(record) -> dict | None
+    is_subagent_file(path) -> bool
     transcript_platform(text) -> str | None
     file_platform(path) -> str | None
     is_transcript_text(text) -> bool
@@ -28,8 +36,11 @@ from __future__ import annotations
 import json
 import os
 import re
+from bisect import bisect_left
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional, Tuple
 
 from .fsio import decode_source, open_source_file
 
@@ -74,6 +85,28 @@ _SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNO
 _SESSION_SUBFOLDERS = {"tool-results", "subagents"}
 # The folder Antigravity keeps for itself in the one of a conversation. Its ``logs/`` has the transcript.
 _ANTIGRAVITY_FOLDER = ".system_generated"
+
+MESSAGES, ALL = "messages", "all"
+# Tools whose result is what the user answered.
+_ANSWERS = ("AskUserQuestion", "ExitPlanMode")
+# How a result begins when the user turned the call down; what they wrote then follows.
+_REFUSED = "The user doesn't want to proceed with this tool use"
+# The tool that starts a subagent, by its name today and its older one.
+_SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
+
+# A text of a user record that begins with one of these is all the harness's: the output of a
+# command typed with "!" or "/", or news of a background task.
+_NOT_TYPED = re.compile(
+    r"\s*<(bash-stdout|bash-stderr|local-command-stdout|local-command-stderr|task-notification)[\s>]"
+)
+_NOTIFICATION = "task-notification"
+_PASTED = "pasted_content"
+# Blocks the harness or an IDE puts before or after what was typed, and the one for pasted text.
+_BLOCKS = f"system-reminder|ide_selection|ide_opened_file|{_PASTED}"
+_OPENING = re.compile(rf"<({_BLOCKS})((?:\s[^<>\n]*)?)>")
+_CLOSING = re.compile(rf"</({_BLOCKS})((?:\s[^<>\n]*)?)>")
+_REST_OF_LINE = re.compile(r"(?:[ \t]*\n)?")
+_KIND_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,39}")
 
 
 class TranscriptsFolderError(ValueError):
@@ -202,6 +235,11 @@ def in_claude_projects(path) -> bool:
     )
 
 
+def is_subagent_file(path) -> bool:
+    """Whether ``path`` is a transcript Claude Code keeps for a subagent of a session."""
+    return any(p.name.lower() == "subagents" and in_claude_projects(p) for p in Path(path).parents)
+
+
 def _is_gemini_project(path: Path) -> bool:
     """The folder Gemini CLI keeps for a project: ``~/.gemini/tmp/<name>``, or a copy
     of it with a session in ``chats/``."""
@@ -266,3 +304,179 @@ def belongs_to_convos(path, files, transcripts) -> bool:
     folder, or transcripts are all it has. ``files`` and ``transcripts`` are what
     ``miner.scan_project`` took and left out."""
     return in_claude_projects(path) or bool(transcripts and not files)
+
+
+@dataclass(frozen=True)
+class Capture:
+    """What of a conversation is stored: ``convo.capture`` and ``convo.keep_tool_output``."""
+
+    mode: str = MESSAGES
+    keep_tool_output: frozenset = frozenset()
+
+    @property
+    def messages_only(self) -> bool:
+        return self.mode != ALL
+
+    def keeps_output(self, tool: str) -> bool:
+        """Whether the output of ``tool`` is stored, shortened as in "all"."""
+        if not self.messages_only or tool in self.keep_tool_output:
+            return True
+        return tool in _SUBAGENT_TOOLS and self.keeps_subagents
+
+    @property
+    def keeps_subagents(self) -> bool:
+        """What a subagent said is the output of the tool that started it."""
+        return not self.messages_only or not _SUBAGENT_TOOLS.isdisjoint(self.keep_tool_output)
+
+
+def is_users_answer(tool: str, text: str, is_error: bool) -> bool:
+    """Whether the result of a tool holds the user's own words: the answer to a question or to a
+    plan, or a refusal. Only a result marked as an error is one; the output of a command can
+    quote the same words."""
+    return tool in _ANSWERS or (is_error and text.startswith(_REFUSED))
+
+
+def _cut_blocks(text: str) -> Tuple[str, List[str]]:
+    """``text`` without the blocks a harness put in it, and the name of each one cut.
+
+    A block begins at the start of the text or of a line, and ends at its closing tag, also past
+    blank lines. A tag that is never closed cuts nothing. Text the user pasted is left as it is.
+    """
+    closing: dict = {}
+    for tag in _CLOSING.finditer(text):
+        closing.setdefault(tag.groups(), []).append(tag.span())
+    kept, names = [], []
+    done = pos = 0
+    line_start = len(text) - len(text.lstrip())
+    while closing and (tag := _OPENING.search(text, pos)):
+        name, attributes = tag.groups()
+        pos = tag.end()
+        # The closing tag of pasted text repeats the attributes, so a quoted one is not taken for it.
+        spans = closing.get((name, attributes if name == _PASTED else ""), [])
+        nearest = bisect_left(spans, (pos, pos))
+        if nearest == len(spans):
+            continue
+        end = spans[nearest][1]
+        if name == _PASTED:
+            pos = end
+        elif tag.start() == line_start or text[tag.start() - 1] == "\n":
+            kept.append(text[done : tag.start()])
+            names.append(name)
+            done = pos = line_start = _REST_OF_LINE.match(text, end).end()
+    return "".join((*kept, text[done:])), names
+
+
+class TypedRecords:
+    """Tells the messages in the records of a Claude Code session from what the harness wrote.
+
+    ``take`` gives a record with the user's text only, or None when nothing of it is a message.
+    Records go in in the order of the file: a prompt typed while the assistant was working can be
+    there twice, as an attachment and as a message, and counts once. What was left out is counted
+    in ``left_out`` by reason. ``subagent`` says that the whole file is one of a subagent.
+    """
+
+    def __init__(self, capture: Capture, left_out: Counter, *, subagent: bool = False):
+        self._capture, self._left_out, self._subagent = capture, left_out, subagent
+        self._queued: List[str] = []  # since the last message, and not yet seen as one
+        self._last = ""  # the last message, until a queued prompt repeats it
+
+    def take(self, record: dict) -> Optional[dict]:
+        kind, queued = record.get("type"), False
+        if kind == "attachment":
+            attachment = record.get("attachment")
+            if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
+                return None
+            if attachment.get("commandMode") != "prompt":
+                return None
+            record, kind, queued = _as_message(record, attachment), "user", True
+        message = record.get("message")
+        if kind not in ("user", "human", "assistant") or not isinstance(message, dict):
+            return None
+        if (self._subagent or record.get("isSidechain")) and not self._capture.keeps_subagents:
+            self._left_out["subagent"] += 1
+            return None
+        if kind == "assistant":
+            return record
+        content = message.get("content")
+        blocks = content if isinstance(content, list) else [content]
+        blocks = self._typed(blocks, _harness_reason(record))
+        if self._said_twice("\n".join(filter(None, map(_text_of, blocks))).strip(), queued):
+            blocks = [block for block in blocks if _text_of(block) is None]
+        if not blocks:
+            return None
+        return {**record, "message": {**message, "content": blocks}}
+
+    def _typed(self, blocks: list, reason: Optional[str]) -> list:
+        """``blocks`` with only what was typed in their text. The results of tools stay: whether
+        one is stored depends on the tool, not on who wrote the record."""
+        if reason is not None:
+            results = [b for b in blocks if isinstance(b, dict) and b.get("type") == "tool_result"]
+            if len(results) < len(blocks):
+                self._left_out[reason] += 1
+            return results
+        typed = []
+        for block in blocks:
+            text = _text_of(block)
+            if text is not None:
+                text = self._typed_text(text)
+                if not text.strip():
+                    continue
+                block = {**block, "text": text} if isinstance(block, dict) else text
+            typed.append(block)
+        return typed
+
+    def _typed_text(self, text: str) -> str:
+        harness = _NOT_TYPED.match(text)
+        if harness is None:
+            text, names = _cut_blocks(text)
+            self._left_out.update(f"<{name}>" for name in names)
+            harness = _NOT_TYPED.match(text)
+        if harness is None:
+            return text
+        notification = harness.group(1) == _NOTIFICATION
+        self._left_out[_NOTIFICATION if notification else "shell output"] += 1
+        return ""
+
+    def _said_twice(self, text: str, queued: bool) -> bool:
+        """Whether ``text`` is the other copy of a message already taken. Only the same words with
+        no other message between are: a short answer can be given twice."""
+        if not text:
+            return False
+        if queued:
+            if text == self._last:
+                self._last = ""
+                return True
+            self._queued.append(text)
+            return False
+        if text in self._queued:
+            self._queued.remove(text)
+            return True
+        self._queued, self._last = [], text
+        return False
+
+
+def _text_of(block) -> Optional[str]:
+    """The text of a block of a message, or None for a block of another kind."""
+    if isinstance(block, dict):
+        block = block.get("text") if block.get("type", "text") == "text" else None
+    return block if isinstance(block, str) else None
+
+
+def _as_message(record: dict, attachment: dict) -> dict:
+    """A prompt that waited for the assistant to finish, as the record of a message."""
+    message = {"role": "user", "content": attachment.get("prompt")}
+    marks = {key: attachment.get(key) or record.get(key) for key in ("isMeta", "origin")}
+    return {**record, **marks, "type": "user", "message": message}
+
+
+def _harness_reason(record: dict) -> Optional[str]:
+    """Why the text of a user record is not the user's, or None when it is."""
+    if record.get("isCompactSummary"):
+        return "compact summary"
+    origin = record.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else origin
+    if kind and kind != "human":
+        # Named, so that a kind this version has not met shows the first time.
+        named = isinstance(kind, str) and _KIND_NAME.fullmatch(kind)
+        return f"origin {kind if named else 'unknown'}"
+    return "isMeta" if record.get("isMeta") else None

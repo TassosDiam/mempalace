@@ -176,7 +176,8 @@ def _make_env(tmp_path: Path, monkeypatch, *, redact: bool) -> SweepEnv:
     inputs = tmp_path / "inputs"
     inputs.mkdir()
 
-    settings = {"palace_path": str(palace)}
+    # With the output of tools, so the detector meets every secret a transcript can hold.
+    settings = {"palace_path": str(palace), "convo": {"capture": "all"}}
     if not redact:
         settings["redact_secrets"] = False
     (config_dir / "config.json").write_text(json.dumps(settings), encoding="utf-8")
