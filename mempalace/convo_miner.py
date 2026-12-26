@@ -20,6 +20,7 @@ from typing import Optional
 
 from ._source_state import source_fingerprint
 from .backends import PalaceNotFoundError
+from .capture import is_antigravity_logs, is_beside_antigravity_logs
 from .entities import entities_metadata
 from .fsio import encoding_metadata, open_source_file
 from .ids import (
@@ -636,6 +637,9 @@ def scan_convos(convo_dir: str, include_subagents: bool = False) -> list:
     The match is case-insensitive on the directory name only (``subagents``
     or ``Subagents``), so directories like ``mysubagents`` or
     ``subagentsbackup`` are not affected.
+
+    Of what Antigravity keeps for a conversation only the uncut log is taken,
+    unless a file or folder of the rest is asked for by name.
     """
     # A direct conversation file is a valid source. For a file, feed only
     # its basename through the existing directory validation loop.
@@ -650,11 +654,17 @@ def scan_convos(convo_dir: str, include_subagents: bool = False) -> list:
         dirs[:] = [
             d
             for d in dirs
-            if d not in CONVO_SKIP_DIRS and (include_subagents or d.lower() != "subagents")
+            if d not in CONVO_SKIP_DIRS
+            and (include_subagents or d.lower() != "subagents")
+            and not is_beside_antigravity_logs(os.path.join(root, d))
         ]
+        # Antigravity writes each log twice, once with its long texts cut.
+        cut_copy = "transcript_full.jsonl" in filenames and is_antigravity_logs(root)
         for filename in filenames:
             # MemPalace's own files: ``init`` writes them into the folder it then offers to mine.
             if filename.endswith(".meta.json") or filename in MEMPALACE_PROJECT_FILES:
+                continue
+            if cut_copy and filename == "transcript.jsonl":
                 continue
             # Claude Code session artifacts, not conversations (workflow state, classifier dumps)
             if filename == "auto-mode-classifier-error.txt" or (
@@ -728,8 +738,9 @@ def _extract_authored_at(filepath):
     """Most-recent message timestamp in a transcript, used as the drawer's authored date.
 
     Both Claude Code and Codex JSONL transcripts carry a top-level ISO-8601
-    ``timestamp`` on each line. We take the max so ``authored_at`` reflects when the
-    content was actually written, independent of when it was mined (``filed_at``).
+    ``timestamp`` on each line, Antigravity a ``created_at``. We take the max so
+    ``authored_at`` reflects when the content was actually written, independent of
+    when it was mined (``filed_at``).
     This restores chronology: a session from days ago keeps its real date even when
     re-mined today, instead of every drawer collapsing to ingest time. Returns None
     for formats without per-line timestamps (e.g. plain ``.md``).
@@ -746,7 +757,8 @@ def _extract_authored_at(filepath):
                 if not line:
                     continue
                 try:
-                    ts = json.loads(line).get("timestamp")
+                    record = json.loads(line)
+                    ts = record.get("timestamp") or record.get("created_at")
                 except (ValueError, TypeError, AttributeError):
                     continue
                 instant = parse_timestamp(ts)

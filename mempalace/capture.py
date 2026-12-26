@@ -7,8 +7,8 @@ harness's own bookkeeping. Only the conversation reader (``normalize.py``) knows
 which parts are the conversation, so a file recognized here is never read as
 plain text by the project miner or by ``init``.
 
-A transcript of Claude Code, Codex, Gemini CLI or Pi is recognized by the shape
-of its records, not by its name or folder, so a copy saved in a project is
+A transcript of Claude Code, Codex, Gemini CLI, Antigravity or Pi is recognized by
+the shape of its records, not by its name or folder, so a copy saved in a project is
 recognized too.
 
 Public:
@@ -19,6 +19,8 @@ Public:
     is_claude_projects_folder(path) -> bool
     in_claude_projects(path) -> bool
     is_session_folder(path) -> bool
+    is_antigravity_logs(path) -> bool
+    is_beside_antigravity_logs(path) -> bool
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from .fsio import decode_source, open_source_file
 
 CLAUDE_CODE, CODEX = "Claude Code (Anthropic)", "Codex (OpenAI)"
 GEMINI, PI = "Gemini CLI (Google)", "Pi"
+ANTIGRAVITY = "Antigravity (Google)"
 
 # How much of a file ``file_platform`` reads. A session names itself in its
 # first few records; a mine looks at the whole text again before it stores any.
@@ -49,9 +52,15 @@ _CODEX_TYPES = ("session_meta", "event_msg", "response_item")
 # writes one with no type, known by _GEMINI_KEYS.
 _GEMINI_TYPE = "session_metadata"
 _GEMINI_KEYS = ("sessionId", "projectHash")
+# What every step in the log of Antigravity has, and who can be the source of one.
+_STEP_KEYS = ("source", "type", "status")
+ANTIGRAVITY_USERS = ("USER_EXPLICIT", "USER_IMPLICIT")
+_STEP_SOURCES = (*ANTIGRAVITY_USERS, "MODEL", "SYSTEM", "SYSTEM_SDK")
 _TYPES = "|".join((*_CODEX_TYPES, _GEMINI_TYPE, "session"))
 # What a line of any of them has to hold; the line is parsed only then.
-_MARK = re.compile(rf'"(?:{"|".join(_ID_KEYS)})"\s*:\s*"[^"]|"type"\s*:\s*"(?:{_TYPES})"')
+_MARK = re.compile(
+    rf'"(?:{"|".join(_ID_KEYS)})"\s*:\s*"[^"]|"type"\s*:\s*"(?:{_TYPES})"|"step_index"\s*:\s*\d'
+)
 
 # The fields at the start of a JSON object, up to its first list or inner object. Older versions of
 # Gemini CLI wrote a session as one document, with both keys there.
@@ -63,6 +72,8 @@ _STARTS_WITH_RECORD = re.compile(r"\s*\{[^\n]*\}[ \t\r]*\n\s*\S")
 
 _SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 _SESSION_SUBFOLDERS = {"tool-results", "subagents"}
+# The folder Antigravity keeps for itself in the one of a conversation. Its ``logs/`` has the transcript.
+_ANTIGRAVITY_FOLDER = ".system_generated"
 
 
 class TranscriptsFolderError(ValueError):
@@ -85,6 +96,8 @@ def _record_platform(line: str) -> Optional[str]:
         return GEMINI
     if not isinstance(kind, str):
         return None
+    if "step_index" in record and all(map(named, _STEP_KEYS)):
+        return ANTIGRAVITY if record["source"] in _STEP_SOURCES else None
     if any(map(named, _ID_KEYS)):
         return CLAUDE_CODE
     if kind in _CODEX_TYPES and isinstance(record.get("payload"), dict):
@@ -203,13 +216,33 @@ def _is_gemini_project(path: Path) -> bool:
         return False
 
 
+def is_antigravity_logs(path) -> bool:
+    """Whether ``path`` is the folder where Antigravity logs a conversation
+    (``brain/<id>/.system_generated/logs``). ``transcript.jsonl`` there has long
+    texts cut and names them in ``truncated_fields``; ``transcript_full.jsonl`` is
+    the same log uncut."""
+    path = Path(path)
+    return path.name == "logs" and path.parent.name == _ANTIGRAVITY_FOLDER
+
+
+def is_beside_antigravity_logs(path) -> bool:
+    """Whether ``path`` is one of the other folders kept with those logs: the outputs of
+    the tools, notices, logs of tasks, and in ``logs/chunks`` a second copy of the logs."""
+    path = Path(path)
+    if path.parent.name == _ANTIGRAVITY_FOLDER:
+        return not is_antigravity_logs(path)
+    return path.name == "chunks" and is_antigravity_logs(path.parent)
+
+
 def is_session_folder(path) -> bool:
     """Whether ``path`` is a folder an agent keeps beside its transcripts. Claude Code
     has one per session: tool outputs too long for it, transcripts of subagents, the
-    state of workflows. Gemini CLI has ``tool-outputs/`` for all sessions of a project.
-    None of it is a document of the user's.
+    state of workflows. Gemini CLI has ``tool-outputs/`` for all sessions of a project,
+    Antigravity a few in ``.system_generated/``. None of it is a document of the user's.
     """
     path = Path(path)
+    if is_beside_antigravity_logs(path):
+        return True
     if path.name == "tool-outputs":
         return _is_gemini_project(path.parent)
     if _SESSION_ID.fullmatch(path.name):

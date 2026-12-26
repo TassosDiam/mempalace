@@ -10,6 +10,7 @@ Supported:
     - Claude Code JSONL (with tool_use/tool_result block capture)
     - OpenAI Codex CLI JSONL
     - Gemini CLI JSONL (~/.gemini/tmp/<project_hash>/chats/session-*.jsonl)
+    - Antigravity JSONL (~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/)
     - Pi agent JSONL
     - Gemini CLI / Google AI Studio JSON sessions (contents / messages / flat list)
     - Continue.dev session JSON (~/.continue/sessions/*.json)
@@ -30,7 +31,7 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 from ._source_state import SourceChangedDuringReadError
-from .capture import CLAUDE_CODE, transcript_platform
+from .capture import ANTIGRAVITY, ANTIGRAVITY_USERS, CLAUDE_CODE, transcript_platform
 from .fsio import read_source_text
 from .privacy import hide_private_unit
 
@@ -301,7 +302,11 @@ def _split_conversations(content: str, filepath: str) -> list:
     # Known by its records, before any parser runs: the session that would be
     # filed as JSON, with every tool output in it, is the one that yields no
     # conversation.
-    session = transcript_platform(content, jsonl=ext == ".jsonl") == CLAUDE_CODE
+    platform = transcript_platform(content, jsonl=ext == ".jsonl")
+    if platform == ANTIGRAVITY:
+        normalized = _attempt(_try_antigravity_jsonl, content)
+        return [normalized] if normalized else []
+    session = platform == CLAUDE_CODE
 
     # Already has > markers — pass through unchanged.
     lines = content.split("\n")
@@ -728,6 +733,57 @@ def _try_gemini_jsonl(content: str) -> Optional[str]:
     if len(messages) >= 2 and has_session_metadata:
         return _messages_to_transcript(messages)
     return None
+
+
+def _antigravity_request(content: str) -> str:
+    """What the user typed, out of the text of a USER_INPUT step.
+
+    Antigravity puts it in ``<USER_REQUEST>`` and its own notes (the time, open
+    files, changed settings) in other tags after that. What was typed may hold the
+    same tags, so it goes from the first opening tag to the last closing one.
+    """
+    before, _tag, rest = content.partition("<USER_REQUEST>")
+    typed, closed, _notes = rest.rpartition("</USER_REQUEST>")
+    if before.strip() or not closed:
+        return content.strip()
+    return typed.strip()
+
+
+def _try_antigravity_jsonl(content: str) -> Optional[str]:
+    """Antigravity sessions (``brain/<id>/.system_generated/logs/transcript_full.jsonl``).
+
+    Each line is one step. A turn is a USER_INPUT step of the user or the text of
+    a PLANNER_RESPONSE. Any other step of the MODEL is the output of a tool,
+    whatever its type is called; those of the SYSTEM are notices and summaries.
+    Tool calls and thinking are fields of a PLANNER_RESPONSE and are not filed.
+
+    After a rewind the log goes on with the step numbers it goes back to. What was
+    said before it was still said, so it is kept, as in a Claude Code session.
+    """
+    messages = []
+    for line in content.split("\n"):
+        try:
+            step = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(step, dict):
+            continue
+
+        kind, source, text = step.get("type"), step.get("source"), step.get("content")
+        text = text if isinstance(text, str) else ""
+        if kind == "USER_INPUT":
+            text = _antigravity_request(text)
+            if text and source in ANTIGRAVITY_USERS:
+                messages.append(("user", text))
+        elif kind == "PLANNER_RESPONSE":
+            if step.get("tool_calls") or step.get("thinking"):
+                _record("conversations.content_block_drop")
+            if text.strip():
+                messages.append(("assistant", text.strip()))
+        elif source == "MODEL":
+            _record("tool_result_omitted")
+
+    return _messages_to_transcript(messages) if messages else None
 
 
 def _try_pi_jsonl(content: str) -> Optional[str]:

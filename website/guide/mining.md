@@ -14,7 +14,7 @@ mempalace mine ~/projects/myapp
 
 Each file becomes a drawer, tagged with a wing (project name) and room (topic). Rooms are auto-detected from your folder structure during `mempalace init`.
 
-Session transcripts of Claude Code, Codex, Gemini CLI and Pi are left out, wherever they are and whatever they are called, and so are the folders kept beside them (`tool-results/` and `subagents/` of Claude Code, `tool-outputs/` of Gemini CLI). They hold tool output and the files the agent read, not only your conversation. The summary counts the transcripts, and `~/.claude/projects` itself is refused: mine it with `--mode convos`.
+Session transcripts of Claude Code, Codex, Gemini CLI, Antigravity and Pi are left out, wherever they are and whatever they are called, and so are the folders kept beside them (`tool-results/` and `subagents/` of Claude Code, `tool-outputs/` of Gemini CLI, what Antigravity keeps in `.system_generated/`). They hold tool output and the files the agent read, not only your conversation. The summary counts the transcripts, and `~/.claude/projects` itself is refused: mine it with `--mode convos`.
 
 Options:
 ```bash
@@ -54,7 +54,7 @@ Supports five chat formats automatically:
 - Markdown conversations
 - Plain text transcripts
 
-A Claude Code session is never stored as the JSON it is written in, which holds every tool output whole. Only its conversation is, also when that is a single message; a session without one stores nothing.
+A session of Claude Code or Antigravity is never stored as the JSON it is written in, which holds every tool output whole. Only its conversation is, also when that is a single message; a session without one stores nothing.
 
 ### General Extraction
 
