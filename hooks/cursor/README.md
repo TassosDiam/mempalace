@@ -15,8 +15,8 @@ the published version at
 | File                                | Role                                                                |
 |-------------------------------------|---------------------------------------------------------------------|
 | `lib/common.sh`                     | Shared bash helpers (parse, log, counter, wing inference, kill switch). Sourced by all three hooks. |
-| `mempal_save_hook_cursor.sh`        | Cursor `stop` hook. Counts stop invocations per conversation, emits a `followup_message` every `SAVE_INTERVAL` (default 15) telling the agent to file the session into MemPalace. |
-| `mempal_precompact_hook_cursor.sh`  | Cursor `preCompact` hook. Runs `mempalace mine` synchronously on the transcript before compaction, then drops a `.pending` marker so the next stop forces a save nudge. |
+| `mempal_save_hook_cursor.sh`        | Cursor `stop` hook. Mines the transcript in the background after every turn and shows nothing. Asks the agent to file the session, with a `followup_message`, only while the transcript cannot be stored or if you want it to. |
+| `mempal_precompact_hook_cursor.sh`  | Cursor `preCompact` hook. Runs `mempalace mine` synchronously on the transcript before compaction, then drops a `.pending` marker so the next stop saves again whatever its counter says. |
 | `mempal_wake_hook_cursor.sh`        | Cursor `sessionStart` hook. Returns `additional_context` telling the agent to recall scoped to the wing inferred from the workspace root. Cursor-only — Claude Code has no equivalent. |
 | `install.sh`                        | Optional installer. Copies the scripts to `~/.mempalace/hooks/cursor/` and merges entries into `~/.cursor/hooks.json` (or `.cursor/hooks.json` for project scope). Supports `--dry-run` and `--uninstall`. |
 | `STDIN_SHAPE.md`                    | Reference. Per-event stdin / stdout schema with citations to the official Cursor docs. |
@@ -72,12 +72,12 @@ possible so a single hook-state directory works for both editors.
 
 | Variable                       | Default                            | Purpose |
 |--------------------------------|------------------------------------|---------|
-| `MEMPAL_SAVE_INTERVAL`         | `15`                               | Number of `stop` events between save followups. |
-| `MEMPAL_CURSOR_SILENT`         | (unset)                            | Set to `1`/`true`/`yes` to suppress the `followup_message`. The hook still runs its best-effort background mine and keeps its counters — it just stays silent. `MEMPAL_VERBOSE=false`/`0`/`no` does the same. See note below on why the followup is on by default. |
-| `MEMPAL_DIR`                   | (unset)                            | Optional project directory to also mine on each save. Additive — never replaces the transcript mine. |
+| `MEMPAL_SAVE_INTERVAL`         | (unset)                            | Number of `stop` events between saves, and between followups where the agent is asked. Unset, every turn is saved and a followup comes every 15. |
+| `MEMPAL_CURSOR_SILENT`         | (unset)                            | Set to `1`/`true`/`yes` to never get a `followup_message`, not even when the transcript cannot be stored. Set to `0`/`false`/`no` to get one every 15 turns. `MEMPAL_VERBOSE=false` and `MEMPAL_VERBOSE=true` do the same, and so does `{"hooks": {"silent_save": false}}` in `config.json` for the second. See "When the agent is asked" below. |
+| `MEMPAL_DIR`                   | (unset)                            | Optional project directory to also mine, every 15 turns or every `MEMPAL_SAVE_INTERVAL`. Additive — never replaces the transcript mine. |
 | `MEMPAL_PYTHON`                | auto-detected                      | Path to a Python 3 interpreter. Fallback order: `$MEMPAL_PYTHON` → `command -v python3` → bare `python3`. Useful when Cursor is launched from a GUI on macOS and the inherited PATH lacks your installed `python3`. |
 | `MEMPAL_STATE_DIR`             | `$HOME/.mempalace/hook_state`      | Where the hook keeps its per-conversation counter files, pending-save markers, and `cursor_hook.log`. |
-| `MEMPAL_STATE_TTL_DAYS`        | `30`                               | Age (days) after which stale `cursor_*.count` / `cursor_*.pending` state files are garbage-collected. A daily-throttled sweep runs from the hooks; only Cursor state is touched (shared logs and other editors' state are left alone). |
+| `MEMPAL_STATE_TTL_DAYS`        | `30`                               | Age (days) after which stale `cursor_*.count` / `cursor_*.pending` / `cursor_*.unsaved` state files are garbage-collected. A daily-throttled sweep runs from the hooks; only Cursor state is touched (shared logs and other editors' state are left alone). |
 | `MEMPAL_DISABLE_HOOK`          | (unset)                            | Set to `1`/`true`/`yes` to disable all three hooks. Emergency kill switch. |
 | `MEMPALACE_HOOKS_AUTO_SAVE`    | (unset)                            | Set to `false`/`0`/`no` to disable. Same semantics as the Claude Code hooks. Also honoured via `config.json` → `{"hooks": {"auto_save": false}}`. |
 
@@ -97,11 +97,12 @@ Example log lines (ISO 8601 + event + conversation id):
 
 ```
 [2026-05-27T02:16:01Z] [event=sessionStart] [conv=abc123] workspace=/Users/me/proj wing=proj
-[2026-05-27T02:21:33Z] [event=stop]         [conv=abc123] counter 0 -> 1 (interval=15)
-[2026-05-27T02:42:09Z] [event=stop]         [conv=abc123] counter 14 -> 15 (interval=15)
-[2026-05-27T02:42:09Z] [event=stop]         [conv=abc123] TRIGGERING SAVE at counter=15
-[2026-05-27T02:42:11Z] [event=stop]         [conv=abc123] loop_count>0; letting agent stop
+[2026-05-27T02:21:33Z] [event=stop]         [conv=abc123] counter 0 -> 1 (interval=1)
+[2026-05-27T02:21:33Z] [event=stop]         [conv=abc123] TRIGGERING SAVE at counter=1
 ```
+
+What `mempalace mine` prints goes there too. A conversation that is not stored leaves a line
+with the reason, `WARN: not stored: …`.
 
 When a hook can't parse its stdin (corrupt payload, future Cursor schema
 change), the raw input (capped at 4096 bytes, mode 0600) lands at:
@@ -120,9 +121,9 @@ misconfiguration cannot grow disk usage.
 |-------------------------|------------------------------------------------|-----------------------------------------------------|
 | Counter key             | `session_id`                                   | `conversation_id` (Cursor's stable per-conv id)     |
 | Loop guard              | `stop_hook_active` flag in stdin               | `loop_count` field in stdin                         |
-| Counting method         | Parses JSONL transcript for user messages      | Counts `stop` invocations (transcript schema undoc) |
-| Capture path            | Background `mine --mode convos` (normalize.py has a Claude parser) | Background mine is best-effort (the reader of an undocumented format is not confirmed yet); the `followup_message` carries verbatim capture |
-| Save default            | Silent — diary nudge opt-IN behind `MEMPAL_VERBOSE=true` | Followup ON by default; opt-OUT via `MEMPAL_CURSOR_SILENT=1` / `MEMPAL_VERBOSE=false` |
+| Saves                   | Every 15 user messages and when the session ends | After every turn: `sessionEnd` did not fire when tried, and many conversations end before 15 turns |
+| Capture path            | Background `mine --mode convos`                | Same. The agent is asked only while that cannot store the transcript |
+| Save default            | Silent, with a diary entry; `hooks.silent_save: false` makes it ask | Silent, without a diary entry; `hooks.silent_save: false` or `MEMPAL_VERBOSE=true` makes it ask |
 | PreCompact behaviour    | `decision: block` forces save before compaction | Pre-mine + pending-save marker (Cursor preCompact is observational-only) |
 | sessionStart            | n/a (Claude Code has no equivalent)            | `additional_context` injects recall guidance        |
 | State dir               | `$HOME/.mempalace/hook_state` (hardcoded)      | Same default, plus `MEMPAL_STATE_DIR` env override  |
@@ -133,30 +134,32 @@ See [`STDIN_SHAPE.md`](STDIN_SHAPE.md) for the per-event schema and
 [`website/guide/cursor-hooks.md`](../../website/guide/cursor-hooks.md) for
 the full walkthrough with diagrams.
 
-## Why the followup is on by default (Cursor-specific)
+## When the agent is asked
 
-Unlike the Claude Code hook — which is silent by default because its
-background `mempalace mine --mode convos` captures the verbatim transcript
-on its own — Cursor's transcript format is **undocumented**.
-`mempalace/normalize.py` reads the form others have described, and stores
-nothing of a file with a line of another form. The background mine on the
-Cursor `stop`/`preCompact` hooks is therefore **best-effort only** until the
-reader is confirmed on a transcript of a current Cursor.
+The save hook mines the transcript in the background and answers `{}`: nothing
+shows in the chat, no token is spent. What it stores goes to the wing of the
+workspace, the one the wake hook tells the next session to search.
 
-That makes the `followup_message` the **load-bearing verbatim-capture
-path** for Cursor — it drives the agent to file its own in-context
-verbatim quotes via `mempalace_add_drawer` / `mempalace_diary_write`.
-Silencing it by default could leave a default Cursor install capturing
-nothing, which is why it is on by default here. Set `MEMPAL_CURSOR_SILENT=1`
-(or `MEMPAL_VERBOSE=false`) if you prefer the Claude-style silent
-behaviour and rely on the background mine. Once the reader is confirmed,
-this default will flip to silent to match Claude.
+Cursor's transcript format is **undocumented**. `mempalace/normalize.py` reads the
+one of version 3.36, checked on transcripts of its Agent, and stores nothing of a
+file with a line of another form. So that a new format does not go unnoticed, the
+hook goes back to asking the agent, every 15 turns, with a `followup_message` to
+file its own in-context verbatim quotes, while
+
+- the last mine of the conversation stored nothing of it (unknown format, or an error),
+- Cursor gives no transcript, as when transcripts are switched off, or
+- `mempalace` is not on the `PATH` Cursor was started with.
+
+`cursor_hook.log` has the reason from the first turn on. With
+`MEMPAL_CURSOR_SILENT=1` the agent is never asked, and then a conversation that
+cannot be stored is only in the log.
+
+A silent save writes no diary entry. Set `MEMPAL_VERBOSE=true` to be asked every
+15 turns as well, as before; the transcript is mined all the same.
 
 ## Cost
 
 Zero extra LLM tokens spent by the hooks themselves. The hooks are local
-bash scripts that run on your machine. The followup message the save hook
-emits is a normal user turn — it counts the same as any other user message
-and does not invoke any extra LLM call beyond the one the user would
-otherwise make. Suppress it with `MEMPAL_CURSOR_SILENT=1` if you want zero
-followups in the chat window.
+bash scripts that run on your machine. A save is a `mempalace mine` in the
+background, a second or two for most conversations. A `followup_message`, where the
+hook sends one, is a normal user turn and counts the same as any other user message.

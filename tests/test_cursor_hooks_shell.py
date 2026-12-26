@@ -9,7 +9,9 @@ Covered contracts:
 - bash 3.2 compatibility (no ``mapfile`` / ``readarray``; ``sed -n 'Np'``
   used for line extraction; ``bash -n`` clean).
 - Per-conversation counter increments atomically across ``stop`` calls
-  and emits a ``followup_message`` only on the configured interval.
+  and, where the agent is to be asked, emits a ``followup_message`` only on
+  the configured interval. When it is asked, and what is stored without
+  asking, is in ``test_cursor_hooks_silent.py``.
 - ``MEMPAL_DISABLE_HOOK=1`` and ``MEMPALACE_HOOKS_AUTO_SAVE=false`` both
   short-circuit every hook to ``{}``.
 - Malformed stdin dumps the payload to a bounded 0600 file and logs a
@@ -376,7 +378,7 @@ class TestSaveHookCounter:
 
     def test_threshold_emits_followup_message(self, tmp_path):
         # Lower the interval to keep the test fast.
-        env = {"MEMPAL_SAVE_INTERVAL": "3"}
+        env = {"MEMPAL_SAVE_INTERVAL": "3", "MEMPAL_VERBOSE": "true"}
         for _ in range(2):
             out, _ = _run_hook(SAVE_HOOK, _stop_payload(), tmp_path, extra_env=env)
             assert json.loads(out) == {}
@@ -393,7 +395,7 @@ class TestSaveHookCounter:
         assert "cursor-ide" in msg, "diary entries must be tagged agent_name=cursor-ide"
 
     def test_threshold_followup_references_inferred_wing(self, tmp_path):
-        env = {"MEMPAL_SAVE_INTERVAL": "1"}
+        env = {"MEMPAL_SAVE_INTERVAL": "1", "MEMPAL_VERBOSE": "true"}
         # workspace_roots[0] = /Users/test/sampleProj -> wing=sampleproj
         out, _ = _run_hook(SAVE_HOOK, _stop_payload(), tmp_path, extra_env=env)
         msg = json.loads(out)["followup_message"]
@@ -405,7 +407,7 @@ class TestSaveHookCounter:
         Zero must be coerced to the default interval (15) so the hook
         survives a misconfigured env var without exiting non-zero.
         """
-        env = {"MEMPAL_SAVE_INTERVAL": "0"}
+        env = {"MEMPAL_SAVE_INTERVAL": "0", "MEMPAL_VERBOSE": "true"}
         # Three independent invocations: each must succeed (rc=0) and
         # emit {} since the coerced interval (15) is never reached.
         for _ in range(3):
@@ -419,14 +421,14 @@ class TestSaveHookCounter:
 
 
 class TestSaveHookFollowupSilence:
-    """The Cursor followup_message is ON by default (it is the
-    load-bearing verbatim path because Cursor's transcript is unminable),
-    but users can silence it. These tests lock the opt-out contract.
+    """Without a transcript the followup_message is the only way to save,
+    so it is on by default, but users can silence it. These tests lock the
+    opt-out contract.
     """
 
-    def test_followup_on_by_default_at_threshold(self, tmp_path):
+    def test_followup_without_a_transcript_at_threshold(self, tmp_path):
         """Sanity baseline: with no silence flag, the threshold emits a
-        followup. Guards against an accidental default flip."""
+        followup when there is nothing to mine."""
         env = {"MEMPAL_SAVE_INTERVAL": "1"}
         out, _ = _run_hook(SAVE_HOOK, _stop_payload(), tmp_path, extra_env=env)
         assert "followup_message" in json.loads(out)

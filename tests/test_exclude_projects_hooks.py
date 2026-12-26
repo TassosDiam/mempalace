@@ -400,7 +400,8 @@ SETTING = {"exclude_projects": ["~/work/infra"]}
 def test_another_project_is_mined(script, transcript, home, command, kind):
     out, mined, _log = script(command, _payload(kind, transcript, home / "work/app"), SETTING)
     assert "--mode convos" in mined
-    assert (json.loads(out) != {}) is (kind == "cursor")
+    # Only before a compaction is anything said, and that to the user.
+    assert list(json.loads(out)) in ([], ["user_message"])
 
 
 @pytest.mark.parametrize("second", [False, True], ids=["first folder", "second folder"])

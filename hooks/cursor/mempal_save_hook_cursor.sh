@@ -1,40 +1,37 @@
 #!/bin/bash
-# MEMPALACE CURSOR SAVE HOOK — Auto-save every N stop events
+# MEMPALACE CURSOR SAVE HOOK — Saves the conversation after every turn
 #
 # Cursor "stop" hook. After every agent loop ends, this hook:
 #   1. Counts stop invocations per conversation_id (each stop ≈ one
 #      assistant turn ≈ roughly one user message — see plan rationale).
-#   2. Every SAVE_INTERVAL stops, returns a followup_message telling
-#      the agent to file the session into MemPalace and write a diary
-#      entry. Cursor auto-submits that as the next user message.
-#   3. On the next stop, loop_count > 0 so we let the agent finish
+#   2. Mines the transcript of the conversation in the background and
+#      answers `{}`, so nothing shows in the chat and no token is spent.
+#   3. Only if the transcript cannot be stored, or if the user wants it,
+#      returns a followup_message every 15 stops telling the agent to file
+#      the session into MemPalace and write a diary entry. Cursor
+#      auto-submits that as the next user message.
+#   4. On the next stop, loop_count > 0 so we let the agent finish
 #      without re-firing — Cursor's loop_count is the equivalent of
 #      Claude Code's stop_hook_active flag.
-#   4. If the preCompact hook has left a `.pending` marker, force a
-#      save followup regardless of the counter and clear the marker.
+#   5. If the preCompact hook has left a `.pending` marker, saves
+#      regardless of the counter and clears the marker.
 #
-# === WHY THE FOLLOWUP FIRES BY DEFAULT (differs from the Claude hook) ===
+# === WHY EVERY TURN (differs from the Claude hook) ===
 #
-# The Claude Code hook (hooks/mempal_save_hook.sh) is SILENT by default:
-# its background `mempalace mine --mode convos` captures the verbatim
-# transcript on its own, and the LLM-driven diary nudge is opt-IN behind
-# MEMPAL_VERBOSE. That works because mempalace/normalize.py has a Claude
-# Code JSONL parser.
+# The Claude Code hook saves every 15 messages and once more when the
+# session ends. Cursor has a sessionEnd event too, but it did not fire in
+# any of the conversations it was tried with (3.36), and many conversations
+# end long before 15 turns. A mine takes a second or two, in the background.
 #
-# Cursor is different. Cursor's transcript format is undocumented (see
-# STDIN_SHAPE.md). normalize.py reads the form others have described and
-# stores nothing of a file with a line of another form, so until that is
-# confirmed the background mine below is BEST-EFFORT only. The
-# followup_message is therefore the load-bearing verbatim-capture path: it
-# drives the agent to call mempalace_add_drawer / mempalace_diary_write
-# from its in-context memory. That is why it is ON by default here —
-# silencing it by default could leave a default Cursor install capturing
-# nothing.
+# === WHEN THE AGENT IS ASKED ===
 #
-# Users who want the Claude-style "zero tokens in the chat window"
-# behaviour can silence the followup (see MEMPAL_CURSOR_SILENT /
-# MEMPAL_VERBOSE below). Once the reader of Cursor transcripts is
-# confirmed, this default should flip to silent to match Claude.
+# Cursor does not document the format of its transcripts and may change it.
+# mempalace/normalize.py stores nothing of a file with a line it does not
+# know, and a mine that stored nothing leaves a `.unsaved` marker. While that
+# is there, or there is no transcript or no `mempalace` on PATH, the agent is
+# asked to save from its context, as every install did before there was a
+# reader. See mempal_ask_mode in lib/common.sh for the settings that make it
+# always or never ask.
 #
 # Companion files in this directory:
 #   * lib/common.sh                       — shared helpers (sourced)
@@ -71,7 +68,7 @@
 #
 #   MEMPAL_DISABLE_HOOK=1          — Cursor-prompt addition
 #   MEMPALACE_HOOKS_AUTO_SAVE=false — matches the Claude Code hooks
-#   ~/.mempalace/config.json "hooks.auto_save": false
+#   config.json "hooks.auto_save": false
 #
 # Any one of these short-circuits the hook to `{}` and exits 0. So does a
 # session of a project in "exclude_projects" in config.json.
@@ -84,39 +81,27 @@ _mempal_dir="$(cd "$(dirname "$_mempal_self")" 2>/dev/null && pwd)"
 # shellcheck source=lib/common.sh
 . "$_mempal_dir/lib/common.sh"
 
-SAVE_INTERVAL="${MEMPAL_SAVE_INTERVAL:-15}"
-# Coerce empty, non-numeric, AND zero to the default. SAVE_INTERVAL=0
+# Every how many stops the transcript is mined, and every how many the
+# agent is asked and MEMPAL_DIR is mined. MEMPAL_SAVE_INTERVAL is for both.
+# Coerce empty, non-numeric, AND zero to the default. An interval of 0
 # would otherwise crash bash on the modulo check below ($((NEXT % 0))
-# is "division by 0"). gh-PR review caught this edge case.
-case "$SAVE_INTERVAL" in
-    ''|*[!0-9]*|0) SAVE_INTERVAL=15 ;;
+# is "division by 0"). gh-PR review caught this edge case. 10# because
+# bash reads 08 as octal.
+MINE_INTERVAL=0
+case "${MEMPAL_SAVE_INTERVAL:-}" in
+    ''|*[!0-9]*) ;;
+    *) MINE_INTERVAL="$((10#$MEMPAL_SAVE_INTERVAL))" ;;
 esac
+ASK_INTERVAL="$MINE_INTERVAL"
+if [ "$MINE_INTERVAL" -eq 0 ]; then
+    MINE_INTERVAL=1
+    ASK_INTERVAL=15
+fi
 
-# Optional additional project directory to mine on save (parity with
-# the Claude Code hook's MEMPAL_DIR knob — purely additive, never an
-# override for the transcript mine).
+# Optional additional project directory to mine (parity with the Claude
+# Code hook's MEMPAL_DIR knob — purely additive, never an override for the
+# transcript mine).
 MEMPAL_DIR="${MEMPAL_DIR:-}"
-
-# ── Followup opt-out ──────────────────────────────────────────────
-#
-# Returns 0 (true) when the user has asked to suppress the
-# followup_message. See the header comment for why the followup is ON
-# by default for Cursor. When silenced, the hook still runs the
-# best-effort background mine and still maintains its counters/markers
-# — it just emits `{}` instead of a followup. Two equivalent signals:
-#   * MEMPAL_CURSOR_SILENT=1|true|yes|on  — dedicated Cursor opt-out
-#   * MEMPAL_VERBOSE=false|0|no|off        — cross-hook silence signal
-#     (mirror-image of the Claude hook, where MEMPAL_VERBOSE=true is
-#      what turns its diary nudge ON)
-mempal_followup_silenced() {
-    case "${MEMPAL_CURSOR_SILENT:-}" in
-        1|true|yes|on) return 0 ;;
-    esac
-    case "${MEMPAL_VERBOSE:-}" in
-        false|0|no|off) return 0 ;;
-    esac
-    return 1
-}
 
 # Kill switch — emit `{}` so Cursor proceeds with normal stop.
 if mempal_is_disabled; then
@@ -159,13 +144,9 @@ if [ "$MEMPAL_LOOP_COUNT" -gt 0 ] 2>/dev/null; then
     exit 0
 fi
 
-WING="$(mempal_infer_wing "$MEMPAL_WORKSPACE")"
-
-# Build the followup message once; both the pending-marker branch and
-# the threshold branch use it. Constructed via Python -c (rather than
-# a heredoc) so we can pass the inferred wing as argv[1] and so the
-# JSON encoding is correct even for wings whose name would otherwise
-# need shell quoting.
+# Constructed via Python -c (rather than a heredoc) so we can pass the
+# inferred wing as argv[1] and so the JSON encoding is correct even for
+# wings whose name would otherwise need shell quoting.
 _mempal_build_followup() {
     "$MEMPAL_PYTHON_BIN" -c '
 import sys
@@ -181,7 +162,7 @@ msg = (
     "writes the diary in one call. Then stop."
 )
 print(json.dumps({"followup_message": msg}))
-' "$WING"
+' "$(mempal_infer_wing "$MEMPAL_WORKSPACE")"
 }
 
 # ── Pending-save marker from preCompact ───────────────────────────
@@ -189,88 +170,65 @@ print(json.dumps({"followup_message": msg}))
 # preCompact cannot itself emit a followup_message (Cursor docs:
 # preCompact is observational-only, output supports only user_message),
 # so it drops a marker file and we consume it here. Forces a save
-# nudge regardless of the counter.
+# regardless of the counter.
+FORCED=""
 if mempal_consume_pending "$MEMPAL_CONV_ID"; then
+    FORCED="1"
     mempal_log "stop" "$MEMPAL_CONV_ID" \
         "consumed pending-save marker (post-compaction)"
-    if mempal_followup_silenced; then
-        mempal_log "stop" "$MEMPAL_CONV_ID" \
-            "followup silenced (MEMPAL_CURSOR_SILENT/MEMPAL_VERBOSE); emitting {}"
-        mempal_emit '{}'
-        exit 0
-    fi
-    _mempal_build_followup
-    exit 0
 fi
 
-# ── Normal counter path ───────────────────────────────────────────
+# ── Counter ───────────────────────────────────────────────────────
 COUNTER_FILE="$(_mempal_counter_path "$MEMPAL_CONV_ID")"
 CURRENT="$(mempal_read_counter "$COUNTER_FILE")"
 NEXT=$((CURRENT + 1))
-mempal_write_counter_atomic "$COUNTER_FILE" "$NEXT" || {
-    mempal_log "stop" "$MEMPAL_CONV_ID" \
-        "WARN: counter write failed for $COUNTER_FILE; passing through"
-    mempal_emit '{}'
-    exit 0
-}
+mempal_write_counter_atomic "$COUNTER_FILE" "$NEXT" || \
+    mempal_log "stop" "$MEMPAL_CONV_ID" "WARN: counter write failed for $COUNTER_FILE"
 
 mempal_log "stop" "$MEMPAL_CONV_ID" \
-    "counter $CURRENT -> $NEXT (interval=$SAVE_INTERVAL)"
+    "counter $CURRENT -> $NEXT (interval=$MINE_INTERVAL)"
 
-# Trigger when we hit a multiple of SAVE_INTERVAL. Modulo arithmetic
+# Trigger when we hit a multiple of the interval. Modulo arithmetic
 # keeps the counter monotonically growing (no reset) so the log file
 # is greppable for total turns across a conversation.
-if [ "$((NEXT % SAVE_INTERVAL))" -ne 0 ]; then
+MINE_NOW="$FORCED"
+ASK_NOW="$FORCED"
+[ "$((NEXT % MINE_INTERVAL))" -ne 0 ] || MINE_NOW="1"
+[ "$((NEXT % ASK_INTERVAL))" -ne 0 ] || ASK_NOW="1"
+
+if [ -z "$MINE_NOW" ]; then
     mempal_emit '{}'
     exit 0
 fi
 
 mempal_log "stop" "$MEMPAL_CONV_ID" "TRIGGERING SAVE at counter=$NEXT"
 
-# ── Background mine (best effort) ─────────────────────────────────
+# Before the mine below starts: it takes the marker of the last one away.
+ASK=""
+if [ -n "$ASK_NOW" ] && mempal_should_ask; then
+    ASK="1"
+fi
+
+# ── Background mine ───────────────────────────────────────────────
 #
-# Two independent targets — both run if both are set:
-#   1. transcript_path → its parent directory, --mode convos
+# Two independent targets:
+#   1. transcript_path → --mode convos
 #   2. MEMPAL_DIR (user-configured project) → --mode projects
 #
-# IMPORTANT (Cursor caveat): the --mode convos mine is BEST-EFFORT for
-# Cursor. Cursor's transcript format is undocumented, and
-# mempalace/normalize.py stores nothing of a file with a line of a form
-# it does not know. The verbatim-capture guarantee for Cursor is carried by
-# the followup_message below, which drives the agent to file its own
-# in-context verbatim quotes. The --mode projects target (MEMPAL_DIR)
-# is unaffected — normalize.py reads ordinary project files fine.
-#
-# Both run with stdout/stderr appended to the cursor log and are
-# backgrounded so a slow mine cannot push the hook past its
-# Cursor-configured timeout. `command -v mempalace` gates so a user
-# without the CLI on PATH (e.g. a fresh GUI-launched session) does
-# not see a noisy error.
-if command -v mempalace >/dev/null 2>&1; then
-    if mempal_is_valid_transcript "$MEMPAL_TRANSCRIPT" \
-        && [ -f "$MEMPAL_TRANSCRIPT" ]; then
-        ( mempalace mine "$(dirname "$MEMPAL_TRANSCRIPT")" --mode convos \
-            >> "$MEMPAL_CURSOR_LOG" 2>&1 ) &
-    elif [ -n "$MEMPAL_TRANSCRIPT" ]; then
-        mempal_log "stop" "$MEMPAL_CONV_ID" \
-            "skipping invalid transcript path: $MEMPAL_TRANSCRIPT"
+# One after the other, because the palace refuses a second writer. The
+# whole subshell is cut off from the hook's stdin, stdout and stderr:
+# Cursor reads the answer until the last process that holds it is gone.
+(
+    mempal_save_transcript "$NEXT" "$MINE_INTERVAL"
+    if [ -n "$ASK_NOW" ] && [ -n "$MEMPAL_DIR" ] && [ -d "$MEMPAL_DIR" ] \
+        && command -v mempalace >/dev/null 2>&1; then
+        mempalace mine "$MEMPAL_DIR" --mode projects >> "$MEMPAL_CURSOR_LOG" 2>&1
     fi
-    if [ -n "$MEMPAL_DIR" ] && [ -d "$MEMPAL_DIR" ]; then
-        ( mempalace mine "$MEMPAL_DIR" --mode projects \
-            >> "$MEMPAL_CURSOR_LOG" 2>&1 ) &
-    fi
+) </dev/null >/dev/null 2>&1 &
+
+if [ -n "$ASK" ]; then
+    mempal_log "stop" "$MEMPAL_CONV_ID" "asking the agent to save"
+    _mempal_build_followup
 else
-    mempal_log "stop" "$MEMPAL_CONV_ID" \
-        "mempalace CLI not on PATH; skipping background mine"
-fi
-
-# The followup is the load-bearing verbatim path for Cursor (see header),
-# so it fires by default. Honour the opt-out for users who want silence.
-if mempal_followup_silenced; then
-    mempal_log "stop" "$MEMPAL_CONV_ID" \
-        "followup silenced (MEMPAL_CURSOR_SILENT/MEMPAL_VERBOSE); background mine only"
     mempal_emit '{}'
-    exit 0
 fi
-
-_mempal_build_followup

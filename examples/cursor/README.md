@@ -17,15 +17,14 @@ Three hooks wired:
   `additional_context` telling the agent to recall scoped to the wing
   inferred from the workspace root. Cursor-only — Claude Code has no
   equivalent.
-- **`stop`** — calls `mempal_save_hook_cursor.sh`. Counts stop
-  invocations per conversation and emits a `followup_message` every
-  `MEMPAL_SAVE_INTERVAL` (default 15) telling the agent to file the
-  session into the palace and write a diary entry. `loop_limit: 1` is
+- **`stop`** — calls `mempal_save_hook_cursor.sh`. Mines the transcript in
+  the background after every turn and shows nothing in the chat. Emits a
+  `followup_message` telling the agent to file the session only while the
+  transcript cannot be stored, or if you want it to. `loop_limit: 1` is
   defense-in-depth on top of our own loop-count check.
 - **`preCompact`** — calls `mempal_precompact_hook_cursor.sh`. Runs
   `mempalace mine` synchronously on the transcript before compaction
-  summarises it, then drops a marker so the next `stop` forces a save
-  followup.
+  summarises it, then drops a marker so the next `stop` saves again.
 
 ### `hooks.minimal.json` — `stop` only
 

@@ -44,6 +44,11 @@ fields. Source: docs section "Common schema → Input (all hooks)".
 - `transcript_path` may be `null` if the user has disabled
   transcripts in Cursor settings. The hooks degrade gracefully when
   the value is empty.
+- Seen with version 3.36.4 (December 2026): `stop` carries a `session_id`
+  too, equal to `conversation_id`, and at each `stop` the transcript was
+  complete, with a `turn_ended` record as its last line. A message that
+  waited in the queue may end without a `stop` of its own, and a compaction
+  rewrites the file, so the hooks have the whole file read every time.
 - `workspace_roots` is normally a single-entry array but multi-root
   workspaces are supported; MemPalace uses index `[0]`.
 
@@ -104,8 +109,8 @@ around this by:
    verbatim transcript lands in the palace before compaction
    summarises it.
 2. Dropping a `cursor_<conversation_id>.pending` marker that the next
-   `stop` invocation reads and uses to force a save followup
-   regardless of its counter.
+   `stop` invocation reads and uses to save again regardless of its
+   counter.
 
 ### `sessionStart` (consumed by `mempal_wake_hook_cursor.sh`)
 
@@ -171,13 +176,14 @@ The MemPalace hooks always resolve their sibling `lib/common.sh` via
 script's own loading — only the `command` path in `hooks.json` needs
 to point at the absolute location of the script.
 
-## Transcript file format (out of scope)
+## Transcript file format
 
 The format of the file at `transcript_path` is **not documented by
-Cursor** as of the fetch date above. MemPalace deliberately does not
-parse it: the save hook counts `stop` invocations (each one
-corresponds to one assistant turn) and hands the transcript to
-`mempalace mine`, which has its own normaliser layer.
+Cursor** as of the fetch date above. The hooks do not parse it: the save
+hook counts `stop` invocations (each one corresponds to one assistant
+turn) and hands the transcript to `mempalace mine`. The reader in
+`mempalace/normalize.py` knows the format of version 3.36 and stores
+nothing of a file with a line of another form.
 
 If you need to consume the transcript directly, probe its shape with
 a throw-away hook that does `cat > /tmp/cursor-transcript-sample.txt`

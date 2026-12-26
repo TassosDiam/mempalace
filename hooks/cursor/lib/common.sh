@@ -418,8 +418,8 @@ mempal_write_counter_atomic() {
 #
 # Dropped by the preCompact hook (which cannot itself emit a
 # followup_message — Cursor's preCompact is observational-only) and
-# consumed by the next stop invocation so the LLM still gets a diary
-# nudge after compaction.
+# consumed by the next stop invocation, which then saves whatever the
+# counter says, and asks the agent if it is to be asked at all.
 _mempal_pending_path() {
     local conv="${1:-unknown}"
     local safe_conv
@@ -451,9 +451,9 @@ mempal_consume_pending() {
 
 # ── State-file TTL ────────────────────────────────────────────────────
 #
-# Per-conversation state artifacts (cursor_<conv>.count and
-# cursor_<conv>.pending) accumulate one set per conversation and are
-# never otherwise removed, so they would grow without bound. Reads
+# Per-conversation state artifacts (cursor_<conv>.count, .pending and
+# .unsaved) accumulate one set per conversation and are never otherwise
+# removed, so they would grow without bound. Reads
 # MEMPAL_STATE_TTL_DAYS (default 30), validated
 # digits-only and leading-zero-stripped (mirrors the SAVE_INTERVAL
 # sanitiser) so `find -mtime` never sees a bad or octal token. Empty or
@@ -475,11 +475,11 @@ mempal_state_ttl_days() {
 # Opportunistic sweep of per-conversation Cursor state older than the
 # TTL. Throttled to at most once per 24h via the cursor_last_sweep
 # marker, so it costs a single mtime comparison on the vast majority of
-# fires. When it does run, two `find` passes remove the stale counter
-# files and pending markers.
+# fires. When it does run, a `find` pass for each removes the stale
+# counter files and markers.
 #
 # The globs are Cursor-specific and suffix-anchored (cursor_*.count,
-# cursor_*.pending), so the shared logs (cursor_hook.log,
+# cursor_*.pending, cursor_*.unsaved), so the shared logs (cursor_hook.log,
 # cursor_last_input.log, cursor_last_python_err.log), the
 # cursor_last_sweep marker itself, and any antigravity_*/Claude state
 # sharing the same directory are never touched. BSD find (macOS default)
@@ -515,6 +515,9 @@ print(int(os.path.getmtime(sys.argv[1])))' "$marker" 2>/dev/null) \
         -exec rm -f {} + 2>/dev/null
     find "$MEMPAL_STATE_DIR" -maxdepth 1 -type f \
         -name 'cursor_*.pending' -mtime +"$ttl" \
+        -exec rm -f {} + 2>/dev/null
+    find "$MEMPAL_STATE_DIR" -maxdepth 1 -type f \
+        -name 'cursor_*.unsaved' -mtime +"$ttl" \
         -exec rm -f {} + 2>/dev/null
 
     return 0
@@ -606,6 +609,129 @@ mempal_is_valid_transcript() {
         */../*) return 1 ;;
     esac
     return 0
+}
+
+# ── Saving the conversation ───────────────────────────────────────────
+#
+# `mempalace mine` reads the whole transcript every time and replaces what
+# it stored of it before. Cursor rewrites the file when it compacts, and a
+# message that was queued may end without a `stop` of its own, so there is
+# no place in the file to go on from.
+
+# Print why the conversation cannot even be tried, or fail when it can.
+mempal_nothing_to_mine() {
+    if ! command -v mempalace >/dev/null 2>&1; then
+        printf 'mempalace CLI not on PATH'
+    elif [ -z "$MEMPAL_TRANSCRIPT" ]; then
+        printf 'Cursor gave no transcript'
+    elif ! mempal_is_valid_transcript "$MEMPAL_TRANSCRIPT"; then
+        printf 'invalid transcript path: %s' "$MEMPAL_TRANSCRIPT"
+    elif [ ! -f "$MEMPAL_TRANSCRIPT" ]; then
+        printf 'no such transcript: %s' "$MEMPAL_TRANSCRIPT"
+    else
+        return 1
+    fi
+}
+
+# The palace takes one writer at a time. These are the words of
+# mempalace.palace.palace_lock for the second one.
+mempal_says_busy() {
+    case "$1" in
+        *"wait for it to finish or stop the holder"*) return 0 ;;
+    esac
+    return 1
+}
+
+# There while the last mine of a conversation stored nothing of it.
+_mempal_unsaved_path() {
+    local counter
+    counter="$(_mempal_counter_path "$1")"
+    printf '%s.unsaved' "${counter%.count}"
+}
+
+# Mine the transcript, for the event $1. Returns 0 when the palace has the
+# conversation, or an excluded project keeps it out, 1 when it could not be
+# stored and 2 when another writer has the palace.
+mempal_mine_transcript() {
+    local event="$1" why="" said="" code=0 note
+    note="$(_mempal_unsaved_path "$MEMPAL_CONV_ID")"
+    if why="$(mempal_nothing_to_mine)"; then
+        mempal_log "$event" "$MEMPAL_CONV_ID" "WARN: not stored: $why"
+        return 1
+    fi
+    # The wing the wake hook tells the next session to search.
+    said="$(mempalace mine "$MEMPAL_TRANSCRIPT" --mode convos \
+        --wing "$(mempal_infer_wing "$MEMPAL_WORKSPACE")" 2>&1)" || code=$?
+    printf '%s\n' "$said" >> "$MEMPAL_CURSOR_LOG" 2>/dev/null
+    if [ "$code" -ne 0 ]; then
+        mempal_says_busy "$said" && return 2
+        why="mempalace mine exited with $code"
+    else
+        case "$said" in
+            *"unknown format, not stored"*) why="unknown transcript format" ;;
+            *)
+                rm -f "$note" 2>/dev/null
+                return 0
+                ;;
+        esac
+    fi
+    ( umask 077; : > "$note" ) 2>/dev/null
+    mempal_log "$event" "$MEMPAL_CONV_ID" "WARN: not stored: $why"
+    return 1
+}
+
+# The same for stop number $1 of a conversation that is saved every $2, in
+# the background: waits while another writer has the palace, for some ten
+# minutes, unless a later stop has started a save, which reads all of this.
+# The pauses differ by chance, or conversations that end together would keep
+# meeting at the lock.
+mempal_save_transcript() {
+    local number="$1" interval="$2" pause now
+    for pause in 2 4 8 15 30 60 120 240 ""; do
+        mempal_mine_transcript "stop"
+        [ $? -eq 2 ] || return 0
+        if [ -z "$pause" ]; then
+            mempal_log "stop" "$MEMPAL_CONV_ID" \
+                "WARN: palace still busy; left for the next save"
+            return 0
+        fi
+        sleep "$((pause + RANDOM % pause))"
+        now="$(mempal_read_counter "$(_mempal_counter_path "$MEMPAL_CONV_ID")")"
+        [ "$((now / interval))" -le "$((number / interval))" ] || return 0
+    done
+}
+
+# ── Asking the agent to save ──────────────────────────────────────────
+#
+# When the agent is asked to file the session itself:
+#   never    MEMPAL_CURSOR_SILENT=1 or MEMPAL_VERBOSE=false
+#   always   MEMPAL_CURSOR_SILENT=0, MEMPAL_VERBOSE=true or
+#            "hooks": {"silent_save": false} in config.json
+#   unsaved  by default: only while the transcript cannot be stored
+mempal_ask_mode() {
+    case "${MEMPAL_CURSOR_SILENT:-}" in
+        1|true|yes|on) printf 'never'; return 0 ;;
+    esac
+    case "${MEMPAL_VERBOSE:-}" in
+        false|0|no|off) printf 'never'; return 0 ;;
+        true|1|yes|on) printf 'always'; return 0 ;;
+    esac
+    case "${MEMPAL_CURSOR_SILENT:-}" in
+        0|false|no|off) printf 'always'; return 0 ;;
+    esac
+    if mempal_hook_setting_is_off silent_save; then
+        printf 'always'
+    else
+        printf 'unsaved'
+    fi
+}
+
+mempal_should_ask() {
+    case "$(mempal_ask_mode)" in
+        always) return 0 ;;
+        never) return 1 ;;
+    esac
+    mempal_nothing_to_mine >/dev/null || [ -f "$(_mempal_unsaved_path "$MEMPAL_CONV_ID")" ]
 }
 
 # ── JSON emit ─────────────────────────────────────────────────────────
