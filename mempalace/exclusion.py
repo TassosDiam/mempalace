@@ -127,12 +127,15 @@ def _project_name(path: str) -> str:
 # Claude Code cuts a longer name here and adds a hash.
 _NAME_LENGTH = 200
 _DASHES = re.compile("-+")
+_ODD = re.compile("[^a-zA-Z0-9]+")
+# How many folders are looked into for one name of Cursor's.
+_MOST_FOLDERS = 5000
 
 
 def _cursor_names(path: str) -> Set[str]:
     """The names Cursor can have given the folder of a project: a dash for every separator, and
-    none at its ends. What it does with any other character than a letter or a number is written
-    nowhere, so it is tried as kept, as a dash and as left out."""
+    none at its ends. Version 3.36 makes a dash of any other character than a letter or a number
+    too. What others do is written nowhere, so it is also tried as kept and as left out."""
     name = path.replace("\\", "/").replace("/", "-")
     odd = {c for c in name if c != "-" and not (c.isascii() and c.isalnum())}
     ways = ({}, dict.fromkeys(odd, "-"), dict.fromkeys(odd, ""))
@@ -141,6 +144,38 @@ def _cursor_names(path: str) -> Set[str]:
 
 def _cursor_name(name: str) -> str:
     return _DASHES.sub("-", unicodedata.normalize("NFC", name)).strip("-")
+
+
+def _after(name: str, folder: str, fold) -> Optional[str]:
+    """What follows a folder called ``folder`` in ``name``, or None when another one is there. A
+    folder without any character that is kept leaves nothing in the name."""
+    own = fold(_ODD.sub("-", folder).strip("-"))
+    if not own:
+        return name
+    return name[len(own) + 1 :] if f"{name}-".startswith(f"{own}-") else None
+
+
+def _folders_named(name: str, root: str, fold) -> Optional[List[str]]:
+    """The folders under ``root`` that Cursor would give ``name``. None when one on the way to
+    them cannot be read, or there are too many to look into."""
+    found, looked_into = [], 0
+    ahead = [(root, _after(name, root, fold))]
+    while ahead:
+        folder, rest = ahead.pop()
+        if not rest:
+            found.append(folder)
+        looked_into += 1
+        if looked_into > _MOST_FOLDERS:
+            return None
+        try:
+            with os.scandir(folder) as inside:
+                for entry in inside:
+                    after = _after(rest, entry.name, fold)
+                    if after is not None and entry.is_dir():
+                        ahead.append((entry.path, after))
+        except OSError:
+            return None
+    return found
 
 
 # ── what a session writes ───────────────────────────────────────────────
@@ -297,12 +332,16 @@ class ExcludedProjects:
             for folder in forms
             for form in ("NFC", "NFD")
         }
-        self._cursor_names = {
-            name
-            for folder in forms
-            for form in ("NFC", "NFD")
-            for name in _cursor_names(unicodedata.normalize(form, folder))
-        } - {""}
+        self._cursor_names: Set[str] = set()
+        # Names in which nothing is left of the last folder, as of /w/Έργα, and where to look.
+        self._cut_names: Dict[str, str] = {}
+        for folder in forms:
+            above = os.path.dirname(folder)
+            for form in ("NFC", "NFD"):
+                names = _cursor_names(unicodedata.normalize(form, folder)) - {""}
+                cut = names & _cursor_names(unicodedata.normalize(form, above))
+                self._cursor_names |= names - cut
+                self._cut_names.update(dict.fromkeys(cut, Path(folder).anchor))
         self._commands = [p for p in map(_command_pattern, forms) if p]
         marks = [_marks(form) for form in forms]
         self._any_case = any(map(_ignores_case, forms))
@@ -310,6 +349,7 @@ class ExcludedProjects:
         if self._any_case and self._marks:
             self._marks = {m.lower() for m in self._marks}
         self._held: Dict[str, bool] = {}
+        self._elsewhere: Dict[str, bool] = {}
         self._projects: Dict[str, Optional[str]] = {}
         self._sessions: Dict[Path, Tuple[bool, bool]] = {}
 
@@ -397,15 +437,30 @@ class ExcludedProjects:
         )
 
     def _is_named_by_cursor(self, path) -> bool:
-        """The same for the folder of ``path`` under ``~/.cursor/projects/``, or in a copy of it."""
+        """The same for the folder of ``path`` under ``~/.cursor/projects/``, or in a copy of it.
+
+        With ``/w/Έργα`` only ``w`` is left of the name, which every project in ``/w`` begins with.
+        There it is not taken when the disk has such a folder elsewhere, and none in ours."""
         name = cursor_project_name(path)
         if name is None:
             return False
         fold = str.casefold if self._any_case else str
         name = fold(_cursor_name(name))
-        return any(
-            name == ours or name.startswith(f"{ours}-") for ours in map(fold, self._cursor_names)
-        )
+
+        def goes_on_from(ours: str) -> bool:
+            return name == fold(ours) or name.startswith(f"{fold(ours)}-")
+
+        if any(map(goes_on_from, self._cursor_names)):
+            return True
+        root = next((r for ours, r in self._cut_names.items() if goes_on_from(ours)), None)
+        return root is not None and not self._is_elsewhere(name, root, fold)
+
+    def _is_elsewhere(self, name: str, root: str, fold) -> bool:
+        """Whether ``name`` is the one of a folder that is there, and of none in the projects."""
+        if name not in self._elsewhere:
+            folders = _folders_named(name, root, fold)
+            self._elsewhere[name] = bool(folders) and not any(map(self.holds, folders))
+        return self._elsewhere[name]
 
     def refuse(self, folder) -> None:
         """Raise :class:`ExcludedFolderError` for a folder nothing is to be stored of."""

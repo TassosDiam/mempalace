@@ -7,11 +7,13 @@ that must not be filed look like no secret, so the detector cannot be what keeps
 """
 
 import json
+import os
+import re
 from pathlib import Path
 
 import pytest
 
-from mempalace import capture, convo_miner
+from mempalace import capture, convo_miner, exclusion
 from mempalace.capture import ALL, Capture
 from mempalace.convo_miner import _is_ai_tool_path, scan_convos
 from mempalace.exclusion import ExcludedProjects
@@ -509,6 +511,110 @@ def test_nobody_knows_how_it_writes_an_odd_character(exclude, tmp_path, odd, rul
         put = "-" if rule == "a dash" else ""
         name = "".join(c if c.isascii() and (c.isalnum() or c == "-") else put for c in name)
     assert exclude(str(folder.parent)).leaves_out(_transcript(tmp_path, name))
+
+
+def _without_odd_characters(folder):
+    """As Cursor 3.36 names it: what is no Latin letter and no number is a dash."""
+    return re.sub("[^a-zA-Z0-9]+", "-", str(folder)).strip("-")
+
+
+@pytest.fixture
+def work(tmp_path):
+    """An excluded project whose name leaves no letter in the one Cursor makes, and others."""
+    for folder in (
+        "Έργα/shop",
+        "Έργα/both",
+        "both",
+        "web/deep",
+        "web/ite",
+        "Μουσική/songs",
+        "infra-old",
+    ):
+        (tmp_path / "work" / folder).mkdir(parents=True)
+    for file in ("notes", "σημειώσεις"):
+        (tmp_path / "work" / file).write_text("no folder")
+    return tmp_path / "work"
+
+
+@pytest.mark.parametrize(
+    "folder, left_out",
+    [
+        ("web", False),
+        ("web/deep", False),
+        ("Μουσική/songs", False),
+        ("Έργα", True),
+        ("Έργα/shop", True),
+        ("Έργα/both", True),
+        ("both", True),  # both folders have this name
+        ("", True),  # and so do these two
+        ("gone", True),  # it can have been in the project
+        ("web/gone", True),
+        ("website", True),
+        ("notes", True),
+    ],
+)
+def test_a_name_that_lost_the_project_is_looked_up(exclude, tmp_path, work, folder, left_out):
+    path = _transcript(tmp_path, _without_odd_characters(work / folder))
+    for excluded in (
+        exclude("~/work/Έργα"),
+        exclude("~/work/Έργα/"),
+        exclude("~/other", "~/work/Έργα"),
+    ):
+        assert excluded.leaves_out(path) is left_out
+        assert excluded.covers(path.parents[2]) is left_out
+
+
+def test_a_name_that_did_not_is_taken_as_it_is(exclude, tmp_path, work):
+    path = _transcript(tmp_path, _without_odd_characters(work / "infra-old"))
+    assert exclude("~/work/infra").leaves_out(path)
+    assert exclude("~/work/infra", "~/work/Έργα").leaves_out(path)
+
+
+def test_a_link_in_the_project_is_one_of_its_folders(exclude, tmp_path, work):
+    (tmp_path / "far").mkdir()
+    try:
+        (work / "Έργα" / "web").symlink_to(tmp_path / "far", target_is_directory=True)
+    except OSError:
+        pytest.skip("no links here")
+    path = _transcript(tmp_path, _without_odd_characters(work / "web"))
+    assert exclude("~/work/Έργα").leaves_out(path)
+
+
+def test_the_calls_still_count_where_the_name_is_of_another(exclude, tmp_path, work):
+    call = _call("Read", path=(work / "Έργα" / "a.py").as_posix())
+    name = _without_odd_characters(work / "web")
+    assert not exclude("~/work/Έργα").leaves_out(_transcript(tmp_path, name))
+    path = _transcript(tmp_path, name, QUESTION, _line("assistant", call))
+    assert exclude("~/work/Έργα").leaves_out(path)
+
+
+def test_it_stays_out_when_the_folders_cannot_all_be_seen(exclude, tmp_path, work, monkeypatch):
+    path = _transcript(tmp_path, _without_odd_characters(work / "web"))
+    real = os.scandir
+
+    def closed(folder="."):
+        if str(folder).endswith("Έργα"):
+            raise PermissionError(13, "Permission denied")
+        return real(folder)
+
+    monkeypatch.setattr(exclusion.os, "scandir", closed)
+    assert exclude("~/work/Έργα").leaves_out(path)
+
+
+def test_or_when_they_are_too_many(exclude, tmp_path, work, monkeypatch):
+    path = _transcript(tmp_path, _without_odd_characters(work / "web"))
+    monkeypatch.setattr(exclusion, "_MOST_FOLDERS", 3)
+    assert exclude("~/work/Έργα").leaves_out(path)
+
+
+def test_the_disk_is_looked_at_once_for_a_name(exclude, tmp_path, work, monkeypatch):
+    path = _transcript(tmp_path, _without_odd_characters(work / "web"))
+    real, seen = os.scandir, []
+    monkeypatch.setattr(exclusion.os, "scandir", lambda f=".": seen.append(str(f)) or real(f))
+    excluded = exclude("~/work/Έργα")
+    assert not excluded.leaves_out(path) and not excluded.covers(path)
+    assert seen.count(str(work)) == 1
+    assert str(work / "infra-old") not in seen
 
 
 def test_the_name_counts_whatever_the_calls_say(exclude, tmp_path):
