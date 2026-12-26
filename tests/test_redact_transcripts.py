@@ -15,7 +15,7 @@ import string
 
 import pytest
 
-from mempalace.normalize import _format_tool_result, _format_tool_use
+from mempalace.normalize import _format_tool_result, _format_tool_use, recording_transforms
 from mempalace.privacy import redact_private_text
 
 _rng = random.Random(20261218)
@@ -95,7 +95,9 @@ def test_the_tail_of_a_key_whose_begin_line_was_cut_is_redacted():
     # 66 lines of output: the formatter keeps the first and last 20, so the
     # BEGIN line and the first lines of the key are gone.
     noise = [f"step {i} done" for i in range(40)]
-    raw = _format_tool_result("\n".join(noise + PEM.split("\n")), "Bash")
+    # The reader redacts what it cuts, so this one is as a program that cuts its own output.
+    with recording_transforms(redact_as_read=False):
+        raw = _format_tool_result("\n".join(noise + PEM.split("\n")), "Bash")
     assert "omitted" in raw and "BEGIN" not in raw
     survivors = [line for line in PEM_LINES if line in raw]
     assert survivors, "precondition: the tail of the key survives the cut"

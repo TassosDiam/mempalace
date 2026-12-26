@@ -90,10 +90,10 @@ def _options(samples: bool, known: Optional[KnownSecrets]) -> _Options:
 
 
 def _joined(
-    path: str, options: _Options, redact_private: bool, redact_commands: bool = False
+    path: str, options: _Options, redact_private: bool, redact_as_read: bool = False
 ) -> Tuple[str, NormalizeRun]:
     with recording_transforms(
-        options.spellcheck, redact_private, options.capture, redact_commands=redact_commands
+        options.spellcheck, redact_private, options.capture, redact_as_read=redact_as_read
     ) as run:
         conversations, _ = normalize_conversations_with_mtime(path)
     return "\n\n".join(c for c in conversations if c), run
@@ -105,8 +105,8 @@ def _read(path: str, options: _Options) -> _Found:
         found.excluded = True
         return found
     with redact.trial() as hidden:
-        # The reader redacts the commands it meets, so what was there before is read again.
-        text, run = _joined(path, options, options.redact_private, redact_commands=True)
+        # The reader redacts commands and what it cuts, so what was there before is read again.
+        text, run = _joined(path, options, options.redact_private, redact_as_read=True)
         source = _joined(path, options, options.redact_private)[0] if hidden else text
         text = redact_private_spans(text, enabled=options.redact_private, transcript=True)
         found.hidden.update(hidden)

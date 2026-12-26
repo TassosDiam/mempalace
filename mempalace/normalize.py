@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from ._source_state import SourceChangedDuringReadError
 from .capture import (
@@ -86,11 +86,27 @@ def _messages_only() -> Optional[Capture]:
     return run.capture if run is not None and run.capture.messages_only else None
 
 
-def _redacts_commands() -> bool:
-    """Whether a shell command is redacted as it is read. Not so only in a second reading by
-    ``mempalace privacy check``, which compares the two."""
+def _redacts_as_read() -> bool:
+    """Whether a shell command, and what is cut, is redacted as it is read. Not so only in a second
+    reading by ``mempalace privacy check``, which compares the two."""
     run = _NORMALIZE_RUN.get()
-    return run is None or run.redact_commands
+    return run is None or run.redact_as_read
+
+
+def _redact_then_cut(text: str, cut: Callable[[str], str]) -> str:
+    """``cut`` of a text that is too long to be stored whole, after its secrets are gone."""
+    if not _redacts_as_read():
+        return cut(text)
+    # Lazy, as in ``privacy``: the detector takes time to load.
+    from .redact_gates import redact_then_cut
+
+    return redact_then_cut(text, cut)
+
+
+def _first_characters(text: str, shown: int) -> str:
+    from .redact import first_characters
+
+    return first_characters(text, shown)
 
 
 def _hide_private_unit(text, kind):
@@ -116,7 +132,7 @@ def _hide_private(text, *, command: bool = False):
     command typed with "!", which is redacted as one once its spans are hidden and before the
     marks, which are random, stand beside it."""
     text, before, after = _hide_private_unit(text, "m")
-    if command and _redacts_commands():
+    if command and _redacts_as_read():
         text = redact_typed_command(text)
     return f"{before}{text}{after}" if before or after else text
 
@@ -1479,7 +1495,7 @@ def _format_tool_use(block: dict) -> str:
         _note_input_left_out(inp, ("command",))
         if len(command) > COMMAND_SHOWN:
             _record("conversations.tool_input_summarize")
-        return f"{before}[Bash] {command_line(command, redacted=_redacts_commands())}{after}"
+        return f"{before}[Bash] {command_line(command, redacted=_redacts_as_read())}{after}"
 
     if name == "Read":
         path = inp.get("file_path", "?")
@@ -1517,13 +1533,19 @@ def _format_tool_use(block: dict) -> str:
         return f"[{name}]"
 
     # Serialize input, truncate
-    if _redacts_commands():
+    if _redacts_as_read():
         inp = without_command_secrets(inp)
     summary, before, after = _hide_private_unit(json.dumps(inp, separators=(",", ":")), "t")
-    if len(summary) > 200:
-        _record("conversations.tool_input_summarize")
-        summary = summary[:200] + "..."
+    if len(summary) > _TOOL_INPUT_MAX:
+        summary = _redact_then_cut(summary, _cut_tool_input)
     return f"{before}[{name}] {summary}{after}"
+
+
+def _cut_tool_input(summary: str) -> str:
+    if len(summary) <= _TOOL_INPUT_MAX:  # a placeholder is shorter than what it stands for
+        return summary
+    _record("conversations.tool_input_summarize")
+    return _first_characters(summary, _TOOL_INPUT_MAX) + "..."
 
 
 def _note_input_left_out(inp: dict, shown: tuple) -> None:
@@ -1532,6 +1554,7 @@ def _note_input_left_out(inp: dict, shown: tuple) -> None:
         _record("conversations.tool_input_summarize")
 
 
+_TOOL_INPUT_MAX = 200  # the input of an unknown tool, as JSON
 _TOOL_RESULT_MAX_LINES_BASH = 20  # head and tail line count
 _TOOL_RESULT_MAX_MATCHES = 20  # Grep/Glob cap
 _TOOL_RESULT_MAX_BYTES = 2048  # fallback cap for unknown tools
@@ -1590,7 +1613,17 @@ def _format_tool_result(content, tool_name: str, is_error: bool = False) -> str:
 
     # Before a cut can take one half of a pair away.
     text, before, after = _hide_private_unit(text, "t")
-    return f"{before}{_cut_tool_result(text, tool_name)}{after}"
+    cut = partial(_cut_tool_result, tool_name=tool_name)
+    text = cut(text) if _is_stored_whole(text, tool_name) else _redact_then_cut(text, cut)
+    return f"{before}{text}{after}"
+
+
+def _is_stored_whole(text: str, tool_name: str) -> bool:
+    if tool_name == "Bash":
+        return text.count("\n") < _TOOL_RESULT_MAX_LINES_BASH * 2
+    if tool_name in ("Grep", "Glob"):
+        return text.count("\n") < _TOOL_RESULT_MAX_MATCHES
+    return len(text) <= _TOOL_RESULT_MAX_BYTES
 
 
 def _cut_tool_result(text: str, tool_name: str) -> str:
@@ -1599,9 +1632,9 @@ def _cut_tool_result(text: str, tool_name: str) -> str:
 
     # Bash — head + tail
     if tool_name == "Bash":
-        n = _TOOL_RESULT_MAX_LINES_BASH
-        if len(lines) <= n * 2:
+        if _is_stored_whole(text, tool_name):
             return "→ " + "\n→ ".join(lines)
+        n = _TOOL_RESULT_MAX_LINES_BASH
         _record_truncation()
         head = lines[:n]
         tail = lines[-n:]
@@ -1616,19 +1649,20 @@ def _cut_tool_result(text: str, tool_name: str) -> str:
 
     # Grep/Glob — cap matches
     if tool_name in ("Grep", "Glob"):
-        cap = _TOOL_RESULT_MAX_MATCHES
-        if len(lines) <= cap:
+        if _is_stored_whole(text, tool_name):
             return "→ " + "\n→ ".join(lines)
+        cap = _TOOL_RESULT_MAX_MATCHES
         _record_truncation()
         kept = lines[:cap]
         remaining = len(lines) - cap
         return "→ " + "\n→ ".join(kept) + f"\n→ ... [{remaining} more matches]"
 
     # Unknown — byte cap
-    if len(text) > _TOOL_RESULT_MAX_BYTES:
-        _record_truncation()
-        return "→ " + text[:_TOOL_RESULT_MAX_BYTES] + f"... [truncated, {len(text)} chars]"
-    return "→ " + text
+    if _is_stored_whole(text, tool_name):
+        return "→ " + text
+    _record_truncation()
+    shown = _first_characters(text, _TOOL_RESULT_MAX_BYTES)
+    return f"→ {shown}... [truncated, {len(text)} chars]"
 
 
 class NormalizeRun:
@@ -1644,10 +1678,10 @@ class NormalizeRun:
         spellcheck: bool,
         redact_private: bool = False,
         capture: Capture = _EVERYTHING,
-        redact_commands: bool = True,
+        redact_as_read: bool = True,
     ):
         self.spellcheck = spellcheck
-        self.redact_commands = redact_commands
+        self.redact_as_read = redact_as_read
         self.redact_private = redact_private
         self.capture = capture
         self.applied: set = set()
@@ -1686,7 +1720,7 @@ def recording_transforms(
     redact_private: bool = False,
     capture: Capture = _EVERYTHING,
     *,
-    redact_commands: bool = True,
+    redact_as_read: bool = True,
 ):
     """Record the transformations applied to conversations parsed inside this
     block, and spell-correct their user messages when ``spellcheck`` is on.
@@ -1697,12 +1731,12 @@ def recording_transforms(
 
     ``capture`` is what to keep of a conversation (``MempalaceConfig.convo_capture``).
 
-    Shell commands are redacted as they are read; ``redact_commands`` off is for a reading that
-    stores nothing.
+    Shell commands, and what a tool was given or gave back when it is too long to be stored whole,
+    are redacted as they are read; ``redact_as_read`` off is for a reading that stores nothing.
 
     Yields a ``NormalizeRun``. Turns are kept as written otherwise.
     """
-    run = NormalizeRun(spellcheck, redact_private, capture, redact_commands)
+    run = NormalizeRun(spellcheck, redact_private, capture, redact_as_read)
     token = _NORMALIZE_RUN.set(run)
     try:
         yield run

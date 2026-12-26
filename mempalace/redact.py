@@ -140,6 +140,7 @@ import threading
 import time
 from typing import (
     Any,
+    Callable,
     Counter,
     Dict,
     FrozenSet,
@@ -1614,9 +1615,31 @@ def redact_command(command: str, shown: Optional[int] = None) -> str:
     whole = _redact(command, False, False, None if trial is None else tally, _COMMAND)
     clean = whole if shown is None or len(command) <= shown else _cut(command, whole, shown)
     if trial is not None:
-        _count_cut(tally, command, whole[len(clean) :])
+        _count_cut(tally, command, whole, clean)
         trial.hidden.update(+tally)
     return clean
+
+
+def redact_then_cut(text: str, cut: Callable[[str], str]) -> str:
+    """``cut`` of ``text`` without its secrets, for text that is stored only in part. Cut first, a
+    value could lose its other half, or the word that says what it is. A trial counts what is in
+    the part that is stored."""
+    trial, tally = _TRIAL.get(), collections.Counter()
+    whole = _redact(text, False, False, None if trial is None else tally)
+    clean = cut(whole)
+    if trial is not None:
+        _count_cut(tally, text, whole, clean)
+        trial.hidden.update(+tally)
+    return clean
+
+
+def first_characters(text: str, shown: int) -> str:
+    """The first ``shown`` characters of a redacted ``text``, and the rest of the placeholder that
+    the last of them is in."""
+    for mark in _KEEP.finditer(text):
+        if mark.end() > shown:
+            return text[: mark.end() if mark.start() < shown else shown]
+    return text[:shown]
 
 
 def _cut(command: str, clean: str, shown: int) -> str:
@@ -1646,11 +1669,11 @@ def _cut(command: str, clean: str, shown: int) -> str:
 _ASSIGNMENT_WRITERS = ("http", "k8s", "netrc", "pgpass", "webhook")
 
 
-def _count_cut(tally: Counter[str], command: str, gone: str) -> None:
-    """Take off ``tally`` the placeholders in ``gone``, which a cut left out of a command. One that
-    the command held before was never counted."""
-    held = collections.Counter(_KEEP.findall(command))
-    for mark, n in (collections.Counter(_KEEP.findall(gone)) - held).items():
+def _count_cut(tally: Counter[str], text: str, whole: str, clean: str) -> None:
+    """Take off ``tally`` the placeholders that a cut left out: those of ``whole``, which ``text``
+    became, that are not in ``clean``. One that ``text`` held before was never counted."""
+    held, there, kept = (collections.Counter(_KEEP.findall(t)) for t in (text, whole, clean))
+    for mark, n in (there - kept - held).items():
         rule = _KIND.match(mark, len("[redacted ")).group()
         for _ in range(n):
             if rule == "assignment" and tally[rule] <= 0:  # another rule wrote it
