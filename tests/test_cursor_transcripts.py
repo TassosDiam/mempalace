@@ -347,10 +347,10 @@ def test_unless_the_setting_asks_for_it(tmp_path, capture_):
 # ── The folder around it ────────────────────────────────────────────────
 
 
-@pytest.fixture
-def projects(tmp_path):
-    """Where Cursor keeps what it has of each project."""
-    root = tmp_path / ".cursor" / "projects"
+@pytest.fixture(params=[".cursor/projects", ".grok/agent-host-daemon/projects"])
+def projects(tmp_path, request):
+    """Where Cursor keeps what it has of each project, in the editor and in the Agents Window."""
+    root = tmp_path / request.param
     for name in ("w-app", "w-infra"):
         made = root / name
         _write(made / "agent-transcripts" / ID / f"{ID}.jsonl", QUESTION, ANSWER, ENDED)
@@ -384,6 +384,8 @@ def test_nor_does_it_in_a_copy_of_the_folder(projects, tmp_path):
 
 def test_folders_of_the_same_names_elsewhere_are_read(tmp_path):
     names = ["agent-tools/a.md", "assets/b.md", "projects/x/terminals/c.md"]
+    names += [f"{odd}/projects/x/d.md" for odd in (".grok", "agent-host-daemon")]
+    names.sort()
     for name in names:
         _write(tmp_path / "exports" / name, ASKED)
     assert _names(tmp_path / "exports") == names
@@ -397,9 +399,13 @@ def test_a_file_asked_for_by_name_is_read(projects):
 def test_its_wing_is_the_one_of_the_other_agents(projects, tmp_path):
     transcript = projects / "w-app" / "agent-transcripts" / ID
     assert convo_miner._resolve_wing(transcript, None) == "wing_api"
+    assert convo_miner._resolve_wing(projects, None) == "wing_api"
     assert convo_miner._resolve_wing(transcript, "app") == "app"
     assert not _is_ai_tool_path(tmp_path / ".cursor" / "rules")
     assert not _is_ai_tool_path(tmp_path / ".cursor-old" / "projects")
+    assert not _is_ai_tool_path(tmp_path / "old.cursor" / "projects")
+    assert not _is_ai_tool_path(tmp_path / ".grok" / "projects")
+    assert not _is_ai_tool_path(tmp_path / "agent-host-daemon" / "projects")
 
 
 def test_status_looks_for_its_transcripts(projects, tmp_path, monkeypatch):
@@ -438,7 +444,8 @@ def test_a_project_mine_leaves_all_of_it_out(projects, tmp_path):
     _write(app / "saved.txt", QUESTION, ANSWER)
     _write(app / "odd.jsonl", QUESTION, ODD["another role"])
     (projects / "w-infra").rename(app / "backup")
-    projects.parent.rename(app / ".cursor")
+    top = projects.relative_to(tmp_path).parts[0]
+    (tmp_path / top).rename(app / top)
     left_out = []
     files = scan_project(str(app), quiet=True, transcripts=left_out)
     names = sorted(p.relative_to(app).as_posix() for p in files)

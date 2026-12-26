@@ -14,7 +14,7 @@ mempalace mine ~/projects/myapp
 
 Each file becomes a drawer, tagged with a wing (project name) and room (topic). Rooms are auto-detected from your folder structure during `mempalace init`.
 
-Session transcripts of Claude Code, Codex, Gemini CLI, Antigravity, Cursor and Pi are left out, wherever they are and whatever they are called, and so are the folders kept beside them (`tool-results/` and `subagents/` of Claude Code, `tool-outputs/` of Gemini CLI, what Antigravity keeps in `.system_generated/`, what Cursor keeps in `~/.cursor/projects/`). They hold tool output and the files the agent read, not only your conversation. The summary counts the transcripts, and `~/.claude/projects` and `~/.cursor/projects` themselves are refused: mine them with `--mode convos`.
+Session transcripts of Claude Code, Codex, Gemini CLI, Antigravity, Cursor and Pi are left out, wherever they are and whatever they are called, and so are the folders kept beside them (`tool-results/` and `subagents/` of Claude Code, `tool-outputs/` of Gemini CLI, what Antigravity keeps in `.system_generated/`, what Cursor keeps in `~/.cursor/projects/` and `~/.grok/agent-host-daemon/projects/`). They hold tool output and the files the agent read, not only your conversation. The summary counts the transcripts, and those folders of projects of Claude Code (`~/.claude/projects`) and Cursor themselves are refused: mine them with `--mode convos`.
 
 Options:
 ```bash
@@ -56,7 +56,7 @@ Supports five chat formats automatically:
 
 A session of Claude Code, Codex, Antigravity, Cursor or Pi is never stored as the JSON it is written in, which holds every tool output whole. Only its conversation is, also when that is a single message; a session without one stores nothing. Neither does a Codex session of a sub-agent. A Codex session in a form this version cannot read is reported and tried again at the next run.
 
-Cursor documents the form of its transcripts (`~/.cursor/projects/<name>/agent-transcripts/`) nowhere, so the reader knows it from what others have described. It guesses nothing: a file with one line of another form counts as one of unknown format, and none of it is stored.
+Cursor writes the transcripts of its editor in `~/.cursor/projects/<name>/agent-transcripts/` and those of its Agents Window in `~/.grok/agent-host-daemon/projects/<name>/agent-transcripts/`; mine each of the two. It documents their form nowhere, so the reader knows the one of version 3.36 and what others have described. It guesses nothing: a file with one line of another form counts as one of unknown format, and none of it is stored.
 
 ### Old Conversations of Cursor
 

@@ -25,6 +25,7 @@ from .capture import (
     is_beside_antigravity_logs,
     is_beside_cursor_transcripts,
     is_cursor_project,
+    is_cursor_projects_folder,
     left_out_line,
 )
 from .entities import entities_metadata
@@ -900,26 +901,27 @@ def _is_ai_tool_path(path: Path) -> bool:
     or `.codex-archive` do NOT match):
       - any segment ``.codex`` (Codex CLI sessions / archives)
       - any segment ``.gemini`` (Gemini CLI sessions under ~/.gemini/tmp/...)
-      - the consecutive segment pair ``.claude/projects`` (Claude Code) or
-        ``.cursor/projects`` (Cursor). ``.claude`` alone is NOT matched — that
+      - the consecutive segment pair ``.claude/projects`` (Claude Code), or a
+        folder of projects of Cursor. ``.claude`` alone is NOT matched — that
         is the settings/config dir, not a conversation source.
 
     Used by ``_resolve_wing`` to default the destination wing to
     ``wing_api`` when the user hasn't passed an explicit ``--wing``.
     """
     try:
-        parts = path.resolve().parts
+        path = path.resolve()
     except (OSError, RuntimeError):
         return False
 
+    parts = path.parts
     if ".codex" in parts:
         return True
     if ".gemini" in parts:
         return True
     for i in range(len(parts) - 1):
-        if parts[i] in (".claude", ".cursor") and parts[i + 1] == "projects":
+        if parts[i] == ".claude" and parts[i + 1] == "projects":
             return True
-    return False
+    return any(map(is_cursor_projects_folder, (path, *path.parents)))
 
 
 def _is_unchanged_since_last_mine(source_file: str, mined_fingerprints: dict) -> bool:

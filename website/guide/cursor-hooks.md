@@ -364,9 +364,10 @@ reader is confirmed, this default flips to silent to match Claude.
 - **Transcripts do not name their folder.** For
   [`exclude_projects`](/guide/mining#projects-that-are-never-stored) the hook
   goes by the folders Cursor gives it. A mine you start yourself goes by the
-  name of the folder under `~/.cursor/projects/` and by the paths the tools
-  were given; the name does not say where it ends, so with `/w/foo` excluded
-  `/w/foo-bar` is left out too.
+  name of the folder Cursor keeps for the project, as in
+  `~/.cursor/projects/<name>/`, and by the paths the tools were given. The name
+  does not say where it ends, so with `/w/foo` excluded `/w/foo-bar` is left
+  out too.
 
 ## Related
 

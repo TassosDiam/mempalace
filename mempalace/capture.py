@@ -38,6 +38,7 @@ Public:
     is_session_folder(path) -> bool
     is_antigravity_logs(path) -> bool
     is_beside_antigravity_logs(path) -> bool
+    is_cursor_projects_folder(path) -> bool
     is_cursor_project(path) -> bool
     is_beside_cursor_transcripts(path) -> bool
     in_cursor_transcripts(path) -> bool
@@ -104,6 +105,8 @@ SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNOR
 SESSION_SUBFOLDERS = {"tool-results", "subagents"}
 # The folder Antigravity keeps for itself in the one of a conversation. Its ``logs/`` has the transcript.
 _ANTIGRAVITY_FOLDER = ".system_generated"
+# Where Cursor keeps a folder for each project: its editor, and its Agents Window.
+_CURSOR_PROJECTS = ("~/.cursor/projects", "~/.grok/agent-host-daemon/projects")
 # The folder of the transcripts in the one Cursor keeps for a project, and some of those beside it.
 # They hold what the tools gave back and what the servers of tools say of themselves.
 _CURSOR_TRANSCRIPTS = "agent-transcripts"
@@ -310,13 +313,15 @@ def is_beside_antigravity_logs(path) -> bool:
     return path.name == "chunks" and is_antigravity_logs(path.parent)
 
 
-def _is_cursor_projects(path: Path) -> bool:
-    return path.name == "projects" and path.parent.name == ".cursor"
+def is_cursor_projects_folder(path) -> bool:
+    """Whether ``path`` is one of the folders where Cursor keeps one for each project."""
+    path = Path(path).as_posix()
+    return any(f"/{path}".endswith(folder.removeprefix("~")) for folder in _CURSOR_PROJECTS)
 
 
 def is_cursor_project(path) -> bool:
     """Whether ``path`` is the folder Cursor keeps for a project (``~/.cursor/projects/<name>``)."""
-    return _is_cursor_projects(Path(path).parent)
+    return is_cursor_projects_folder(Path(path).parent)
 
 
 def in_cursor_transcripts(path) -> bool:
@@ -379,7 +384,7 @@ def session_folders() -> List[Path]:
         "~/.gemini/tmp",
         "~/.gemini/antigravity-cli/brain",
         "~/.gemini/antigravity/brain",
-        "~/.cursor/projects",
+        *_CURSOR_PROJECTS,
         "~/.pi/agent/sessions",
         "~/.config/pi/agent/sessions",
         "~/.continue/sessions",
@@ -391,7 +396,7 @@ def refuse_transcripts_folder(path) -> None:
     """Raise :class:`TranscriptsFolderError` for the folder of Claude Code's or Cursor's
     sessions and for a session folder: there is nothing else to mine in them."""
     path = Path(path).expanduser().resolve()
-    folders = _is_cursor_projects(path) or is_claude_projects_folder(path)
+    folders = is_cursor_projects_folder(path) or is_claude_projects_folder(path)
     if folders or any(map(is_session_folder, (path, *path.parents))):
         raise TranscriptsFolderError(
             f"{path} holds files of AI sessions, which a mine of project files does not "
