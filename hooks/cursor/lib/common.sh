@@ -87,12 +87,79 @@ mempal_log() {
         >> "$MEMPAL_CURSOR_LOG" 2>/dev/null
 }
 
+# ── Config ────────────────────────────────────────────────────────────
+
+# Expand a leading "~" the way Path.expanduser() does for the current user.
+mempal_expand_home() {
+    case "$1" in
+        "~") printf '%s\n' "$HOME" ;;
+        "~/"*) printf '%s\n' "$HOME/${1#"~/"}" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+mempal_holds_settings() {
+    [ -f "$1/config.json" ] || [ -f "$1/people_map.json" ]
+}
+
+# Print the config directory, resolved as mempalace.paths.config_dir does;
+# hooks/antigravity/lib/common.sh has the same functions.
+mempal_config_dir() {
+    case "${MEMPALACE_CONFIG_DIR:-}" in
+        *[![:space:]]*)
+            mempal_expand_home "$MEMPALACE_CONFIG_DIR"
+            return
+            ;;
+    esac
+    local legacy="$HOME/.mempalace"
+    if mempal_holds_settings "$legacy"; then
+        printf '%s\n' "$legacy"
+        return
+    fi
+    local xdg
+    xdg="$(mempal_expand_home "${XDG_CONFIG_HOME:-}")"
+    case "$xdg" in
+        /*|[A-Za-z]:[\\/]*) xdg="$xdg/mempalace" ;;
+        *) xdg="$HOME/.config/mempalace" ;;
+    esac
+    if [ -f "$legacy/palace/chroma.sqlite3" ] && ! mempal_holds_settings "$xdg" \
+        && [ ! -f "$xdg/redaction.key" ]; then
+        printf '%s\n' "$legacy"
+        return
+    fi
+    printf '%s\n' "$xdg"
+}
+
+# True when config.json has "hooks": {"$1": false}. What the hooks read there
+# is on by default, so a config that cannot be read means on.
+mempal_hook_setting_is_off() {
+    local cfg
+    cfg="$(mempal_config_dir)/config.json"
+    [ -f "$cfg" ] || return 1
+    # Use python -c '...' with the config path as argv[1] rather
+    # than a heredoc. A heredoc body that contains parens inside a
+    # $(...) command substitution trips the bash 3.2.57 parser
+    # bug (macOS /bin/bash default) — gh-PR review caught this.
+    # The -c form is also consistent with mempal_parse_stdin below.
+    [ "$("$MEMPAL_PYTHON_BIN" -c '
+import sys
+if sys.path and sys.path[0] == "": del sys.path[0]
+import json
+try:
+    with open(sys.argv[1]) as f:
+        cfg = json.load(f)
+    print(str(cfg.get("hooks", {}).get(sys.argv[2], True)).lower())
+except Exception:
+    print("true")
+' "$cfg" "$1" 2>/dev/null)" = "false" ]
+}
+
 # ── Kill switch ───────────────────────────────────────────────────────
 #
 # Disabled if ANY of:
 #   * MEMPAL_DISABLE_HOOK is a truthy string (Cursor-prompt addition)
 #   * MEMPALACE_HOOKS_AUTO_SAVE is false/0/no (Claude Code convention)
-#   * ~/.mempalace/config.json has hooks.auto_save == false
+#   * config.json has hooks.auto_save == false
 #
 # Returns 0 (true in shell) when disabled, 1 when enabled.
 mempal_is_disabled() {
@@ -102,30 +169,7 @@ mempal_is_disabled() {
     case "${MEMPALACE_HOOKS_AUTO_SAVE:-}" in
         false|0|no|off) return 0 ;;
     esac
-    local cfg="$HOME/.mempalace/config.json"
-    if [ -f "$cfg" ]; then
-        local result
-        # Use python -c '...' with the config path as argv[1] rather
-        # than a heredoc. A heredoc body that contains parens inside a
-        # $(...) command substitution trips the bash 3.2.57 parser
-        # bug (macOS /bin/bash default) — gh-PR review caught this.
-        # The -c form is also consistent with mempal_parse_stdin below.
-        result="$("$MEMPAL_PYTHON_BIN" -c '
-import sys
-if sys.path and sys.path[0] == "": del sys.path[0]
-import json
-try:
-    with open(sys.argv[1]) as f:
-        cfg = json.load(f)
-    print(str(cfg.get("hooks", {}).get("auto_save", True)).lower())
-except Exception:
-    print("true")
-' "$cfg" 2>/dev/null)"
-        if [ "$result" = "false" ]; then
-            return 0
-        fi
-    fi
-    return 1
+    mempal_hook_setting_is_off auto_save
 }
 
 # ── Excluded projects ─────────────────────────────────────────────────

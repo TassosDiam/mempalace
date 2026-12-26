@@ -11,7 +11,7 @@ Two roots, kept apart on purpose:
     3. ``$XDG_CONFIG_HOME/mempalace`` if ``XDG_CONFIG_HOME`` is set and absolute
     4. ``~/.config/mempalace``
 
-  ``hooks/antigravity/lib/common.sh`` and
+  ``hooks/antigravity/lib/common.sh``, ``hooks/cursor/lib/common.sh`` and
   ``plugins/mempalace/scripts/hook-common.mjs`` resolve it the same way.
 
 * The **state home** is always ``~/.mempalace``: hook state, locks, hub and

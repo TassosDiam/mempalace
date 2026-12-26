@@ -39,6 +39,9 @@ from pathlib import Path
 
 import pytest
 
+from mempalace import paths
+from tests.test_paths import config_layouts
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOKS_DIR = REPO_ROOT / "hooks" / "cursor"
 SAVE_HOOK = HOOKS_DIR / "mempal_save_hook_cursor.sh"
@@ -262,6 +265,36 @@ class TestKillSwitches:
         assert json.loads(out) == {}, (
             f"config.json hooks.auto_save=false must short-circuit; got {out!r}"
         )
+
+    @ALL_HOOKS
+    @pytest.mark.parametrize("where", ["home", "xdg", "variable"])
+    def test_config_file_is_found_where_python_keeps_it(self, hook, where, tmp_path):
+        folder, env = {
+            "home": (tmp_path / ".config" / "mempalace", {}),
+            "xdg": (tmp_path / "xdg" / "mempalace", {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}),
+            "variable": (tmp_path / "own", {"MEMPALACE_CONFIG_DIR": str(tmp_path / "own")}),
+        }[where]
+        folder.mkdir(parents=True)
+        (folder / "config.json").write_text(json.dumps({"hooks": {"auto_save": False}}))
+        out, _ = _run_hook(hook, _stop_payload(), tmp_path, extra_env=env)
+        assert json.loads(out) == {}
+        assert _log_text(tmp_path) == "", "a hook that is off must do nothing"
+
+    @pytest.mark.parametrize("xdg", [None, "xdg"])
+    def test_config_folder_is_the_one_of_python(self, tmp_path, monkeypatch, xdg):
+        monkeypatch.delenv("MEMPALACE_CONFIG_DIR", raising=False)
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+        env = {"XDG_CONFIG_HOME": f"~/{xdg}"} if xdg else {}
+        homes = [str(h) for h, _, _ in config_layouts(tmp_path / "homes", xdg or ".config")]
+        loop = f'for h in {shlex.join(homes)}; do HOME="$h"; mempal_config_dir; done'
+        out = _run_common_snippet(loop, tmp_path, extra_env=env)
+        expected = []
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        for home in homes:
+            monkeypatch.setenv("HOME", home)
+            expected.append(str(paths.config_dir()))
+        assert out.splitlines() == expected
 
 
 # ── malformed stdin ─────────────────────────────────────────────────

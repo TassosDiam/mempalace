@@ -161,7 +161,7 @@ where they overlap.
 - **`MEMPAL_DISABLE_HOOK=1`** — emergency kill switch. Disables all
   three hooks; they emit `{}` and exit 0.
 - **`MEMPALACE_HOOKS_AUTO_SAVE=false`** — same effect as
-  `MEMPAL_DISABLE_HOOK=1`. Also honoured via `~/.mempalace/config.json`:
+  `MEMPAL_DISABLE_HOOK=1`. Also honoured via `config.json`:
 
   ```json
   { "hooks": { "auto_save": false } }
