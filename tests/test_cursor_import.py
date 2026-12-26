@@ -141,6 +141,94 @@ def test_the_order_is_the_one_of_the_conversation(store, run, tmp_path):
     assert metas[0]["authored_at"] == "2025-11-30T10:00:00Z"
 
 
+def _in_a_log(*chunks, name=FIRST, **log):
+    """The rows of a conversation of version 3.36, which keeps the order of the messages in rows
+    of its own, some to each."""
+    count = sum(map(len, chunks))
+    log = {"chunkSize": 256, "chunkCount": len(chunks), "count": count, "generation": "g", **log}
+    row = {"composerId": name, "fullConversationHeadersOnly": [], "headerLog": log}
+    rows = [(f"composerData:{name}", json.dumps(row))]
+    for n, chunk in enumerate(chunks):
+        order = json.dumps([{"bubbleId": bubble, "type": 1, "grouping": {}} for bubble in chunk])
+        rows.append((f"composerConvHeaders:{name}:{n:06}", order))
+    return rows
+
+
+def _said(*texts, name=FIRST):
+    """A message for each text, called as it, all of the same time and stored backwards."""
+    return [(f"bubbleId:{name}:{text}", json.dumps(_bubble(1, text))) for text in reversed(texts)]
+
+
+def test_the_order_can_be_in_rows_of_its_own(store, run, tmp_path):
+    said = run(store({}, more=[*_in_a_log(["b", "d"], ["a"], ["c"]), *_said("a", "b", "c", "d")]))
+    text = _stored(tmp_path)[1]
+    assert [line for line in text.split("\n") if line] == ["> b", "> d", "> a", "> c"]
+    assert "Conversations filed: 1" in said
+    for word in ("no messages", "missing", "in no conversation"):
+        assert word not in said
+
+
+def test_a_message_that_is_not_in_that_order_is_not_filed(store, run, tmp_path):
+    rows = [*_in_a_log(["a", "b"]), *_said("a", "b", LOOSE)]
+    said = run(store({}, more=rows))
+    assert "> b" in (text := _stored(tmp_path)[1]) and LOOSE not in text
+    assert "Messages in no conversation, not read: 1" in said
+
+
+@pytest.mark.parametrize("log", [{"chunkCount": 1, "count": 2}, {"chunkCount": 2, "count": 2}])
+def test_nor_one_the_conversation_does_not_count_any_more(store, run, tmp_path, log):
+    """It can have been undone while a row with it is still there."""
+    said = run(store({}, more=[*_in_a_log(["a", "b"], [LOOSE], **log), *_said("a", "b", LOOSE)]))
+    assert "> b" in (text := _stored(tmp_path)[1]) and LOOSE not in text
+    assert "Messages in no conversation, not read: 1" in said and "missing" not in said
+
+
+def test_nor_one_of_a_row_left_from_before(store, run, tmp_path):
+    log = {"chunkCount": 1, "count": 2}
+    said = run(store({}, more=[*_in_a_log(["a"], [LOOSE], **log), *_said("a", LOOSE)]))
+    assert _stored(tmp_path)[1] == "> a"
+    assert "Messages missing from the database: 1" in said
+
+
+def test_nor_one_in_the_order_of_another_conversation(store, run, tmp_path):
+    other = f"{FIRST}-2"
+    rows = [*_in_a_log(["a"]), *_in_a_log([LOOSE], name=other), *_said("a", LOOSE)]
+    said = run(store({}, more=rows))
+    assert LOOSE not in _stored(tmp_path)[1]
+    assert "Conversations filed: 1" in said and "Messages missing from the database: 1" in said
+
+
+@pytest.mark.parametrize(
+    "gone",
+    [None, "{", "7", '["b"]', '[{"bubbleId": 7}]', '[{"bubbleId": [7]}]', '{"bubbleId": "b"}'],
+)
+def test_a_part_of_the_order_that_cannot_be_read_is_told(store, run, tmp_path, gone):
+    rows = dict([*_in_a_log(["a"], ["b"], ["c"]), *_said("a", "b", "c")])
+    rows[f"composerConvHeaders:{FIRST}:000001"] = gone
+    said = run(store({}, more=list(rows.items())))
+    text = _stored(tmp_path)[1]
+    assert [line for line in text.split("\n") if line] == ["> a", "> c"]
+    assert "Messages missing from the database: 1" in said
+    assert "Messages in no conversation, not read: 1" in said
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        None,
+        7,
+        {},
+        {"chunkCount": "1", "count": 1},
+        {"chunkCount": 1},
+        {"count": 1},
+        {"chunkCount": 1, "count": -1},
+    ],
+)
+def test_an_order_in_the_conversation_counts_without_such_rows(store, run, tmp_path, log):
+    run(store({FIRST: TALK}, headerLog=log))
+    assert ANSWERED in _stored(tmp_path)[1]
+
+
 def test_what_the_user_typed_is_whole(store, run, tmp_path):
     typed = f"The <user_query>first</user_query> tag, {ASKED}"
     run(store({FIRST: [_bubble(1, typed), ANSWER, _bubble(1, "And then?")]}))
@@ -183,6 +271,20 @@ def test_what_cursor_made_of_a_call_is_read_when_the_call_is_gone(store, run, tm
     run(store({FIRST: [QUESTION, *calls]}))
     shown = "[Bash] make deploy\n[Read /w/a.py]\n[Write c.py]\n[Glob] *.py"
     assert _stored(tmp_path)[1] == f"> {ASKED}\n{shown}"
+
+
+def test_a_call_of_version_3_36_is_shown_the_same(store, run, tmp_path):
+    calls = [
+        _call("run_terminal_command_v2", None, params=json.dumps({"command": "make deploy"})),
+        _call("read_file_v2", {"path": "/w/a.py"}, {"totalLinesInFile": OUTPUT}),
+        _call("edit_file_v2", None, params=json.dumps({"relativeWorkspacePath": "/w/b.py"})),
+        _call("ripgrep_raw_search", {"pattern": "host", "path": "/w", "outputMode": ARGUMENT}),
+        _call("glob_file_search", {"globPattern": "*.py", "targetDirectory": "/w"}),
+        _call("task_v2", None, params=json.dumps({"prompt": ARGUMENT})),
+    ]
+    run(store({FIRST: [QUESTION, *calls]}))
+    shown = "[Bash] make deploy\n[Read /w/a.py]\n[Edit /w/b.py]\n[Grep] host in /w\n[Glob] *.py"
+    assert _stored(tmp_path)[1] == f"> {ASKED}\n{shown}\n[task_v2]"
 
 
 def test_outputs_are_filed_when_the_setting_asks_for_them(store, run, config, tmp_path):
@@ -327,7 +429,9 @@ def test_a_log_that_cursor_left_behind_stays_there(store, run, home, tmp_path):
 
 
 def test_only_conversations_and_messages_are_asked_for(store, run, monkeypatch):
-    path, asked, connect = store({FIRST: TALK}, headers=[(FIRST, 0)]), [], sqlite3.connect
+    more = [*_in_a_log(["a"], name="b"), *_said("a", name="b")]
+    path = store({FIRST: TALK}, headers=[(FIRST, 0)], more=more)
+    asked, connect = [], sqlite3.connect
 
     def watched(target, *args, **kwargs):
         db = connect(target, *args, **kwargs)
@@ -339,7 +443,8 @@ def test_only_conversations_and_messages_are_asked_for(store, run, monkeypatch):
     run(path)
     assert asked and not [q for q in asked if "ItemTable" in q or "cursorAuth" in q]
     of_table = [q for q in asked if "FROM cursorDiskKV" in q]
-    assert of_table and all("composerData:" in q or "bubbleId:" in q for q in of_table)
+    kinds = ("composerData:", "composerConvHeaders:", "bubbleId:")
+    assert of_table and all(any(kind in q for kind in kinds) for q in of_table)
 
 
 def test_where_cursor_keeps_it(home, monkeypatch):
@@ -514,6 +619,49 @@ def test_one_that_names_no_folder_is_left_out_when_a_project_is_excluded(
     assert {m["source_file"] for m in _stored(tmp_path)[2]} == {"cursor-composer:b"}
     assert "Conversations that name no folder, not stored with exclude_projects: 1" in said
     assert "with no messages in the database: 1" in said and "of excluded projects" not in said
+
+
+def _opened(folder):
+    """Where version 3.36 writes the folder that was open: once, in the row of the conversation."""
+    uri = {"$mid": 1, "fsPath": str(folder), "path": folder.as_posix(), "scheme": "file"}
+    return {"workspaceIdentifier": {"id": "a1", "uri": uri}}
+
+
+@pytest.mark.parametrize("name, filed", [("app", 1), ("infra", 0), ("infra/deep", 0)])
+def test_the_folder_can_be_told_of_the_conversation(home, store, run, config, name, filed):
+    path = store({FIRST: TALK}, **_opened(home / "work" / name))
+    config(exclude_projects=["~/work/infra"])
+    said = run(path)
+    assert f"Conversations filed: {filed}" in said
+    assert ("Conversations of excluded projects, not stored: 1" in said) == (not filed)
+    assert "name no folder" not in said
+
+
+def test_what_it_did_is_followed_from_there(home, store, run, config):
+    for name in ("infra", "app"):
+        (home / "work" / name).mkdir(parents=True)
+    upward = _call("run_terminal_command_v2", None, params='{"command": "cat ../infra/a.py"}')
+    path = store({FIRST: [QUESTION, upward]}, **_opened(home / "work/app"))
+    config(exclude_projects=["~/work/infra"])
+    assert "Conversations of excluded projects, not stored: 1" in run(path)
+
+
+@pytest.mark.parametrize(
+    "odd",
+    [
+        {"workspaceIdentifier": 7},
+        {"workspaceIdentifier": {"id": "a1", "configPath": {"fsPath": "/w/all.code-workspace"}}},
+        {"workspaceIdentifier": {"uri": 7}},
+        {"workspaceIdentifier": {"uri": {"fsPath": 7}}},
+        {"workspaceIdentifier": {"uri": {"fsPath": ""}}},
+        {"workspaceUris": 7},
+        {"workspaceUris": [""]},
+    ],
+)
+def test_a_folder_that_cannot_be_read_is_not_told(store, run, config, odd):
+    path = store({FIRST: TALK}, **odd)
+    config(exclude_projects=["~/work/infra"])
+    assert "name no folder, not stored with exclude_projects: 1" in run(path)
 
 
 def test_the_name_counts_only_when_the_folder_is_not_told(home, store, run, config, tmp_path):

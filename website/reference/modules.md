@@ -91,7 +91,7 @@ Imports conversation exports (Claude, ChatGPT, Slack, Markdown, plaintext). Chun
 
 ### `cursor_import.py` — Old Conversations of Cursor
 
-Files the conversations older versions of Cursor kept only in their database (`state.vscdb`), for `mempalace import-cursor`. Opens it for reading only, asks for the conversations and their messages and nothing else, and gives them to the reader of Cursor's transcripts.
+Files the conversations older versions of Cursor kept only in their database (`state.vscdb`), for `mempalace import-cursor`. Opens it for reading only, asks for the conversations, their messages and the order of these and nothing else, and gives them to the reader of Cursor's transcripts.
 
 ### `normalize.py` — Format Converter
 

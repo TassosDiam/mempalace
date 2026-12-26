@@ -1023,16 +1023,16 @@ _CURSOR_THINKING = "[REDACTED]"
 # How the message our own stop hook sends to the agent begins (hooks/cursor).
 _CURSOR_CHECKPOINT = "MemPalace save checkpoint. Call mempalace_checkpoint ONCE with: "
 # The tools of Cursor that Claude Code has too: its name for each, and for the fields it shows. The
-# second name of a tool, and the other names of a field, are those of the database of Cursor.
+# other names of a tool, and of a field, are those of the database of Cursor, old and new.
 _FILE = dict.fromkeys(("path", "target_file", "targetFile", "relativeWorkspacePath"), "file_path")
 _PATTERN = dict.fromkeys(("glob_pattern", "globPattern"), "pattern")
 _CURSOR_TOOLS = {
-    **dict.fromkeys(("Shell", "run_terminal_cmd"), ("Bash", {})),
-    **dict.fromkeys(("Read", "read_file"), ("Read", _FILE)),
+    **dict.fromkeys(("Shell", "run_terminal_cmd", "run_terminal_command_v2"), ("Bash", {})),
+    **dict.fromkeys(("Read", "read_file", "read_file_v2"), ("Read", _FILE)),
     **dict.fromkeys(("Write", "write"), ("Write", _FILE)),
-    **dict.fromkeys(("StrReplace", "search_replace"), ("Edit", _FILE)),
+    **dict.fromkeys(("StrReplace", "search_replace", "edit_file_v2"), ("Edit", _FILE)),
     **dict.fromkeys(("Delete", "delete_file"), ("Delete", _FILE)),
-    **dict.fromkeys(("Grep", "grep"), ("Grep", {})),
+    **dict.fromkeys(("Grep", "grep", "ripgrep_raw_search"), ("Grep", {})),
     **dict.fromkeys(("Glob", "glob_file_search"), ("Glob", _PATTERN)),
 }
 

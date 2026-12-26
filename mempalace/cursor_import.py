@@ -3,9 +3,10 @@ cursor_import.py — The conversations Cursor kept in its database, filed once a
 
 Older versions of Cursor wrote no transcript: a conversation is only in ``state.vscdb``, a SQLite
 file with everything else Cursor keeps, the login of the user too. ``mempalace import-cursor``
-opens it for reading only and asks for two kinds of rows, the conversations (``composerData:``)
-and their messages (``bubbleId:``), and for the list of conversations newer versions have in a
-table of its own. No hook runs it.
+opens it for reading only and asks for three kinds of rows, the conversations (``composerData:``),
+their messages (``bubbleId:``) and the order of these, which version 3.36 keeps apart
+(``composerConvHeaders:``), and for the list of conversations newer versions have in a table of
+its own. No hook runs it.
 
 A conversation becomes records of the form of a transcript, so the reader that knows what of one
 is stored (:func:`~mempalace.normalize.cursor_conversation`) reads both. What the database does not
@@ -28,7 +29,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Iterator, List, Optional
+from typing import Iterable, Iterator, List, Optional, Tuple
 
 from .convo_miner import (
     MIN_CHUNK_SIZE,
@@ -73,13 +74,25 @@ def database_path() -> Path:
     return root.expanduser() / "Cursor" / "User" / "globalStorage" / "state.vscdb"
 
 
+def _parsed(value):
+    """What a text of JSON holds, or None."""
+    try:
+        return json.loads(value) if isinstance(value, (str, bytes)) else None
+    except (ValueError, RecursionError):
+        return None
+
+
 def _loaded(value) -> dict:
     """The object in a text of JSON, or an empty one."""
-    try:
-        value = json.loads(value) if isinstance(value, (str, bytes)) else None
-    except (ValueError, RecursionError):
-        value = None
+    value = _parsed(value)
     return value if isinstance(value, dict) else {}
+
+
+def _named(order) -> List[str]:
+    """The messages a list names, each once."""
+    order = order if isinstance(order, list) else []
+    names = [header.get("bubbleId") for header in order if isinstance(header, dict)]
+    return list(dict.fromkeys(name for name in names if isinstance(name, str)))
 
 
 @dataclass
@@ -134,7 +147,7 @@ class _Conversation:
         rows = (self.row, *self.messages)
         if excluded.leaves_out_records(self._places(rows)):
             return "excluded"
-        if any(row.get("workspaceUris") for row in rows):
+        if any(map(self._open_folders, rows)):
             return None
         # Without the folder that was open there is only the name of the one Cursor keeps for it.
         kept = [d for row in rows if isinstance(d := row.get("workspaceProjectDir"), str) and d]
@@ -143,13 +156,25 @@ class _Conversation:
         return None if kept else "nowhere"
 
     @staticmethod
+    def _open_folders(row: dict) -> List[str]:
+        """The folders that were open: older versions tell them of each message, and version 3.36
+        the one of the conversation."""
+        folders = row.get("workspaceUris")
+        workspace = row.get("workspaceIdentifier")
+        uri = workspace.get("uri") if isinstance(workspace, dict) else None
+        folders = [
+            *(folders if isinstance(folders, list) else ()),
+            uri.get("fsPath") if isinstance(uri, dict) else None,
+        ]
+        return [folder for folder in folders if isinstance(folder, str) and folder]
+
+    @staticmethod
     def _places(rows: Iterable[dict]) -> Iterator[dict]:
         """All that can say where it worked: its rows, the folders they name, and what its tools
         were given, which is JSON inside JSON there."""
         for row in rows:
             yield row
-            uris = row.get("workspaceUris")
-            for folder in uris if isinstance(uris, list) else ():
+            for folder in _Conversation._open_folders(row):
                 yield {"cwd": folder}
             call = row.get("toolFormerData")
             if isinstance(call, dict):
@@ -205,15 +230,33 @@ class _Database:
     def read(self, name: str) -> _Conversation:
         rows = self._ask("SELECT value FROM cursorDiskKV WHERE key = 'composerData:' || ?", name)
         row = _loaded(rows[0][0]) if rows else {}
-        order = row.get("fullConversationHeadersOnly")
-        order = order if isinstance(order, list) else []
-        named = [h.get("bubbleId") for h in order if isinstance(h, dict)]
+        order, count = self._order(name, row)
         found = []
-        for bubble in dict.fromkeys(b for b in named if isinstance(b, str)):
+        for bubble in order:
             query = "SELECT value FROM cursorDiskKV WHERE key = 'bubbleId:' || ? || ':' || ?"
             found += self._ask(query, name, bubble)
         messages = [_loaded(value) for (value,) in found]
-        return _Conversation(row, messages, len(named) - len(messages), bool(self.listed.get(name)))
+        return _Conversation(row, messages, count - len(messages), bool(self.listed.get(name)))
+
+    def _order(self, name: str, row: dict) -> Tuple[List[str], int]:
+        """The messages of a conversation in their order, and how many it says it has.
+
+        The order is in its row, or in rows of its own, of which that one tells how many there are
+        and how many messages they name. More of either is left from before, as when some were
+        undone."""
+        log = row.get("headerLog")
+        log = log if isinstance(log, dict) else {}
+        parts, count = log.get("chunkCount"), log.get("count")
+        if not (isinstance(parts, int) and isinstance(count, int) and count >= 0):
+            order = _named(row.get("fullConversationHeadersOnly"))
+            return order, len(order)
+        query = (
+            "SELECT value FROM cursorDiskKV WHERE key >= 'composerConvHeaders:' || ?1 || ':' "
+            "AND key < 'composerConvHeaders:' || ?1 || ':' || printf('%06d', ?2) ORDER BY key"
+        )
+        lists = [_parsed(value) for (value,) in self._ask(query, name, parts)]
+        order = _named([header for some in lists if isinstance(some, list) for header in some])
+        return order[:count], count
 
 
 def import_conversations(

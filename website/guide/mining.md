@@ -67,7 +67,9 @@ mempalace import-cursor --dry-run   # what it would file
 mempalace import-cursor
 ```
 
-It reads `state.vscdb` where Cursor keeps it, or the one you name, and changes nothing there. Of what is in it only the conversations and their messages are read, never your login. What is stored of them is what is stored of a transcript, the projects in `exclude_projects` are left out (with it set, also a conversation that names no folder), and a second run adds only what is new. The summary also counts the conversations whose messages the database does not have.
+It reads `state.vscdb` where Cursor keeps it, or the one you name, and changes nothing there. Of what is in it only the conversations, their messages and the order of these are read, never your login. What is stored of them is what is stored of a transcript, the projects in `exclude_projects` are left out (with it set, also a conversation that names no folder), and a second run adds only what is new. The summary also counts the conversations whose messages the database does not have.
+
+Newer versions keep a conversation in both places, so mining the transcripts and importing the database stores it twice. Use one of the two.
 
 ### What Is Stored
 
