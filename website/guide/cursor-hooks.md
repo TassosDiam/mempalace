@@ -57,6 +57,12 @@ and a diary entry. The first layer stores nothing yet with the default
 settings: MemPalace has no reader for Cursor's format, and a file of unknown
 format is stored, as it is, only with `convo.capture` set to `"all"`.
 
+In a workspace that is in `exclude_projects` in `config.json` the save and
+precompact hooks do neither, see
+[Projects That Are Never Stored](/guide/mining#projects-that-are-never-stored).
+With that setting they need `mempalace` on `PATH` to compare the folders;
+without it they save nothing and say so in the hook log.
+
 ## Install — Cursor
 
 The fastest path is the installer that ships in the repo.

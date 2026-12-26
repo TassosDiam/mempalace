@@ -8,6 +8,7 @@
  * under the Node.js runtime bundled with Google Antigravity.
  */
 
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -154,6 +155,52 @@ export function hookLog(stateDir, event, convId, message) {
   } catch {
     // Fail-open
   }
+}
+
+// `python -m mempalace` without importing from the working directory, which may be a repository the
+// user has only just cloned. Same launcher as MEMPAL_SAFE_MAIN in hooks/antigravity/lib/common.sh.
+const SAFE_MAIN = [
+  'import sys',
+  'if sys.path and sys.path[0] == "": del sys.path[0]',
+  'import runpy',
+  'runpy.run_module("mempalace", run_name="__main__", alter_sys=True)',
+].join('\n');
+
+/**
+ * Whether nothing is to be saved because the session is of a project in `exclude_projects`.
+ *
+ * The folders are compared in Python: `mempalace hook excluded` gets the hook's stdin. That costs
+ * a start of Python, so it runs only when the config names the setting. Only the answer "allowed"
+ * saves: a program that does not run, a setting that cannot be read or any other answer does not.
+ * The log says so without the path.
+ */
+export function inExcludedProject(rawInput, home, stateDir, event, convId) {
+  const cfgFile = path.join(resolveConfigDir(home), 'config.json');
+  if (!fs.existsSync(cfgFile)) return false;
+  try {
+    if (!fs.readFileSync(cfgFile, 'utf-8').includes('exclude_projects')) return false;
+  } catch {
+    // A config that cannot be read may name it.
+  }
+  const pythonBin = resolvePythonBin(home);
+  const result = spawnSync(pythonBin, ['-c', SAFE_MAIN, 'hook', 'excluded'], {
+    input: rawInput,
+    env: { ...process.env, PYTHONSAFEPATH: '1' },
+    encoding: 'utf-8',
+    timeout: 15_000,
+    windowsHide: true,
+  });
+  const answer = String(result.stdout ?? '').trim();
+  if (answer === 'allowed') return false;
+  hookLog(
+    stateDir,
+    event,
+    convId,
+    answer === 'excluded'
+      ? 'excluded project; nothing saved'
+      : `WARN: exclude_projects could not be checked; nothing saved. Does ${pythonBin} have mempalace, and is the setting a list of folders?`
+  );
+  return true;
 }
 
 /**

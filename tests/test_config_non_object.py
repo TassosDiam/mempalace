@@ -46,7 +46,8 @@ def _settings(cfg):
 
 @pytest.mark.parametrize("text, json_type", NON_OBJECTS)
 def test_non_object_config_reads_as_empty(tmp_path, text, json_type):
-    """Each setting resolves exactly as it would from ``{}``; none raises."""
+    """Each setting resolves exactly as it would from ``{}``; none raises. Only
+    ``exclude_projects`` does: a file that cannot be read may have named a project."""
     empty_dir = tmp_path / "empty"
     empty_dir.mkdir()
     (empty_dir / "config.json").write_text("{}\n", encoding="utf-8")
@@ -56,6 +57,8 @@ def test_non_object_config_reads_as_empty(tmp_path, text, json_type):
 
     expected = _settings(MempalaceConfig(config_dir=empty_dir))
     actual = _settings(MempalaceConfig(config_dir=bad_dir))
+    assert not expected.pop("exclude_projects")
+    assert actual.pop("exclude_projects") == "raised ExcludeProjectsInvalid"
 
     # config_dir / paths derived from it legitimately differ between the two.
     differing = {

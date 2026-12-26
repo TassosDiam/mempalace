@@ -70,6 +70,8 @@ mempalace mine <dir> --wing myapp
 
 `projects` mode leaves session transcripts of Claude Code, Codex, Gemini CLI and Pi out and counts them (`Session transcripts skipped: N`). It refuses the folder where Claude Code keeps them, `~/.claude/projects`, and exits `1`: use `--mode convos`. After `mempalace init` on such a folder, the mine it offers is one of conversations.
 
+No mode stores anything of a folder in `exclude_projects`, see [Projects That Are Never Stored](/guide/mining#projects-that-are-never-stored).
+
 Exits `1` when one or more files could not be mined (a stale-drawer purge failed). The summary shows `Files failed: N`, and stderr reports the failed files. Those files keep their existing drawers and are retried by the next mine.
 
 ## `mempalace search`
@@ -289,6 +291,7 @@ Run hook logic for Claude Code / Codex integration.
 mempalace hook run --hook stop --harness claude-code
 mempalace hook run --hook precompact --harness claude-code
 mempalace hook run --hook session-start --harness codex
+mempalace hook excluded      # reads the hook's JSON from stdin, prints excluded or allowed
 ```
 
 | Option | Values | Description |

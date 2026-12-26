@@ -10,6 +10,7 @@ import time
 import pytest
 
 from mempalace import cli
+from mempalace.exclusion import ExcludedProjects
 from mempalace.sources import (
     AdapterSchema,
     BaseSourceAdapter,
@@ -62,6 +63,7 @@ class _FakeKnowledgeGraph:
 
 class _FakeConfig:
     embedding_model = "minilm"
+    exclude_projects = ExcludedProjects()
 
     def __init__(self, palace_path=None):
         self.palace_path = palace_path or "/fake/palace"

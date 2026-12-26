@@ -25,6 +25,8 @@ import json
 from pathlib import Path
 from typing import Optional
 
+from mempalace.config import MempalaceConfig
+from mempalace.exclusion import ExcludedProjects
 from mempalace.project_scanner import ProjectInfo
 
 MAX_HEADER_LINES = 20  # lines to read per session looking for `cwd`
@@ -98,21 +100,28 @@ def _safe_mtime(path: Path) -> float:
         return 0.0
 
 
-def _resolve_project_name(project_dir: Path) -> str:
+def _resolve_project_name(project_dir: Path, sessions: Optional[list[Path]] = None) -> str:
     """Read one session's cwd to recover the original project name.
 
-    Falls back to slug-decoding if no session has a readable cwd.
+    ``sessions`` are the ones to read, by default all in the folder. Falls
+    back to slug-decoding if none has a readable cwd.
     """
-    sessions = sorted(
-        (p for p in project_dir.iterdir() if p.is_file() and p.suffix == ".jsonl"),
-        key=_safe_mtime,
-        reverse=True,  # newest first — most likely to be well-formed
-    )
-    for session in sessions:
+    if sessions is None:
+        sessions = [p for p in project_dir.iterdir() if p.is_file() and p.suffix == ".jsonl"]
+    # Newest first — most likely to be well-formed.
+    for session in sorted(sessions, key=_safe_mtime, reverse=True):
         cwd = _extract_cwd_from_session(session)
         if cwd:
             return Path(cwd).name or cwd
     return _decode_slug_fallback(project_dir.name)
+
+
+def _is_stored(session: Path, excluded: ExcludedProjects) -> bool:
+    """Whether a mine would take ``session``: it is of no project in ``exclude_projects``."""
+    try:
+        return not excluded.leaves_out(session)
+    except OSError:
+        return False
 
 
 def scan_claude_projects(path: str | Path) -> list[ProjectInfo]:
@@ -120,12 +129,14 @@ def scan_claude_projects(path: str | Path) -> list[ProjectInfo]:
 
     One ProjectInfo per subdir. ``has_git`` is False (the directory isn't a
     repo itself) but ``total_commits`` is repurposed here as session count so
-    the UX surfaces a density signal for ranking.
+    the UX surfaces a density signal for ranking. Sessions of a project in
+    ``exclude_projects`` do not count, and a project with no other is left out.
     """
     root = Path(path).expanduser().resolve()
     if not is_claude_projects_root(root):
         return []
 
+    excluded = MempalaceConfig().exclude_projects
     projects: dict[str, ProjectInfo] = {}
     for sub in sorted(root.iterdir()):
         if not (sub.is_dir() and sub.name.startswith("-")):
@@ -134,10 +145,12 @@ def scan_claude_projects(path: str | Path) -> list[ProjectInfo]:
             sessions = [p for p in sub.iterdir() if p.is_file() and p.suffix == ".jsonl"]
         except OSError:
             continue
+        if excluded:
+            sessions = [p for p in sessions if _is_stored(p, excluded)]
         if not sessions:
             continue
 
-        name = _resolve_project_name(sub)
+        name = _resolve_project_name(sub, sessions)
         session_count = len(sessions)
 
         proj = ProjectInfo(

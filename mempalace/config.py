@@ -21,6 +21,7 @@ from . import fsio, paths
 from ._env import env_flag, env_float, env_int, env_str, parse_bool, parse_number
 from ._once import first_time
 from .capture import ALL, MESSAGES, Capture
+from .exclusion import ExcludedProjects, ExcludeProjectsInvalid
 from .secret_env import read_secret_env
 from .write_routing import (
     ResolvedWriteRoutingPolicy,
@@ -994,6 +995,16 @@ class MempalaceConfig:
         convo = self._file_config.get("convo")
         value = convo.get("spellcheck", False) if isinstance(convo, dict) else False
         return parse_bool(value) is True
+
+    @property
+    def exclude_projects(self) -> ExcludedProjects:
+        """The folders nothing is stored of. Config: ``exclude_projects``, a list of folders.
+
+        A list that cannot be read raises :class:`~mempalace.exclusion.ExcludeProjectsInvalid`,
+        since storing without it could store what it was to keep out."""
+        if self._file_config_state in ("unread", "unparsed"):
+            raise ExcludeProjectsInvalid("config.json cannot be read, nor exclude_projects in it")
+        return ExcludedProjects.from_setting(self._file_config.get("exclude_projects", []))
 
     @property
     def convo_capture(self) -> Capture:

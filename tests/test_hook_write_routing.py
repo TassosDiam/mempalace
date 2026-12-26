@@ -10,6 +10,7 @@ import pytest
 
 from mempalace import hooks_cli
 from mempalace.capture import Capture
+from mempalace.exclusion import ExcludedProjects
 from mempalace.write_routing import (
     ResolvedWriteRoutingPolicy,
     WriteRoutingError,
@@ -20,6 +21,7 @@ from mempalace.write_routing import (
 
 class _HookConfig:
     convo_capture = Capture()
+    exclude_projects = ExcludedProjects()
 
     def __init__(
         self,

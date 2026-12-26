@@ -81,6 +81,10 @@ possible so a single hook-state directory works for both editors.
 | `MEMPAL_DISABLE_HOOK`          | (unset)                            | Set to `1`/`true`/`yes` to disable all three hooks. Emergency kill switch. |
 | `MEMPALACE_HOOKS_AUTO_SAVE`    | (unset)                            | Set to `false`/`0`/`no` to disable. Same semantics as the Claude Code hooks. Also honoured via `~/.mempalace/config.json` → `{"hooks": {"auto_save": false}}`. |
 
+To save nothing of some projects only, list their folders in `exclude_projects` in
+`~/.mempalace/config.json`: `{"exclude_projects": ["~/work/infra"]}`. The save and precompact
+hooks then ask `mempalace hook excluded` first, and save nothing when it is not on `PATH`.
+
 ## Debugging
 
 Everything appends to:

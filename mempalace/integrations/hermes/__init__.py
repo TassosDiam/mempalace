@@ -84,6 +84,7 @@ from mempalace.config import (
     sanitize_name,
 )
 from mempalace.convo_miner import file_conversation_exchange
+from mempalace.exclusion import ExcludedProjects, ExcludeProjectsInvalid
 from mempalace.knowledge_graph import KnowledgeGraph, open_graph
 from mempalace.layers import (
     Layer0,
@@ -95,6 +96,7 @@ from mempalace.palace import MineAlreadyRunning, get_collection
 from mempalace.query_sanitizer import sanitize_query, sanitizer_report
 from mempalace.search_util import build_where_filter
 from mempalace.searcher import search_memories
+from mempalace.tool_capabilities import MUTATING_TOOLS
 
 # When this plugin is loaded by Hermes, ``agent.memory_provider`` is on the
 # import path. When mempalace's own test suite imports this module (or a tool
@@ -631,6 +633,24 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
 # ---------------------------------------------------------------------------
 
 
+def _working_folders(told: Any) -> List[str]:
+    """The folder the session works in, as Hermes tells it or finds it. Without either, where a
+    gateway is set to work and where this process does: both have to be allowed."""
+    if told:
+        return [str(told)]
+    try:
+        from agent.runtime_cwd import resolve_agent_cwd
+
+        return [str(resolve_agent_cwd())]
+    except Exception:
+        folders = [os.environ.get("TERMINAL_CWD", "")]
+    try:
+        folders.append(os.getcwd())
+    except OSError:
+        pass
+    return [folder for folder in folders if folder]
+
+
 class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
     """Hermes memory provider backed by MemPalace."""
 
@@ -661,6 +681,12 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
         self._initialized = False
         self._cron_skipped = False
         self._capture = Capture()
+        # Why nothing of this session is stored, if so (``exclude_projects``), and the
+        # sessions that went into an excluded project from another one.
+        self._not_stored = ""
+        self._excluded_projects = ExcludedProjects()
+        self._excluded_sessions: set = set()
+        self._folders: List[str] = []
 
         # Per-session bookkeeping
         self._session_id: str = ""
@@ -748,6 +774,8 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
             # look mute.
             self._collection_name = mempalace_config.collection_name
             self._capture = mempalace_config.convo_capture
+            self._excluded_sessions = set()
+            self._check_folder(mempalace_config, kwargs.get("cwd"))
 
             self._load_wing_config()
             self._load_identity()
@@ -804,6 +832,32 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
             # off this. A failed backend init leaves it False so callers see
             # a uniformly inactive provider rather than half-broken state.
             self._initialized = backend_ready
+
+    def _check_folder(self, config: MempalaceConfig, cwd: Any) -> None:
+        self._not_stored = ""
+        self._excluded_projects = ExcludedProjects()
+        try:
+            self._excluded_projects = config.exclude_projects
+        except ExcludeProjectsInvalid as exc:
+            self._not_stored = str(exc)
+            logger.warning("MemPalace: %s; nothing of this session is stored", exc)
+            return
+        self._folders = _working_folders(cwd) if self._excluded_projects else []
+        if any(map(self._excluded_projects.holds, self._folders)):
+            self._not_stored = "this folder is in exclude_projects in config.json"
+            logger.info("MemPalace: excluded project; nothing of this session is stored")
+
+    def _why_not_stored(self, session_id: str = "", calls: Any = None) -> str:
+        """Why nothing of the session is stored, or "". ``calls`` are messages with the tools it
+        called: from one that leads to an excluded project on, the session is not stored."""
+        if self._not_stored:
+            return self._not_stored
+        session_id = session_id or self._session_id
+        if calls and self._excluded_projects.touched_by(calls, self._folders):
+            self._excluded_sessions.add(session_id)
+        if session_id in self._excluded_sessions:
+            return "this session went into a folder in exclude_projects in config.json"
+        return ""
 
     def get_tool_schemas(self) -> List[Dict[str, Any]]:
         # Schemas describe the *interface*, not runtime readiness. Hermes'
@@ -870,6 +924,8 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
     ) -> None:
         if self._cron_skipped or not self._initialized:
             return
+        if self._why_not_stored(session_id, messages):
+            return
         user_text = _normalize_content(user_content, self._capture)
         assistant_text = _normalize_content(assistant_content, self._capture)
         if not user_text and not assistant_text:
@@ -925,7 +981,11 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
     ) -> None:
         # Repoint subsequent writes at the new session. /reset and /new flush
         # per-session counters; /resume and /branch keep them.
+        if not reset and (parent_session_id or self._session_id) in self._excluded_sessions:
+            self._excluded_sessions.add(new_session_id or "")
         self._session_id = new_session_id or ""
+        if kwargs.get("cwd"):
+            self._check_folder(MempalaceConfig(), kwargs["cwd"])
         if reset:
             self._turn_count = 0
 
@@ -958,6 +1018,7 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
             or action != "add"
             or target not in ("user", "memory")
             or not content
+            or self._why_not_stored()
         ):
             return
         try:
@@ -985,7 +1046,7 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
         # What a subagent returns is the output of a tool, and its task is the
         # agent's own words. Where that is kept, record the (task, result) pair
         # as a synthetic turn so the parent session's recall surfaces it.
-        if not self._capture.keeps_subagents:
+        if self._why_not_stored(calls=[{"command": task}]) or not self._capture.keeps_subagents:
             return
         self.sync_turn(
             f"[delegated task]\n{task}",
@@ -1000,6 +1061,9 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
             return json.dumps({"error": "MemPalace not active (cron context)."})
         if not self._initialized:
             return json.dumps({"error": "MemPalace not initialized."})
+        why = tool_name in MUTATING_TOOLS and self._why_not_stored()
+        if why:
+            return json.dumps({"error": f"Not stored: {why}."})
         args = args or {}
         try:
             if tool_name == "mempalace_search":

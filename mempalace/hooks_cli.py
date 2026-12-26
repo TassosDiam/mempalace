@@ -429,7 +429,7 @@ def _get_mine_targets() -> list[tuple[str, str]]:
     mempal_dir = os.environ.get("MEMPAL_DIR", "")
     if mempal_dir:
         resolved = Path(mempal_dir).expanduser().resolve()
-        if resolved.is_dir():
+        if resolved.is_dir() and not MempalaceConfig().exclude_projects.covers(resolved):
             targets.append((str(resolved), "projects"))
     return targets
 
@@ -1211,7 +1211,9 @@ def run_detached_diary_checkpoint(payload_path: str) -> None:
         with _hook_write_routing_context():
             transcript = payload.get("ingest_transcript")
             if isinstance(transcript, str) and transcript:
-                _ingest_transcript(transcript)
+                # The session may have gone into an excluded project since the hook ran.
+                if not _in_excluded_project({}, transcript):
+                    _ingest_transcript(transcript)
             _maybe_auto_ingest()
     except SystemExit as exc:
         exit_code = (
@@ -1544,6 +1546,12 @@ def _diary_agent_for_harness(harness: str) -> str:
     return "claude" if harness == "claude-code" else harness
 
 
+# Where a harness says the folder of a session: Claude Code, Codex and DSH in ``cwd``, Cursor and
+# Antigravity in a list, and Claude Code and Cursor in the environment too.
+_WORKSPACE_FIELDS = ("workspace_roots", "workspacePaths")
+_PROJECT_VARIABLES = ("CLAUDE_PROJECT_DIR", "CURSOR_PROJECT_DIR")
+
+
 def _parse_harness_input(data: dict, harness: str) -> dict:
     """Parse stdin JSON according to the harness type."""
     if harness not in SUPPORTED_HARNESSES:
@@ -1588,73 +1596,13 @@ def _wing_slug(name: str) -> str:
     return normalize_wing_name(name) or "sessions"
 
 
-# Bounds for the linked-worktree lookup: how far up from the cwd to look for
-# ``.git``, and how much of each pointer file to read. Both keep the Stop hook
-# to a handful of small reads, with no ``git`` subprocess.
-_WORKTREE_MAX_DEPTH = 64
-_WORKTREE_POINTER_MAX_BYTES = 4096
-
-
-def _read_git_pointer(path: str) -> Optional[str]:
-    """The first line of a small git pointer file, stripped, or ``None``."""
-    with open(path, "r", encoding="utf-8", errors="strict") as f:
-        line = f.read(_WORKTREE_POINTER_MAX_BYTES).splitlines()
-    return line[0].strip() if line and line[0].strip() else None
-
-
 def _linked_worktree_project(cwd_norm: str) -> Optional[str]:
-    """The main checkout's directory when ``cwd_norm`` is in a linked git worktree.
+    """The main checkout's directory when ``cwd_norm`` is in a linked git worktree,
+    else ``None`` (keep today's derivation)."""
+    from .git_worktree import linked_worktree
 
-    Walks up from ``cwd_norm`` to the nearest ``.git``. A ``.git`` *file* marks
-    a linked worktree: its ``gitdir:`` line names ``<common>/worktrees/<name>``,
-    whose ``commondir`` file points back at the main repository's git dir. The
-    project is that dir's parent when it is a dot folder (``<project>/.git``,
-    or a bare ``<project>/.bare``), or else the dir itself minus a trailing
-    ``.git`` (a bare ``<project>.git``). Returns ``None`` (keep today's
-    derivation) for a normal checkout (``.git`` is a directory), a non-git or
-    deleted folder, a submodule (no ``commondir``), the home directory, or any
-    read error -- so the hook never fails because of this.
-    """
-    try:
-        if not os.path.isdir(cwd_norm):
-            return None
-        home = os.path.normcase(os.path.normpath(str(Path.home())))
-        current = os.path.normpath(cwd_norm)
-        for _ in range(_WORKTREE_MAX_DEPTH):
-            if os.path.normcase(current) == home:
-                return None
-            dot_git = os.path.join(current, ".git")
-            if os.path.isdir(dot_git):
-                return None
-            if os.path.isfile(dot_git):
-                pointer = _read_git_pointer(dot_git)
-                if not pointer or not pointer.startswith("gitdir:"):
-                    return None
-                gitdir = pointer[len("gitdir:") :].strip().replace("\\", "/")
-                gitdir = os.path.normpath(os.path.join(current, gitdir))
-                commondir = _read_git_pointer(os.path.join(gitdir, "commondir"))
-                if not commondir:
-                    return None
-                common = os.path.normpath(os.path.join(gitdir, commondir.replace("\\", "/")))
-                if not os.path.isdir(common):
-                    return None
-                name = os.path.basename(common)
-                if name.startswith("."):
-                    # "<project>/.git", or a bare repo kept in a dot folder
-                    # such as "<project>/.bare".
-                    project = os.path.dirname(common)
-                elif name.lower().endswith(".git"):
-                    project = os.path.join(os.path.dirname(common), name[: -len(".git")])
-                else:
-                    project = common
-                return project.replace("\\", "/").rstrip("/") or None
-            parent = os.path.dirname(current)
-            if parent == current:
-                return None
-            current = parent
-    except (OSError, ValueError):
-        pass
-    return None
+    found = linked_worktree(cwd_norm)
+    return found and found[1]
 
 
 def _cwd_from_jsonl(transcript_path: str) -> Optional[str]:
@@ -1835,6 +1783,9 @@ def hook_stop(data: dict, harness: str):
     # Respect auto_save config toggle (clean opt-out)
     if not MempalaceConfig().hooks_auto_save:
         _output({})
+        return
+
+    if _skip_excluded_project(data, parsed):
         return
 
     # If already in a block-mode save cycle, let through (infinite-loop prevention).
@@ -2041,6 +1992,9 @@ def hook_session_end(data: dict, harness: str):
             _output({})
             return
 
+        if _skip_excluded_project(data, parsed):
+            return
+
         _log(f"SESSION END for session {session_id}")
 
         # Validate the harness-provided transcript path before touching it
@@ -2111,6 +2065,9 @@ def hook_precompact(data: dict, harness: str):
         _output({})
         return
 
+    if _skip_excluded_project(data, parsed):
+        return
+
     _log(f"PRE-COMPACT triggered for session {session_id}")
 
     with _hook_write_routing_context() as routing:
@@ -2129,6 +2086,70 @@ def hook_precompact(data: dict, harness: str):
         _mine_sync()
 
     _output({})
+
+
+def _in_excluded_project(data: dict, transcript_path: str) -> bool:
+    """Whether the session is of a project in ``exclude_projects``, so nothing of it is saved.
+
+    What the harness says of the folder counts, and every folder in the transcript: a session
+    can go on in another one. A transcript that cannot be read is not saved either.
+    """
+    excluded = MempalaceConfig().exclude_projects
+    if not excluded:
+        return False
+    folders = [data.get("cwd"), *(os.environ.get(name) for name in _PROJECT_VARIABLES)]
+    for field in _WORKSPACE_FIELDS:
+        value = data.get(field)
+        folders.extend(value if isinstance(value, list) else [value])
+    if any(isinstance(folder, str) and excluded.holds(folder) for folder in folders):
+        return True
+    try:
+        return bool(transcript_path) and excluded.leaves_out(transcript_path)
+    except OSError as exc:
+        _log(f"WARNING: could not check the transcript for exclude_projects: {type(exc).__name__}")
+        return True
+
+
+def _skip_excluded_project(data: dict, parsed: dict) -> bool:
+    """Answer the harness and say so in the log, without the path, for such a session."""
+    if not _in_excluded_project(data, parsed["transcript_path"]):
+        return False
+    _log(f"Session {parsed['session_id']}: excluded project, nothing saved")
+    _output({})
+    return True
+
+
+def run_excluded() -> None:
+    """``mempalace hook excluded``: say whether a session is of an excluded project.
+
+    For the hooks of Cursor and Antigravity, which are not in Python. Reads what the harness gave
+    the hook from stdin and prints ``excluded`` or ``allowed``. When it cannot tell it prints
+    neither and exits with 1, and the hook saves nothing.
+    """
+    from .exclusion import ExcludeProjectsInvalid
+
+    try:
+        if not MempalaceConfig().exclude_projects:
+            print("allowed")
+            return
+        data = json.load(sys.stdin)
+        if not isinstance(data, dict):
+            raise ValueError("not a JSON object")
+        if not any(map(data.get, ("cwd", *_WORKSPACE_FIELDS))) and not any(
+            map(os.environ.get, _PROJECT_VARIABLES)
+        ):
+            # The harness starts a hook in the folder of the session.
+            data["cwd"] = os.getcwd()
+        transcripts = [data.get("transcript_path"), data.get("transcriptPath")]
+        transcripts.append(os.environ.get("CURSOR_TRANSCRIPT_PATH"))
+        paths = [t for t in transcripts if isinstance(t, str) and t] or [""]
+        print("excluded" if any(_in_excluded_project(data, t) for t in paths) else "allowed")
+    except ExcludeProjectsInvalid as exc:
+        print(f"mempalace: {exc}", file=sys.stderr)
+        sys.exit(1)
+    except (OSError, ValueError):
+        print("mempalace: cannot tell the project from what the hook gave", file=sys.stderr)
+        sys.exit(1)
 
 
 def run_hook(hook_name: str, harness: str):
@@ -2151,10 +2172,13 @@ def run_hook(hook_name: str, harness: str):
         print(f"Unknown hook: {hook_name}", file=sys.stderr)
         sys.exit(1)
 
+    from .exclusion import ExcludeProjectsInvalid
     from .redact import SecretPatternsUnavailable, why_unavailable
 
     try:
         handler(data, harness)
+    except ExcludeProjectsInvalid as exc:
+        _log(f"WARNING: {hook_name}: {exc}; nothing saved")
     except SecretPatternsUnavailable as exc:
         # The secret detector could not load, or raised on this text, and every write needs it,
         # so nothing was saved. Say so once, with the cause and no content, and let the session

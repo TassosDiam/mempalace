@@ -22,6 +22,7 @@ from ._source_state import source_fingerprint
 from .backends import PalaceNotFoundError
 from .capture import is_antigravity_logs, is_beside_antigravity_logs, left_out_line
 from .entities import entities_metadata
+from .exclusion import excluded_line
 from .fsio import encoding_metadata, open_source_file
 from .ids import (
     ID_RECIPE,
@@ -1094,8 +1095,11 @@ def _print_room_counts(room_counts) -> None:
             print(f"    {room:20} {count} drawers")
 
 
-def _print_not_stored(files_unknown: int, left_out: Counter) -> None:
-    """What ``convo.capture`` at "messages" left out, besides the output of tools."""
+def _print_not_stored(files_excluded: int, files_unknown: int, left_out: Counter) -> None:
+    """What ``exclude_projects`` left out, and what ``convo.capture`` at "messages" did besides
+    the output of tools."""
+    if files_excluded:
+        print(f"  {excluded_line(files_excluded)}")
     if files_unknown:
         print(f"  Files of unknown format, not stored: {files_unknown}")
     if left_out:
@@ -1153,6 +1157,7 @@ def _mine_convos_impl(
     spellcheck = palace_config.convo_spellcheck
     redact_private = bool(getattr(palace_config, "redact_private_spans", True))
     capture = palace_config.convo_capture
+    excluded = palace_config.exclude_projects
     # Only override convo_miner's MIN_CHUNK_SIZE when the user has set
     # min_chunk_size explicitly. min_chunk_size_explicit returns the
     # validated value or None — None keeps convo's lower 30-char floor
@@ -1213,6 +1218,7 @@ def _mine_convos_impl(
     files_failed: list = []
     files_processed = 0
     files_unknown = 0
+    files_excluded = 0
     left_out: Counter = Counter()
     room_counts = defaultdict(int)
 
@@ -1242,6 +1248,11 @@ def _mine_convos_impl(
                 # Unreadable since the scan. Same contract as a failed read:
                 # warn, keep it eligible for retry, never count it as filed.
                 logger.warning("Skipping %s: %s; source remains eligible for retry", filepath, exc)
+                continue
+
+            # Not registered as read either: the path of the file names the project.
+            if excluded.leaves_out(filepath):
+                files_excluded += 1
                 continue
 
             source_metadata: dict = {}
@@ -1368,10 +1379,11 @@ def _mine_convos_impl(
 
     print(f"\n{'=' * 55}")
     print("  Done.")
-    print(f"  Files processed: {files_processed - files_skipped - len(files_failed)}")
+    files_done = files_processed - files_skipped - files_excluded - len(files_failed)
+    print(f"  Files processed: {files_done}")
     print_files_failed(files_failed)
     print(f"  Files skipped (already filed): {files_skipped}")
-    _print_not_stored(files_unknown, left_out)
+    _print_not_stored(files_excluded, files_unknown, left_out)
     print(f"  Drawers filed: {total_drawers}")
     _print_room_counts(room_counts)
     print('\n  Next: mempalace search "what you\'re looking for"')

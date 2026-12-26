@@ -59,6 +59,7 @@ from typing import Iterator, List, Optional, Tuple
 
 from .capture import Capture, is_subagent_file
 from .config import MempalaceConfig
+from .exclusion import ExcludedProjects
 from .fsio import decode_source, encoding_metadata
 from .normalize import ClaudeCodeReader, NormalizeRun, hide_split_private, recording_transforms
 from .palace import get_collection
@@ -255,7 +256,12 @@ def _drawer_id_for_message(session_id: str, message_uuid: str) -> str:
     return f"sweep_{session_id}_{message_uuid}"
 
 
-def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None) -> dict:
+def sweep(
+    jsonl_path: str,
+    palace_path: str,
+    source_label: Optional[str] = None,
+    excluded_projects: Optional[ExcludedProjects] = None,
+) -> dict:
     """Ingest every user/assistant message not already represented.
 
     For each message in the jsonl:
@@ -276,7 +282,7 @@ def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None)
     message can have nothing to store, and then has no drawer.
 
     Returns ``{drawers_added, drawers_already_present, drawers_skipped,
-    drawers_upserted, left_out, cursor_by_session}``:
+    drawers_upserted, left_out, cursor_by_session, excluded}``:
 
     * ``drawers_added`` — rows that did not exist before this sweep.
     * ``drawers_already_present`` — rows whose deterministic ID was
@@ -286,12 +292,28 @@ def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None)
     * ``drawers_upserted`` — total writes = added + already_present.
     * ``left_out`` — records or blocks of the user's not stored because the
       user did not write them, by reason.
+    * ``excluded`` — 1 when the session is of a project in ``exclude_projects``
+      and nothing of it was read, else 0. ``excluded_projects`` is that setting,
+      for a caller that sweeps many files.
     """
+    config = MempalaceConfig()
+    if excluded_projects is None:
+        excluded_projects = config.exclude_projects
+    if excluded_projects.leaves_out(jsonl_path):
+        return {
+            "drawers_added": 0,
+            "drawers_already_present": 0,
+            "drawers_upserted": 0,
+            "drawers_skipped": 0,
+            "left_out": {},
+            "cursor_by_session": {},
+            "excluded": 1,
+        }
+
     collection = get_collection(palace_path, create=True)
     source_file = source_label or jsonl_path
     cursors: dict = {}
     newest: dict = {}
-    config = MempalaceConfig()
     if config.convo_capture.messages_only:
         records, run = read_messages(
             jsonl_path, config.convo_capture, redact_private=config.redact_private_spans
@@ -415,6 +437,7 @@ def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None)
         "drawers_skipped": drawers_skipped,
         "left_out": left_out,
         "cursor_by_session": cursors,
+        "excluded": 0,
     }
 
 
@@ -424,14 +447,20 @@ def sweep_directory(dir_path: str, palace_path: str) -> dict:
     Returns aggregated summary across all files. ``files_attempted``
     includes files that raised, so the count reflects discovery rather
     than only successes; ``files_succeeded`` is the subset that
-    completed without error.
+    completed without error. ``excluded`` counts those of a project in
+    ``exclude_projects``, which are in neither ``files_succeeded`` nor
+    ``per_file``.
     """
+    # Read before the loop, which goes on after a file that fails: a setting
+    # that cannot be read stops the sweep.
+    excluded_projects = MempalaceConfig().exclude_projects
     dir_p = Path(dir_path).expanduser().resolve()
     files = sorted(dir_p.rglob("*.jsonl"))
 
     total_added = 0
     total_already_present = 0
     total_skipped = 0
+    excluded = 0
     left_out: Counter = Counter()
     per_file = []
 
@@ -459,11 +488,16 @@ def sweep_directory(dir_path: str, palace_path: str) -> dict:
             print(f"  SKIP: {f.name} (not a regular file)", file=sys.stderr)
             continue
         try:
-            result = sweep(str(f), palace_path, source_label=str(f))
+            result = sweep(
+                str(f), palace_path, source_label=str(f), excluded_projects=excluded_projects
+            )
         except Exception as exc:
             logger.error("sweeper: sweep failed on %s: %s", f, exc)
             print(f"  WARNING: sweep failed on {f}: {exc}", file=sys.stderr)
             failures.append({"file": str(f), "error": str(exc)})
+            continue
+        if result.get("excluded"):
+            excluded += 1
             continue
         total_added += result["drawers_added"]
         total_already_present += result.get("drawers_already_present", 0)
@@ -485,6 +519,7 @@ def sweep_directory(dir_path: str, palace_path: str) -> dict:
         "drawers_already_present": total_already_present,
         "drawers_skipped": total_skipped,
         "left_out": dict(left_out),
+        "excluded": excluded,
         "per_file": per_file,
         "failures": failures,
     }

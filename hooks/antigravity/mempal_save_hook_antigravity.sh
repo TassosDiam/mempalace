@@ -119,6 +119,16 @@ if [ "$TERMINATION_REASON" = "error" ]; then
     exit 0
 fi
 
+# ── Excluded project ─────────────────────────────────────────────────
+#
+# Before the workspace is logged. This one runs in the foreground: it
+# starts Python only when the config names `exclude_projects`, and reads
+# no more than the folders of the session.
+if mempal_in_excluded_project "$INPUT" "stop" "$CONVERSATION_ID"; then
+    mempal_emit_stop_pass
+    exit 0
+fi
+
 # ── Increment counter (per conversation) ─────────────────────────────
 #
 # The counter is a single integer, written via mempal_write_counter_atomic

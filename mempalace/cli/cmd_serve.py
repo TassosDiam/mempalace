@@ -5,8 +5,11 @@ if __name__ != "mempalace.cli":
 
 def cmd_hook(args):
     """Run hook logic: reads JSON from stdin, outputs JSON to stdout."""
-    from ..hooks_cli import run_hook
+    from ..hooks_cli import run_excluded, run_hook
 
+    if getattr(args, "hook_action", None) == "excluded":
+        run_excluded()
+        return
     run_hook(hook_name=args.hook, harness=args.harness)
 
 

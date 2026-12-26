@@ -111,6 +111,42 @@ Memory types:
 - **Problems** — bugs, blockers, issues encountered
 - **Emotional context** — reactions, concerns, excitement
 
+## Projects That Are Never Stored
+
+List the folders of the projects MemPalace should store nothing of in `~/.mempalace/config.json`:
+
+```json
+{
+  "exclude_projects": ["~/work/infra", "~/clients"]
+}
+```
+
+Everything inside a folder of the list goes with it. A folder is absolute or starts with `~`; patterns like `~/work/*` are not taken. It does not have to exist, so a project that was renamed or deleted can stay in the list under its old name.
+
+A conversation is left out whole when any part of it has to do with one of the folders:
+
+- it was held there, or went on there for a while, also in a linked worktree of the project;
+- a tool was given a path in the folder, or a command names it (`cd ~/work/infra && cat .env`) or goes up to it (`cat ../infra/.env`), in a session that was held elsewhere;
+- a sub-agent of the session did any of that. A session and its sub-agents go together.
+
+Only talking about the project does not count. When MemPalace cannot tell, because a file cannot be read for example, it stores nothing of it.
+
+What each route does:
+
+- `mine --mode convos` and `sweep` skip those files, and the summary counts them: `Files of excluded projects, not stored: N`.
+- `mine` and `mine --mode extract` do not go into the folder. Pointed at the folder itself they stop with a message and exit `1`, and so does `init`. From a folder above, `init` learns no names from it.
+- The hooks of Claude Code, Codex, Cursor and Antigravity save nothing in such a session and do not ask the agent to. The hook log says `excluded project`, without the path.
+- The Hermes provider stores no turn and no memory there, and refuses the tools that write. Its searches work.
+
+Limits:
+
+- What is already stored stays. The list applies from the next mine or hook on.
+- A command that reaches the folder without writing its path is not recognized: through a pattern such as `infr*`, a variable, or in two steps, as in `cd ~/work && cat infra/.env`. Of a link to the folder, list the path too. The path a tool is given is always recognized, links included.
+- What an agent stores itself through MCP is not checked.
+- A session file that names no folder goes by the name of its folder under `~/.claude/projects/`, where `/w/foo` and `/w/foo-bar` look alike: with the first in the list, such a file of the second is left out too. Gemini CLI names no folder at all, so its sessions are left out only by the paths of its tools.
+
+A list that cannot be read, or an entry that is no such folder, stops everything that stores until it is fixed, and the message says which entry it is.
+
 ## Splitting Mega-Files
 
 Some transcript exports concatenate multiple sessions into one huge file. Split them first:

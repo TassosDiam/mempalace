@@ -13,6 +13,9 @@ def cmd_mine(args):
     for raw in args.include_ignored or []:
         include_ignored.extend(part.strip() for part in raw.split(",") if part.strip())
 
+    # Before a daemon or a hub hears of the folder: its path names the project.
+    _exit_on_excluded_folder(args.dir if source_adapter or mode != "convos" else None)
+
     payload = {
         "source": os.path.abspath(os.path.expanduser(args.dir)),
         "mode": mode,
@@ -237,6 +240,19 @@ def cmd_mine(args):
         sys.exit(1)
 
 
+def _exit_on_excluded_folder(folder: Optional[str] = None) -> None:
+    """Stop when ``exclude_projects`` cannot be read, or has ``folder``."""
+    from ..exclusion import ExcludedFolderError, ExcludeProjectsInvalid
+
+    try:
+        excluded = MempalaceConfig().exclude_projects
+        if folder is not None:
+            excluded.refuse(folder)
+    except (ExcludeProjectsInvalid, ExcludedFolderError) as exc:
+        print(f"mempalace: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
 class UnknownSourceAdapterError(ValueError):
     """Raised when an explicit ``--source`` name is absent from the registry."""
 
@@ -355,6 +371,9 @@ def mine_source_adapter(
             "mempalace mine does not support yet"
         )
 
+    excluded = MempalaceConfig(palace_path=palace_path).exclude_projects
+    excluded.refuse(source_path)
+
     # A dry run must never open a collection: backend opens can create or
     # repair storage even when requested as read-only.  Non-dry runs hold one
     # writer lease from handle creation through adapter iteration, including
@@ -404,6 +423,10 @@ def mine_source_adapter(
                         RuntimeWarning,
                         stacklevel=2,
                     )
+                    continue
+                if isinstance(result, (DrawerRecord, MediaAsset)) and excluded.covers(
+                    result.source_file
+                ):
                     continue
                 if isinstance(result, DrawerRecord):
                     drawers_written += 1
@@ -461,8 +484,10 @@ def cmd_sweep(args):
     different IDs.
     """
     from ..capture import left_out_line
+    from ..exclusion import excluded_line
     from ..sweeper import sweep, sweep_directory
 
+    _exit_on_excluded_folder()
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
     # Resolved here, the way the direct route reads it: the daemon keeps the
     # cwd it was started in. A file keeps its own name, which becomes its
@@ -508,6 +533,8 @@ def cmd_sweep(args):
     else:
         print(f"  ERROR: Not a file or directory: {target}", file=sys.stderr)
         sys.exit(1)
+    if result.get("excluded"):
+        print(f"  {excluded_line(result['excluded'])}")
     if result.get("left_out"):
         print(f"  {left_out_line(result['left_out'])}")
     failures = result.get("failures") or []

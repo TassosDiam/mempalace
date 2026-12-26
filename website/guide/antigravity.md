@@ -138,6 +138,9 @@ Any one of these silently disables both hooks:
 | `~/.mempalace/config.json`          | `{ "hooks": { "auto_save": false }}` |
 | (remove `~/.mempalace/` entirely)   | palace nuke = no-op hooks            |
 
+To save nothing of some projects only, list their folders in
+[`exclude_projects`](/guide/mining#projects-that-are-never-stored).
+
 Each kill switch results in `{}` on stdout and exit 0 — the hook
 becomes a no-op without removing the plugin.
 

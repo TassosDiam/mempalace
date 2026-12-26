@@ -268,6 +268,36 @@ except Exception:
     return 1
 }
 
+# ── Excluded projects ─────────────────────────────────────────────────
+#
+# Nothing is saved of a project in `exclude_projects` in config.json. The
+# folders of a session are compared in Python, so this hands the hook's
+# stdin ($1) to `mempalace hook excluded`. That costs a start of Python,
+# so it runs only when the config names the setting.
+#
+# Returns 0 (true in shell) when nothing is to be saved, and says so in
+# the log without the path. Only the answer "allowed" saves: a program
+# that does not run, a setting that cannot be read or any other answer
+# does not.
+mempal_in_excluded_project() {
+    local input="${1:-}" event="${2:-?}" conv="${3:-unknown}" cfg answer
+    cfg="$(mempal_config_dir)/config.json"
+    [ -f "$cfg" ] || return 1
+    # 1 is "not in there"; anything else is a match or a file grep cannot read.
+    grep -q 'exclude_projects' "$cfg" 2>/dev/null
+    [ $? -ne 1 ] || return 1
+    answer="$(printf '%s' "$input" | mempal_run_mempalace hook excluded 2>/dev/null)"
+    case "$answer" in
+        allowed) return 1 ;;
+        excluded) mempal_log "$event" "$conv" "excluded project; nothing saved" ;;
+        *)
+            mempal_log "$event" "$conv" \
+                "WARN: exclude_projects could not be checked; nothing saved. Does $MEMPAL_PYTHON_BIN have mempalace, and is the setting a list of folders?"
+            ;;
+    esac
+    return 0
+}
+
 # ── camelCase JSON parser (Antigravity stdin) ────────────────────────
 #
 # Reads JSON from stdin once and prints a sanitized, sentinel-bracketed

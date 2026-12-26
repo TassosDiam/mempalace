@@ -102,6 +102,13 @@ FOLDER_ROOM_MAP = {
 }
 
 
+def _excluded_projects():
+    """The folders a room is not to be named after either."""
+    from .config import MempalaceConfig
+
+    return MempalaceConfig().exclude_projects
+
+
 def detect_rooms_from_folders(project_dir: str) -> list:
     """
     Walk the project folder structure.
@@ -110,6 +117,7 @@ def detect_rooms_from_folders(project_dir: str) -> list:
     """
     project_path = Path(project_dir).expanduser().resolve()
     found_rooms = {}
+    excluded = _excluded_projects()
 
     SKIP_DIRS = {
         ".git",
@@ -131,7 +139,7 @@ def detect_rooms_from_folders(project_dir: str) -> list:
         except OSError as exc:
             logger.debug("Skipping %s: %s", item, exc)
             continue
-        if is_dir and item.name not in SKIP_DIRS:
+        if is_dir and item.name not in SKIP_DIRS and not excluded.covers(item):
             name_lower = item.name.lower().replace("-", "_")
             if name_lower in FOLDER_ROOM_MAP:
                 room_name = FOLDER_ROOM_MAP[name_lower]
@@ -150,7 +158,7 @@ def detect_rooms_from_folders(project_dir: str) -> list:
         except OSError as exc:
             logger.debug("Skipping %s: %s", item, exc)
             continue
-        if item_is_dir and item.name not in SKIP_DIRS:
+        if item_is_dir and item.name not in SKIP_DIRS and not excluded.covers(item):
             try:
                 subitems = list(
                     item.iterdir()
@@ -166,7 +174,11 @@ def detect_rooms_from_folders(project_dir: str) -> list:
                 except OSError as exc:
                     logger.debug("Skipping %s: %s", subitem, exc)
                     continue
-                if subitem_is_dir and subitem.name not in SKIP_DIRS:
+                if (
+                    subitem_is_dir
+                    and subitem.name not in SKIP_DIRS
+                    and not excluded.covers(subitem)
+                ):
                     name_lower = subitem.name.lower().replace("-", "_")
                     if name_lower in FOLDER_ROOM_MAP:
                         room_name = FOLDER_ROOM_MAP[name_lower]
@@ -204,11 +216,13 @@ def detect_rooms_from_files(project_dir: str) -> list:
     """
     project_path = Path(project_dir).expanduser().resolve()
     keyword_counts = defaultdict(int)
+    excluded = _excluded_projects()
 
     SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
     for _root, dirs, filenames in os.walk(project_path):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        excluded.prune(_root, dirs)
         for filename in filenames:
             name_lower = filename.lower().replace("-", "_").replace(" ", "_")
             for keyword, room in FOLDER_ROOM_MAP.items():

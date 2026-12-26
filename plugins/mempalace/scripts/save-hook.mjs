@@ -19,6 +19,7 @@ import {
   ensureStateDir,
   gcStaleState,
   hookLog,
+  inExcludedProject,
   inferWing,
   isKillSwitchTripped,
   isValidTranscriptPath,
@@ -150,6 +151,12 @@ function main() {
 
   if (terminationReason === 'error') {
     hookLog(stateDir, 'stop', conversationId, 'skipping save: terminationReason=error');
+    emitStopPass();
+    process.exit(0);
+  }
+
+  // Before the workspace is logged.
+  if (inExcludedProject(rawInput, home, stateDir, 'stop', conversationId)) {
     emitStopPass();
     process.exit(0);
   }

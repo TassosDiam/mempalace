@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from mempalace.exclusion import ExcludedProjects
 from mempalace.media import MediaAssetError, asset_from_path, store_media_asset
 from mempalace.sources.base import SourceRef
 from mempalace.sources.media import MediaAdapter
@@ -394,7 +395,9 @@ def test_media_adapter_runner_dry_run_counts_assets_without_embedding_or_storage
     monkeypatch.setattr(
         cli,
         "MempalaceConfig",
-        lambda *args, **kwargs: SimpleNamespace(palace_path=str(tmp_path / "palace")),
+        lambda *args, **kwargs: SimpleNamespace(
+            palace_path=str(tmp_path / "palace"), exclude_projects=ExcludedProjects()
+        ),
     )
     monkeypatch.setattr(
         embedding,
@@ -427,6 +430,7 @@ def test_cli_reports_global_provider_error_instead_of_zero_success(tmp_path, mon
     class _Config:
         palace_path = str(tmp_path / "palace")
         embedding_model = "minilm"
+        exclude_projects = ExcludedProjects()
 
         def __init__(self, palace_path=None):
             self.palace_path = palace_path or self.__class__.palace_path

@@ -27,6 +27,7 @@ Public:
     is_transcript_file(path) -> bool
     is_claude_projects_folder(path) -> bool
     in_claude_projects(path) -> bool
+    claude_project_name(path) -> str | None
     is_session_folder(path) -> bool
     is_antigravity_logs(path) -> bool
     is_beside_antigravity_logs(path) -> bool
@@ -82,8 +83,8 @@ _GEMINI_FIELDS = [re.compile(rf'"{key}"\s*:\s*"[^"]') for key in _GEMINI_KEYS]
 # A JSON object alone on the first line, and more after it.
 _STARTS_WITH_RECORD = re.compile(r"\s*\{[^\n]*\}[ \t\r]*\n\s*\S")
 
-_SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
-_SESSION_SUBFOLDERS = {"tool-results", "subagents"}
+SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+SESSION_SUBFOLDERS = {"tool-results", "subagents"}
 # The folder Antigravity keeps for itself in the one of a conversation. Its ``logs/`` has the transcript.
 _ANTIGRAVITY_FOLDER = ".system_generated"
 
@@ -93,7 +94,7 @@ _ANSWERS = ("AskUserQuestion", "ExitPlanMode")
 # How a result begins when the user turned the call down; what they wrote then follows.
 _REFUSED = "The user doesn't want to proceed with this tool use"
 # The tool that starts a subagent, by its name today and its older one.
-_SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
+SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
 
 # A text of a user record that begins with one of these is all the harness's: the output of a
 # command typed with "!" or "/", or news of a background task.
@@ -236,6 +237,15 @@ def in_claude_projects(path) -> bool:
     )
 
 
+def claude_project_name(path) -> Optional[str]:
+    """The name of the folder in Claude Code's that ``path`` is or lies in (``-w-app``)."""
+    path = Path(path).expanduser()
+    for p in (path, *path.parents):
+        if _is_named_projects(p.parent) or _is_project_slug(p):
+            return p.name
+    return None
+
+
 def is_subagent_file(path) -> bool:
     """Whether ``path`` is a transcript Claude Code keeps for a subagent of a session."""
     return any(p.name.lower() == "subagents" and in_claude_projects(p) for p in Path(path).parents)
@@ -284,9 +294,9 @@ def is_session_folder(path) -> bool:
         return True
     if path.name == "tool-outputs":
         return _is_gemini_project(path.parent)
-    if _SESSION_ID.fullmatch(path.name):
+    if SESSION_ID.fullmatch(path.name):
         return path.with_name(f"{path.name}.jsonl").is_file() or in_claude_projects(path)
-    return path.name.lower() in _SESSION_SUBFOLDERS and in_claude_projects(path)
+    return path.name.lower() in SESSION_SUBFOLDERS and in_claude_projects(path)
 
 
 def refuse_transcripts_folder(path) -> None:
@@ -322,12 +332,12 @@ class Capture:
         """Whether the output of ``tool`` is stored, shortened as in "all"."""
         if not self.messages_only or tool in self.keep_tool_output:
             return True
-        return tool in _SUBAGENT_TOOLS and self.keeps_subagents
+        return tool in SUBAGENT_TOOLS and self.keeps_subagents
 
     @property
     def keeps_subagents(self) -> bool:
         """What a subagent said is the output of the tool that started it."""
-        return not self.messages_only or not _SUBAGENT_TOOLS.isdisjoint(self.keep_tool_output)
+        return not self.messages_only or not SUBAGENT_TOOLS.isdisjoint(self.keep_tool_output)
 
 
 def is_users_answer(tool: str, text: str, is_error: bool) -> bool:

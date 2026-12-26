@@ -72,7 +72,8 @@
 #   MEMPALACE_HOOKS_AUTO_SAVE=false — matches the Claude Code hooks
 #   ~/.mempalace/config.json "hooks.auto_save": false
 #
-# Any one of these short-circuits the hook to `{}` and exits 0.
+# Any one of these short-circuits the hook to `{}` and exits 0. So does a
+# session of a project in "exclude_projects" in config.json.
 
 # Resolve the directory this script lives in so we can source the
 # sibling lib/common.sh whether the user invoked us by absolute path,
@@ -132,6 +133,12 @@ mempal_parse_stdin "$INPUT"
 if [ "$MEMPAL_PARSE_OK" != "1" ]; then
     mempal_dump_bad_input "$INPUT" "stop"
     # Fail-open: don't block the host on a parse error.
+    mempal_emit '{}'
+    exit 0
+fi
+
+# Before anything is logged of the workspace, counted or mined.
+if mempal_in_excluded_project "$INPUT" "stop"; then
     mempal_emit '{}'
     exit 0
 fi

@@ -453,7 +453,7 @@ def _within_root(path: Path, root: Path) -> bool:
         return False
 
 
-def scan_formats(directory: Union[Path, str]) -> list[Path]:
+def scan_formats(directory: Union[Path, str], excluded: Optional[list] = None) -> list[Path]:
     """Walk ``directory`` recursively and return supported files, sorted.
 
     Skips:
@@ -462,6 +462,7 @@ def scan_formats(directory: Union[Path, str]) -> list[Path]:
       - Symlinks (prevents circular links / processing the same file via
         multiple paths; mirrors ``miner.py`` and ``convo_miner.py``)
       - Files whose suffix isn't in ``SUPPORTED_FORMATS``
+      - Folders in ``exclude_projects``; ``excluded``, a list, receives them
 
     Returns a list of ``Path`` objects. The order is deterministic
     (sorted by path) so a re-mine processes files in the same order each
@@ -475,6 +476,11 @@ def scan_formats(directory: Union[Path, str]) -> list[Path]:
         return []
 
     found: list[Path] = []
+    excluded = [] if excluded is None else excluded
+    excluded_projects = MempalaceConfig().exclude_projects
+    if excluded_projects.covers(root):
+        excluded.append(root)
+        return []
     for dirpath, dirnames, filenames in os.walk(root):
         # Mutate dirnames in place to prune the walk. Uses the shared
         # palace.SKIP_DIRS constant so this stays in sync with the other
@@ -485,6 +491,7 @@ def scan_formats(directory: Union[Path, str]) -> list[Path]:
         dirnames[:] = [
             d for d in dirnames if d not in SKIP_DIRS and not _is_junction(Path(dirpath) / d)
         ]
+        excluded_projects.prune(dirpath, dirnames, excluded)
         for name in filenames:
             if name in _SKIP_FILENAMES:
                 continue
@@ -521,6 +528,7 @@ def _print_mine_summary(
     files_errored: int,
     total_drawers: int,
     status_counts: dict,
+    folders_excluded: int = 0,
 ) -> None:
     """Print the post-mine summary block.
 
@@ -535,6 +543,8 @@ def _print_mine_summary(
     print(f"  Files extracted:   {files_with_text}")
     print(f"  Files skipped:     {files_skipped}")
     print(f"  Files errored:     {files_errored}")
+    if folders_excluded:
+        print(f"  Folders of excluded projects, not read: {folders_excluded}")
     print(f"  Total drawers:     {total_drawers}")
     if status_counts:
         print("  Extraction status:")
@@ -793,7 +803,10 @@ def mine_formats(
       IDs are deterministic (re-mining upserts to the same rows).
     - A real mine holds ``mine_palace_lock`` for its whole run, like the
       project and conversation miners.
+    - Raises :class:`~mempalace.exclusion.ExcludedFolderError` for a folder in
+      ``exclude_projects``.
     """
+    MempalaceConfig(palace_path=palace_path).exclude_projects.refuse(format_dir)
     if dry_run:
         return _mine_formats_impl(format_dir, palace_path, wing, agent, limit, dry_run)
     with mine_palace_lock(palace_path):
@@ -860,13 +873,14 @@ def _mine_formats_impl(
     files_with_text = 0
     files_failed: list = []
     files_processed = 0
+    excluded: list = []
     status_counts: dict = defaultdict(int)
     interrupted = None
 
     try:
         # Use the resolved ``format_path``, not the raw ``format_dir``, so that
         # ``~/docs`` and relative inputs work consistently.
-        files = scan_formats(format_path)
+        files = scan_formats(format_path, excluded=excluded)
 
         print(f"\n{'=' * 55}")
         print("  MemPalace Mine -- Format extraction")
@@ -1059,6 +1073,7 @@ def _mine_formats_impl(
         files_errored=len(files_failed),
         total_drawers=total_drawers,
         status_counts=status_counts,
+        folders_excluded=len(excluded),
     )
     if interrupted is not None:
         raise interrupted

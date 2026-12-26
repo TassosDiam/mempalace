@@ -18,6 +18,7 @@ def cmd_init(args):
         explicit_palace = os.path.abspath(os.path.expanduser(args.palace))
         os.environ["MEMPALACE_PALACE_PATH"] = explicit_palace
 
+    _exit_on_excluded_folder(args.dir)
     cfg = MempalaceConfig()
     # Before any setter below writes the file, so a new config.json records
     # --palace too. Only explicit choices are written: a MEMPALACE_PALACE_PATH

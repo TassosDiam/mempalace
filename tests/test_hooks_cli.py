@@ -13,6 +13,7 @@ from hypothesis import given, strategies as st
 
 import mempalace.hooks_cli as hooks_cli_mod
 from mempalace.config import sanitize_name
+from mempalace.exclusion import ExcludedProjects
 from mempalace.hooks_cli import (
     SAVE_INTERVAL,
     _claim_mine_slot,
@@ -2631,6 +2632,7 @@ def test_stop_hook_enabled_by_default(tmp_path):
     save_result = {"drawers_filed": 1, "messages_folded": 3, "themes": ["auto-save"]}
     with patch("mempalace.hooks_cli.MempalaceConfig") as mock_cfg_cls:
         mock_cfg_cls.return_value.hooks_auto_save = True
+        mock_cfg_cls.return_value.exclude_projects = ExcludedProjects()
         mock_cfg_cls.return_value.hook_silent_save = True
         mock_cfg_cls.return_value.hook_desktop_toast = False
         with patch("mempalace.hooks_cli._save_diary_direct", return_value=save_result):
@@ -2663,6 +2665,7 @@ def test_precompact_hook_enabled_by_default(tmp_path):
     """When auto_save is true, precompact mines synchronously then returns {}."""
     with patch("mempalace.hooks_cli.MempalaceConfig") as mock_cfg_cls:
         mock_cfg_cls.return_value.hooks_auto_save = True
+        mock_cfg_cls.return_value.exclude_projects = ExcludedProjects()
         with patch("mempalace.hooks_cli._mine_sync") as mock_mine:
             result = _capture_hook_output(
                 hook_precompact,
@@ -2842,6 +2845,7 @@ def test_session_end_uses_detached_paths_not_sync_mine(tmp_path):
     last_save_file.write_text("2", encoding="utf-8")
     with patch("mempalace.hooks_cli.MempalaceConfig") as mock_cfg_cls:
         mock_cfg_cls.return_value.hooks_auto_save = True
+        mock_cfg_cls.return_value.exclude_projects = ExcludedProjects()
         mock_cfg_cls.return_value.hook_desktop_toast = False
         with (
             patch(
@@ -2892,11 +2896,20 @@ def test_session_end_disabled_by_config_clears_marker(tmp_path):
 
 
 def test_session_end_defaults_to_saving_when_config_unreadable(tmp_path):
-    """A corrupt/unreadable config must not lose the final save: the handler
-    defaults to auto-save on (toasts off) instead of crashing the hook."""
+    """A hook setting that cannot be read must not lose the final save: the handler
+    defaults to auto-save on (toasts off) instead of crashing the hook. That no project
+    is excluded has to be known: test_exclude_projects_hooks.py has a config that is not."""
+
+    class _NoHookSettings:
+        exclude_projects = ExcludedProjects()
+
+        @property
+        def hooks_auto_save(self):
+            raise RuntimeError("corrupt config")
+
     transcript = tmp_path / "t.jsonl"
     _write_transcript(transcript, [{"message": {"role": "user", "content": "hi"}}])
-    with patch("mempalace.hooks_cli.MempalaceConfig", side_effect=RuntimeError("corrupt config")):
+    with patch("mempalace.hooks_cli.MempalaceConfig", _NoHookSettings):
         with (
             patch(
                 "mempalace.hooks_cli._save_diary_direct",
@@ -2923,6 +2936,7 @@ def test_session_end_clears_marker_even_if_capture_raises(tmp_path):
     last_save_file.write_text("5", encoding="utf-8")
     with patch("mempalace.hooks_cli.MempalaceConfig") as mock_cfg_cls:
         mock_cfg_cls.return_value.hooks_auto_save = True
+        mock_cfg_cls.return_value.exclude_projects = ExcludedProjects()
         mock_cfg_cls.return_value.hook_desktop_toast = False
         with (
             patch("mempalace.hooks_cli.STATE_DIR", tmp_path),
@@ -2972,6 +2986,7 @@ def test_session_end_auto_ingest_only_when_no_transcript(tmp_path):
     last_save_file.write_text("3", encoding="utf-8")
     with patch("mempalace.hooks_cli.MempalaceConfig") as mock_cfg_cls:
         mock_cfg_cls.return_value.hooks_auto_save = True
+        mock_cfg_cls.return_value.exclude_projects = ExcludedProjects()
         mock_cfg_cls.return_value.hook_desktop_toast = False
         with (
             patch("mempalace.hooks_cli._ingest_transcript") as mock_ingest,
@@ -3000,6 +3015,7 @@ def test_session_end_rejects_invalid_transcript_path(tmp_path):
     last_save_file.write_text("5", encoding="utf-8")
     with patch("mempalace.hooks_cli.MempalaceConfig") as mock_cfg_cls:
         mock_cfg_cls.return_value.hooks_auto_save = True
+        mock_cfg_cls.return_value.exclude_projects = ExcludedProjects()
         mock_cfg_cls.return_value.hook_desktop_toast = False
         with (
             patch("mempalace.hooks_cli._ingest_transcript") as mock_ingest,
@@ -3026,6 +3042,7 @@ def test_session_end_accepts_full_sessionend_payload(tmp_path):
     _write_transcript(transcript, [{"message": {"role": "user", "content": "hi"}}])
     with patch("mempalace.hooks_cli.MempalaceConfig") as mock_cfg_cls:
         mock_cfg_cls.return_value.hooks_auto_save = True
+        mock_cfg_cls.return_value.exclude_projects = ExcludedProjects()
         mock_cfg_cls.return_value.hook_desktop_toast = False
         with (
             patch(
@@ -3078,6 +3095,7 @@ def test_session_end_checkpoint_visible_to_diary_read(
 
     with patch("mempalace.hooks_cli.MempalaceConfig") as mock_cfg_cls:
         mock_cfg_cls.return_value.hooks_auto_save = True
+        mock_cfg_cls.return_value.exclude_projects = ExcludedProjects()
         mock_cfg_cls.return_value.hook_desktop_toast = False
         spawned = {}
 

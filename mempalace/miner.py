@@ -198,6 +198,7 @@ from .config import (  # noqa: E402  (kept here for the legacy alias)
     DEFAULT_CHUNK_OVERLAP as CHUNK_OVERLAP,
     DEFAULT_CHUNK_SIZE as CHUNK_SIZE,
     DEFAULT_MIN_CHUNK_SIZE as MIN_CHUNK_SIZE,
+    MempalaceConfig,
 )
 
 MAX_FILE_SIZE = 500 * 1024 * 1024  # 500 MB — skip files larger than this.
@@ -1963,8 +1964,12 @@ def scan_project(
     exclude_patterns: list = None,
     quiet: bool = False,
     transcripts: list = None,
+    excluded: list = None,
 ) -> list:
     """Return list of all readable file paths under ``project_dir``.
+
+    Folders in ``exclude_projects`` are left out, and nothing brings them back.
+    ``excluded``, a list, receives those that were in the way.
 
     Session transcripts are left out, with the folders Claude Code keeps beside
     them (see :mod:`mempalace.capture`): they are for ``--mode convos``. An
@@ -1990,7 +1995,10 @@ def scan_project(
     project_path = Path(project_dir).expanduser().resolve()
     files = []
     transcripts = [] if transcripts is None else transcripts
-    if any(map(is_session_folder, (project_path, *project_path.parents))):
+    excluded_projects = MempalaceConfig().exclude_projects
+    if excluded_projects.covers(project_path) or any(
+        map(is_session_folder, (project_path, *project_path.parents))
+    ):
         return files
     active_matchers = []
     matcher_cache = {}
@@ -2020,6 +2028,7 @@ def scan_project(
             if current_matcher is not None:
                 active_matchers.append(current_matcher)
 
+        excluded_projects.prune(root, dirs, excluded)
         dirs[:] = [
             d
             for d in dirs
@@ -2152,9 +2161,12 @@ def mine(
     disables the cap entirely.
 
     Raises :class:`~mempalace.capture.TranscriptsFolderError` for the folder
-    where Claude Code keeps its sessions; those are for ``--mode convos``.
+    where Claude Code keeps its sessions; those are for ``--mode convos``. For a
+    folder in ``exclude_projects`` it raises
+    :class:`~mempalace.exclusion.ExcludedFolderError`.
     """
     try:
+        MempalaceConfig().exclude_projects.refuse(project_dir)
         refuse_transcripts_folder(project_dir)
         if dry_run:
             return _mine_impl(
@@ -2215,7 +2227,7 @@ def _project_wing(raw, project_path: Path) -> str:
 
 
 def _print_files_skipped(
-    other: int, transcripts: int, chunk_capped: int, chunk_cap: int, dry_run: bool
+    other: int, transcripts: int, excluded: int, chunk_capped: int, chunk_cap: int, dry_run: bool
 ) -> None:
     """The skip lines of the mine summary; ``other`` is every skip not named below it."""
     # The residual skip bucket label depends on mode: dry-run bypasses
@@ -2231,6 +2243,8 @@ def _print_files_skipped(
     print(f"  {residual_label}: {other}")
     if transcripts:
         print(f"  Session transcripts skipped: {transcripts} (mine them with --mode convos)")
+    if excluded:
+        print(f"  Folders of excluded projects, not read: {excluded}")
     if chunk_capped > 0:
         # ``chunk_cap`` is necessarily > 0 here: ``process_file`` only emits
         # the ``"chunk_cap"`` skip_reason when its own ``effective_cap > 0``
@@ -2270,6 +2284,7 @@ def _mine_impl(
     exclude_patterns = config.get("exclude_patterns", [])
 
     transcripts: list = []
+    excluded: list = []
     if files is None:
         files = scan_project(
             project_dir,
@@ -2277,11 +2292,16 @@ def _mine_impl(
             include_ignored=include_ignored,
             exclude_patterns=exclude_patterns,
             transcripts=transcripts,
+            excluded=excluded,
         )
-    elif exclude_patterns:
-        files = _apply_exclude_patterns_to_prescanned_files(
-            files, project_path, exclude_patterns, include_ignored
-        )
+    else:
+        # The setting may have changed since the caller scanned.
+        excluded_projects = palace_config.exclude_projects
+        files = [f for f in files if not excluded_projects.covers(f)]
+        if exclude_patterns:
+            files = _apply_exclude_patterns_to_prescanned_files(
+                files, project_path, exclude_patterns, include_ignored
+            )
 
     from .embedding import describe_device
 
@@ -2448,6 +2468,7 @@ def _mine_impl(
         _print_files_skipped(
             max(0, files_skipped - files_skipped_chunk_cap - files_skipped_transcript),
             len(transcripts),
+            len(excluded),
             files_skipped_chunk_cap,
             effective_chunk_cap,
             dry_run,

@@ -68,6 +68,8 @@ Both lifecycle hooks fail open (`exit 0` with `{}`) and share `~/.mempalace/hook
 | `MEMPALACE_HOOKS_AUTO_SAVE` | `true` | Set to `false` (or `{"hooks": {"auto_save": false}}` in `~/.mempalace/config.json`) to disable hooks. |
 | `MEMPAL_PYTHON` | auto-detected | Override the Python interpreter path (auto-detected from `mempalace-mcp` / `uv tool` / `pipx` / `PATH`). |
 
+Nothing is saved of the projects whose folders are in `exclude_projects` in `~/.mempalace/config.json`, for example `{"exclude_projects": ["~/work/infra"]}`.
+
 ## Links & Documentation
 
 - **Repository**: <https://github.com/MemPalace/mempalace>

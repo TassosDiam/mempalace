@@ -70,6 +70,12 @@ if [ "$MEMPAL_PARSE_OK" != "1" ]; then
     exit 0
 fi
 
+# Before anything is logged of the transcript, mined or left for the next stop.
+if mempal_in_excluded_project "$INPUT" "preCompact"; then
+    mempal_emit '{}'
+    exit 0
+fi
+
 mempal_log "preCompact" "$MEMPAL_CONV_ID" \
     "trigger=${MEMPAL_TRIGGER:-?} transcript=$MEMPAL_TRANSCRIPT"
 

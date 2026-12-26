@@ -118,6 +118,10 @@ Any one of these disables both hooks (silent passthrough, exit 0):
 | `~/.mempalace/config.json`               | `{"hooks": {"auto_save": false}}` |
 | Removing `~/.mempalace/` entirely        | (palace nuke)                  |
 
+To save nothing of some projects only, list their folders in `exclude_projects` in
+`~/.mempalace/config.json`: `{"exclude_projects": ["~/work/infra"]}`. The save hook then asks
+`mempalace hook excluded` before it counts or mines, and saves nothing when it cannot ask.
+
 ## Workspace-scoped install (advanced)
 
 If you want MemPalace to load only inside a specific workspace,

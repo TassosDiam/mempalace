@@ -330,6 +330,7 @@ def run_sweep(payload: dict[str, Any]) -> dict[str, Any]:
 
     from .capture import left_out_line
     from .daemon import LOCK_REFUSAL_ERROR_CLASS
+    from .exclusion import excluded_line
     from .palace import MineAlreadyRunning
     from .sweeper import sweep, sweep_directory
 
@@ -370,6 +371,8 @@ def run_sweep(payload: dict[str, Any]) -> dict[str, Any]:
             "exit_code": 1,
         }
 
+    if result.get("excluded"):
+        print(f"  {excluded_line(result['excluded'])}")
     if result.get("left_out"):
         print(f" {left_out_line(result['left_out'])}")
     failures = result.get("failures") or []

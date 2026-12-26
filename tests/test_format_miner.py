@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 import pytest
 
+from mempalace.exclusion import ExcludedProjects
 from mempalace.format_miner import (
     DEFAULT_MAX_FILE_SIZE,
     SUPPORTED_FORMATS,
@@ -1493,6 +1494,7 @@ def test_mine_formats_threads_chunk_size_from_user_config(monkeypatch, tmp_path:
         chunk_size = 1234
         chunk_overlap = 56
         min_chunk_size = 78
+        exclude_projects = ExcludedProjects()
 
         @property
         def palace_path(self):
