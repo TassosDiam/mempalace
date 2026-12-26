@@ -11,6 +11,7 @@ Supported:
     - OpenAI Codex CLI JSONL
     - Gemini CLI JSONL (~/.gemini/tmp/<project_hash>/chats/session-*.jsonl)
     - Antigravity JSONL (~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/)
+    - Cursor JSONL (~/.cursor/projects/<name>/agent-transcripts/)
     - Pi agent JSONL
     - Gemini CLI / Google AI Studio JSON sessions (contents / messages / flat list)
     - Continue.dev session JSON (~/.continue/sessions/*.json)
@@ -39,10 +40,13 @@ from .capture import (
     CLAUDE_CODE,
     CODEX,
     COMMAND_SHOWN,
+    CURSOR,
+    CURSOR_ROLES,
     PI,
     Capture,
     TypedRecords,
     command_line,
+    in_cursor_transcripts,
     is_subagent_file,
     is_typed_command,
     is_users_answer,
@@ -368,9 +372,13 @@ def _split_conversations(content: str, filepath: str) -> list:
     if platform in _SESSION_READERS:
         normalized = _attempt(_SESSION_READERS[platform], content)
         return [normalized] if normalized else []
+    if platform == CURSOR:
+        return _read_cursor_jsonl(content, subagent=is_subagent_file(filepath))
     session = platform == CLAUDE_CODE
     # Which part of a record in an unknown format is the output of a tool, nobody can tell.
-    records = _messages_only() is not None and (platform or ext in (".json", ".jsonl"))
+    records = _messages_only() is not None and (
+        platform or ext in (".json", ".jsonl") or in_cursor_transcripts(filepath)
+    )
 
     # Already has > markers — pass through unchanged.
     lines = content.split("\n")
@@ -1008,6 +1016,148 @@ def _try_pi_jsonl(content: str, *, session: bool = False) -> Optional[str]:
     return None
 
 
+# The time Cursor puts before what was typed.
+_CURSOR_TIME = re.compile(r"\A\s*<timestamp>[^<>\n]*</timestamp>\s*")
+# What stands in an answer where its thinking was.
+_CURSOR_THINKING = "[REDACTED]"
+# How the message our own stop hook sends to the agent begins (hooks/cursor).
+_CURSOR_CHECKPOINT = "MemPalace save checkpoint. Call mempalace_checkpoint ONCE with: "
+# The tools of Cursor that Claude Code has too: its name for each, and for the fields it shows.
+_FILE = {"path": "file_path"}
+_CURSOR_TOOLS = {
+    "Shell": ("Bash", {}),
+    "Read": ("Read", _FILE),
+    "Write": ("Write", _FILE),
+    "StrReplace": ("Edit", _FILE),
+    "Delete": ("Delete", _FILE),
+    "Grep": ("Grep", {}),
+    "Glob": ("Glob", {"glob_pattern": "pattern"}),
+}
+
+
+def _is_cursor_record(record) -> bool:
+    """Whether ``record`` has a form a line of Cursor is known to have: a message made of blocks,
+    or the note that a turn ended."""
+    if not isinstance(record, dict):
+        return False
+    if "type" in record:
+        return record["type"] == "turn_ended" and "role" not in record
+    message = record.get("message")
+    blocks = message.get("content") if isinstance(message, dict) else None
+    return (
+        record.get("role") in CURSOR_ROLES
+        and isinstance(blocks, list)
+        and all(isinstance(b, dict) and isinstance(b.get("type"), str) for b in blocks)
+        and all(isinstance(b.get("text"), str) for b in blocks if b["type"] == "text")
+    )
+
+
+def _cursor_records(content: str) -> Optional[list]:
+    """The records of a transcript of Cursor, or None when one line is of another form. Its last
+    line may be half there: Cursor can still be writing it."""
+    records = []
+    *whole, last = content.split("\n")
+    for line in filter(str.strip, (*whole, last)):
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            if line is last and line.lstrip().startswith("{"):
+                break
+            return None
+        if not _is_cursor_record(record):
+            return None
+        records.append(record)
+    return records
+
+
+def _cursor_request(text: str) -> Tuple[Optional[str], str]:
+    """What the user typed, out of a text of theirs, and what else is in it but the time.
+
+    Cursor puts it in ``<user_query>``, and open files, rules and notes of its own around that.
+    What was typed may hold the same tags, so it goes from the first opening tag to the last
+    closing one. None when there are no tags.
+    """
+    text = _CURSOR_TIME.sub("", text)
+    before, _tag, rest = text.partition("<user_query>")
+    typed, closed, after = rest.rpartition("</user_query>")
+    return (typed.strip(), before + after) if closed else (None, text)
+
+
+def _cursor_block(block: dict) -> dict:
+    """A block of an answer, a call in the names of Claude Code and a text without the mark for
+    hidden thinking."""
+    if block["type"] == "text":
+        text = block["text"].rstrip()
+        shown = text.removesuffix(_CURSOR_THINKING)
+        if shown == text or shown.rpartition("\n")[2].strip():
+            return block
+        _record("conversations.content_block_drop")
+        return {**block, "text": shown.rstrip()}
+    if block["type"] != "tool_use":
+        return block
+    name, given = block.get("name"), block.get("input")
+    name, given = name if isinstance(name, str) else "Unknown", given or {}
+    given = given if isinstance(given, dict) else {}
+    if name in _CURSOR_TOOLS:
+        name, fields = _CURSOR_TOOLS[name]
+        given = {fields.get(k, k): v for k, v in given.items() if isinstance(v, (str, int))}
+    return {**block, "name": name, "input": given}
+
+
+def cursor_conversation(records: list, *, subagent: bool = False) -> Optional[str]:
+    """The conversation in the records of a session of Cursor, or None when nothing was said.
+
+    From the first message with a ``<user_query>`` on, one without it is of the editor. An older
+    transcript has no such tags, and there the message is all the user's. ``subagent`` says that
+    the session is one of a subagent.
+    """
+    run, capture = _NORMALIZE_RUN.get(), _messages_only()
+    left_out = run.left_out if run is not None else Counter()
+    records = [record for record in records if "role" in record]
+    if subagent and capture is not None and not capture.keeps_subagents:
+        left_out["subagent"] += len(records)
+        return None
+    messages, tools, tagged = [], {}, False
+    for record in records:
+        role, blocks = record["role"], record["message"]["content"]
+        if role == "user":
+            asked = [_cursor_request(b["text"]) for b in blocks if b["type"] == "text"]
+            typed = [text for text, _rest in asked if text is not None]
+            tagged = tagged or bool(typed)
+            if tagged and any(rest.strip() for _text, rest in asked):
+                left_out["outside <user_query>"] += 1
+            text = "\n".join(typed if tagged else (rest for _text, rest in asked)).strip()
+            if text.startswith(_CURSOR_CHECKPOINT):
+                left_out["save checkpoint"] += 1
+                text = ""
+            if len(asked) < len(blocks):
+                _record("conversations.content_block_drop")
+        else:
+            blocks = list(map(_cursor_block, blocks))
+            tools.update((b.get("id"), b["name"]) for b in blocks if b["type"] == "tool_use")
+            text = _extract_content(blocks, tool_use_map=tools)
+        text = _hide_private(text)
+        if text and role == "assistant" and messages and messages[-1][0] == "assistant":
+            messages[-1] = ("assistant", f"{messages[-1][1]}\n{text}")
+        elif text:
+            messages.append((role, text))
+    return _messages_to_transcript(messages, hidden=True) if messages else None
+
+
+def _read_cursor_jsonl(content: str, *, subagent: bool) -> list:
+    """Cursor sessions (``~/.cursor/projects/<name>/agent-transcripts/<id>/<id>.jsonl``).
+
+    Its form is documented nowhere, so nothing is guessed: with one line of another form, none
+    of the file is read."""
+    records = _cursor_records(content)
+    if records is None:
+        if (run := _NORMALIZE_RUN.get()) is not None:
+            run.unknown_format = True
+        return []
+    normalized = _attempt(partial(cursor_conversation, subagent=subagent), records)
+    return [normalized] if normalized else []
+
+
 # Formats known by their records that one reader covers: no other is tried, one turn is enough,
 # and without any nothing is filed.
 _SESSION_READERS = {
@@ -1520,7 +1670,7 @@ def _format_tool_use(block: dict) -> str:
         _note_input_left_out(inp, ("pattern",))
         return f"[Glob] {pattern}"
 
-    if name in ("Edit", "Write"):
+    if name in ("Edit", "Write") or (name == "Delete" and "file_path" in inp):
         path = inp.get("file_path", "?")
         _note_input_left_out(inp, ("file_path",))
         return f"[{name} {path}]"
@@ -1664,10 +1814,9 @@ def _cut_tool_result(text: str, tool_name: str) -> str:
 class NormalizeRun:
     """What one file's parse inside ``recording_transforms`` did: the RFC 002
     transformations it applied (``applied``) and the codec its bytes decoded
-    with (``encoding``). When ``capture`` stores messages only, also how many
-    records or blocks were left out as not typed by the user, by reason
-    (``left_out``), and whether the file was, as one of a format no parser
-    knows (``unknown_format``)."""
+    with (``encoding``). Also how many records or blocks were left out as not
+    typed by the user, by reason (``left_out``), and whether the file was, as
+    one of a format no parser knows (``unknown_format``)."""
 
     def __init__(
         self,

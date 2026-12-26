@@ -121,7 +121,7 @@ misconfiguration cannot grow disk usage.
 | Counter key             | `session_id`                                   | `conversation_id` (Cursor's stable per-conv id)     |
 | Loop guard              | `stop_hook_active` flag in stdin               | `loop_count` field in stdin                         |
 | Counting method         | Parses JSONL transcript for user messages      | Counts `stop` invocations (transcript schema undoc) |
-| Capture path            | Background `mine --mode convos` (normalize.py has a Claude parser) | Background mine is best-effort (no Cursor parser); the `followup_message` carries verbatim capture |
+| Capture path            | Background `mine --mode convos` (normalize.py has a Claude parser) | Background mine is best-effort (the reader of an undocumented format is not confirmed yet); the `followup_message` carries verbatim capture |
 | Save default            | Silent — diary nudge opt-IN behind `MEMPAL_VERBOSE=true` | Followup ON by default; opt-OUT via `MEMPAL_CURSOR_SILENT=1` / `MEMPAL_VERBOSE=false` |
 | PreCompact behaviour    | `decision: block` forces save before compaction | Pre-mine + pending-save marker (Cursor preCompact is observational-only) |
 | sessionStart            | n/a (Claude Code has no equivalent)            | `additional_context` injects recall guidance        |
@@ -137,19 +137,20 @@ the full walkthrough with diagrams.
 
 Unlike the Claude Code hook — which is silent by default because its
 background `mempalace mine --mode convos` captures the verbatim transcript
-on its own — Cursor's transcript format is **undocumented** and
-`mempalace/normalize.py` has **no Cursor parser**. The background mine on
-the Cursor `stop`/`preCompact` hooks is therefore **best-effort only**: it
-does not yet yield clean verbatim conversation drawers.
+on its own — Cursor's transcript format is **undocumented**.
+`mempalace/normalize.py` reads the form others have described, and stores
+nothing of a file with a line of another form. The background mine on the
+Cursor `stop`/`preCompact` hooks is therefore **best-effort only** until the
+reader is confirmed on a transcript of a current Cursor.
 
 That makes the `followup_message` the **load-bearing verbatim-capture
 path** for Cursor — it drives the agent to file its own in-context
 verbatim quotes via `mempalace_add_drawer` / `mempalace_diary_write`.
-Silencing it by default would leave a default Cursor install capturing
+Silencing it by default could leave a default Cursor install capturing
 nothing, which is why it is on by default here. Set `MEMPAL_CURSOR_SILENT=1`
 (or `MEMPAL_VERBOSE=false`) if you prefer the Claude-style silent
-behaviour and accept the reduced capture. Once `normalize.py` learns to
-read Cursor transcripts, this default will flip to silent to match Claude.
+behaviour and rely on the background mine. Once the reader is confirmed,
+this default will flip to silent to match Claude.
 
 ## Cost
 

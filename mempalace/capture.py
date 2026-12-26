@@ -7,8 +7,8 @@ harness's own bookkeeping. Only the conversation reader (``normalize.py``) knows
 which parts are the conversation, so a file recognized here is never read as
 plain text by the project miner or by ``init``.
 
-A transcript of Claude Code, Codex, Gemini CLI, Antigravity or Pi is recognized by
-the shape of its records, not by its name or folder, so a copy saved in a project is
+A transcript of Claude Code, Codex, Gemini CLI, Antigravity, Cursor or Pi is recognized
+by the shape of its records, not by its name or folder, so a copy saved in a project is
 recognized too.
 
 What is stored of a conversation is the setting ``convo.capture`` (:class:`Capture`):
@@ -38,6 +38,10 @@ Public:
     is_session_folder(path) -> bool
     is_antigravity_logs(path) -> bool
     is_beside_antigravity_logs(path) -> bool
+    is_cursor_project(path) -> bool
+    is_beside_cursor_transcripts(path) -> bool
+    in_cursor_transcripts(path) -> bool
+    cursor_project_name(path) -> str | None
     claude_code_sessions() -> str
     session_folders() -> list[Path]
 """
@@ -58,7 +62,7 @@ from .fsio import decode_source, open_source_file
 
 CLAUDE_CODE, CODEX = "Claude Code (Anthropic)", "Codex (OpenAI)"
 GEMINI, PI = "Gemini CLI (Google)", "Pi"
-ANTIGRAVITY = "Antigravity (Google)"
+ANTIGRAVITY, CURSOR = "Antigravity (Google)", "Cursor"
 
 # How much of a file ``file_platform`` reads. A session names itself in its
 # first few records; a mine looks at the whole text again before it stores any.
@@ -79,10 +83,13 @@ _GEMINI_KEYS = ("sessionId", "projectHash")
 _STEP_KEYS = ("source", "type", "status")
 ANTIGRAVITY_USERS = ("USER_EXPLICIT", "USER_IMPLICIT")
 _STEP_SOURCES = (*ANTIGRAVITY_USERS, "MODEL", "SYSTEM", "SYSTEM_SDK")
+# Who says a message of Cursor.
+CURSOR_ROLES = ("user", "assistant")
 _TYPES = "|".join((*_CODEX_TYPES, _GEMINI_TYPE, "session"))
 # What a line of any of them has to hold; the line is parsed only then.
 _MARK = re.compile(
     rf'"(?:{"|".join(_ID_KEYS)})"\s*:\s*"[^"]|"type"\s*:\s*"(?:{_TYPES})"|"step_index"\s*:\s*\d'
+    rf'|"role"\s*:\s*"(?:{"|".join(CURSOR_ROLES)})"'
 )
 
 # The fields at the start of a JSON object, up to its first list or inner object. Older versions of
@@ -97,6 +104,10 @@ SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNOR
 SESSION_SUBFOLDERS = {"tool-results", "subagents"}
 # The folder Antigravity keeps for itself in the one of a conversation. Its ``logs/`` has the transcript.
 _ANTIGRAVITY_FOLDER = ".system_generated"
+# The folder of the transcripts in the one Cursor keeps for a project, and some of those beside it.
+# They hold what the tools gave back and what the servers of tools say of themselves.
+_CURSOR_TRANSCRIPTS = "agent-transcripts"
+_CURSOR_FOLDERS = ("agent-tools", "terminals", "mcps")
 
 MESSAGES, ALL = "messages", "all"
 # Tools whose result is what the user answered.
@@ -139,6 +150,9 @@ def _record_platform(line: str) -> Optional[str]:
     kind = record.get("type")
     if kind == _GEMINI_TYPE or all(map(named, _GEMINI_KEYS)):
         return GEMINI
+    if "type" not in record and record.get("role") in CURSOR_ROLES:
+        message = record.get("message")
+        return CURSOR if isinstance(message, dict) and "content" in message else None
     if not isinstance(kind, str):
         return None
     if "step_index" in record and all(map(named, _STEP_KEYS)):
@@ -257,8 +271,11 @@ def claude_project_name(path) -> Optional[str]:
 
 
 def is_subagent_file(path) -> bool:
-    """Whether ``path`` is a transcript Claude Code keeps for a subagent of a session."""
-    return any(p.name.lower() == "subagents" and in_claude_projects(p) for p in Path(path).parents)
+    """Whether ``path`` is a transcript Claude Code or Cursor keeps for a subagent of a session."""
+    return any(
+        p.name.lower() == "subagents" and (in_cursor_transcripts(p) or in_claude_projects(p))
+        for p in Path(path).parents
+    )
 
 
 def _is_gemini_project(path: Path) -> bool:
@@ -293,14 +310,51 @@ def is_beside_antigravity_logs(path) -> bool:
     return path.name == "chunks" and is_antigravity_logs(path.parent)
 
 
+def _is_cursor_projects(path: Path) -> bool:
+    return path.name == "projects" and path.parent.name == ".cursor"
+
+
+def is_cursor_project(path) -> bool:
+    """Whether ``path`` is the folder Cursor keeps for a project (``~/.cursor/projects/<name>``)."""
+    return _is_cursor_projects(Path(path).parent)
+
+
+def in_cursor_transcripts(path) -> bool:
+    """Whether ``path`` lies in the folder where Cursor writes the transcripts of a project."""
+    return any(p.name == _CURSOR_TRANSCRIPTS for p in Path(path).parents)
+
+
+def is_beside_cursor_transcripts(path) -> bool:
+    """Whether ``path`` is one of the other folders of that project. In a copy of it, which a
+    folder of the user's can look like, only those known to hold the outputs of tools."""
+    path = Path(path)
+    if is_cursor_project(path.parent):
+        return path.name != _CURSOR_TRANSCRIPTS
+    return path.name in _CURSOR_FOLDERS and path.with_name(_CURSOR_TRANSCRIPTS).is_dir()
+
+
+def cursor_project_name(path) -> Optional[str]:
+    """The name of the folder Cursor keeps for a project that ``path`` is or lies in (``w-app``)."""
+    path = Path(path).expanduser()
+    for p in (path, *path.parents):
+        if is_cursor_project(p):
+            return p.name
+        if p.name == _CURSOR_TRANSCRIPTS:
+            return p.parent.name
+    return None
+
+
 def is_session_folder(path) -> bool:
     """Whether ``path`` is a folder an agent keeps beside its transcripts. Claude Code
     has one per session: tool outputs too long for it, transcripts of subagents, the
     state of workflows. Gemini CLI has ``tool-outputs/`` for all sessions of a project,
-    Antigravity a few in ``.system_generated/``. None of it is a document of the user's.
+    Antigravity a few in ``.system_generated/``, and Cursor one for each project, with the
+    transcripts in it. None of it is a document of the user's.
     """
     path = Path(path)
     if is_beside_antigravity_logs(path):
+        return True
+    if is_cursor_project(path) or is_beside_cursor_transcripts(path):
         return True
     if path.name == "tool-outputs":
         return _is_gemini_project(path.parent)
@@ -325,6 +379,7 @@ def session_folders() -> List[Path]:
         "~/.gemini/tmp",
         "~/.gemini/antigravity-cli/brain",
         "~/.gemini/antigravity/brain",
+        "~/.cursor/projects",
         "~/.pi/agent/sessions",
         "~/.config/pi/agent/sessions",
         "~/.continue/sessions",
@@ -333,10 +388,11 @@ def session_folders() -> List[Path]:
 
 
 def refuse_transcripts_folder(path) -> None:
-    """Raise :class:`TranscriptsFolderError` for the folder of Claude Code's sessions
-    and for a session folder: there is nothing else to mine in them."""
+    """Raise :class:`TranscriptsFolderError` for the folder of Claude Code's or Cursor's
+    sessions and for a session folder: there is nothing else to mine in them."""
     path = Path(path).expanduser().resolve()
-    if is_claude_projects_folder(path) or any(map(is_session_folder, (path, *path.parents))):
+    folders = _is_cursor_projects(path) or is_claude_projects_folder(path)
+    if folders or any(map(is_session_folder, (path, *path.parents))):
         raise TranscriptsFolderError(
             f"{path} holds files of AI sessions, which a mine of project files does not "
             "read: use --mode convos"

@@ -20,7 +20,13 @@ from typing import Optional
 
 from ._source_state import source_fingerprint
 from .backends import PalaceNotFoundError
-from .capture import is_antigravity_logs, is_beside_antigravity_logs, left_out_line
+from .capture import (
+    is_antigravity_logs,
+    is_beside_antigravity_logs,
+    is_beside_cursor_transcripts,
+    is_cursor_project,
+    left_out_line,
+)
 from .entities import entities_metadata
 from .exclusion import excluded_line
 from .fsio import encoding_metadata, open_source_file
@@ -640,7 +646,8 @@ def scan_convos(convo_dir: str, include_subagents: bool = False) -> list:
     ``subagentsbackup`` are not affected.
 
     Of what Antigravity keeps for a conversation only the uncut log is taken,
-    unless a file or folder of the rest is asked for by name.
+    and of what Cursor keeps for a project only the transcripts, unless a file
+    or folder of the rest is asked for by name.
     """
     # A direct conversation file is a valid source. For a file, feed only
     # its basename through the existing directory validation loop.
@@ -658,7 +665,10 @@ def scan_convos(convo_dir: str, include_subagents: bool = False) -> list:
             if d not in CONVO_SKIP_DIRS
             and (include_subagents or d.lower() != "subagents")
             and not is_beside_antigravity_logs(os.path.join(root, d))
+            and not is_beside_cursor_transcripts(os.path.join(root, d))
         ]
+        if is_cursor_project(root) and not single_file:
+            continue  # its own files hold settings, not conversations
         # Antigravity writes each log twice, once with its long texts cut.
         cut_copy = "transcript_full.jsonl" in filenames and is_antigravity_logs(root)
         for filename in filenames:
@@ -890,9 +900,9 @@ def _is_ai_tool_path(path: Path) -> bool:
     or `.codex-archive` do NOT match):
       - any segment ``.codex`` (Codex CLI sessions / archives)
       - any segment ``.gemini`` (Gemini CLI sessions under ~/.gemini/tmp/...)
-      - the consecutive segment pair ``.claude/projects`` (Claude Code).
-        ``.claude`` alone is NOT matched — that is the settings/config dir,
-        not a conversation source.
+      - the consecutive segment pair ``.claude/projects`` (Claude Code) or
+        ``.cursor/projects`` (Cursor). ``.claude`` alone is NOT matched — that
+        is the settings/config dir, not a conversation source.
 
     Used by ``_resolve_wing`` to default the destination wing to
     ``wing_api`` when the user hasn't passed an explicit ``--wing``.
@@ -907,7 +917,7 @@ def _is_ai_tool_path(path: Path) -> bool:
     if ".gemini" in parts:
         return True
     for i in range(len(parts) - 1):
-        if parts[i] == ".claude" and parts[i + 1] == "projects":
+        if parts[i] in (".claude", ".cursor") and parts[i + 1] == "projects":
             return True
     return False
 
@@ -935,7 +945,7 @@ def _resolve_wing(convo_path: Path, wing: Optional[str]) -> str:
       1. Explicit ``wing`` argument from the user — validated and canonicalized,
          then wins even on an AI-tool path. Empty string is treated as "no wing".
       2. AI-tool path detection — defaults to ``wing_api`` so Claude
-         Code / Codex / Gemini conversations group under a single wing
+         Code / Codex / Gemini / Cursor conversations group under a single wing
          dedicated to API-sourced content.
       3. Basename fallback — sanitized via ``config.normalize_wing_name``
          (lowercase, spaces/hyphens collapsed to underscores). Shared

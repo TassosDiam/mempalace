@@ -14,7 +14,7 @@ mempalace mine ~/projects/myapp
 
 Each file becomes a drawer, tagged with a wing (project name) and room (topic). Rooms are auto-detected from your folder structure during `mempalace init`.
 
-Session transcripts of Claude Code, Codex, Gemini CLI, Antigravity and Pi are left out, wherever they are and whatever they are called, and so are the folders kept beside them (`tool-results/` and `subagents/` of Claude Code, `tool-outputs/` of Gemini CLI, what Antigravity keeps in `.system_generated/`). They hold tool output and the files the agent read, not only your conversation. The summary counts the transcripts, and `~/.claude/projects` itself is refused: mine it with `--mode convos`.
+Session transcripts of Claude Code, Codex, Gemini CLI, Antigravity, Cursor and Pi are left out, wherever they are and whatever they are called, and so are the folders kept beside them (`tool-results/` and `subagents/` of Claude Code, `tool-outputs/` of Gemini CLI, what Antigravity keeps in `.system_generated/`, what Cursor keeps in `~/.cursor/projects/`). They hold tool output and the files the agent read, not only your conversation. The summary counts the transcripts, and `~/.claude/projects` and `~/.cursor/projects` themselves are refused: mine them with `--mode convos`.
 
 Options:
 ```bash
@@ -54,7 +54,9 @@ Supports five chat formats automatically:
 - Markdown conversations
 - Plain text transcripts
 
-A session of Claude Code, Codex, Antigravity or Pi is never stored as the JSON it is written in, which holds every tool output whole. Only its conversation is, also when that is a single message; a session without one stores nothing. Neither does a Codex session of a sub-agent. A Codex session in a form this version cannot read is reported and tried again at the next run.
+A session of Claude Code, Codex, Antigravity, Cursor or Pi is never stored as the JSON it is written in, which holds every tool output whole. Only its conversation is, also when that is a single message; a session without one stores nothing. Neither does a Codex session of a sub-agent. A Codex session in a form this version cannot read is reported and tried again at the next run.
+
+Cursor documents the form of its transcripts (`~/.cursor/projects/<name>/agent-transcripts/`) nowhere, so the reader knows it from what others have described. It guesses nothing: a file with one line of another form counts as one of unknown format, and none of it is stored.
 
 ### What Is Stored
 
@@ -70,7 +72,7 @@ By default a conversation is stored as its messages: what you wrote and what the
 | Sub-agents (`--include-subagents` alone does not add them) | no |
 | What Claude Code or an IDE adds to your messages: reminders, selected lines, opened files, notifications of tasks, summaries, messages of other sessions | no |
 
-A `.json` or `.jsonl` file in a format MemPalace does not know, a Gemini CLI or Cursor session for example, is not stored either, since nobody can tell which part of it is the output of a tool. The run names each of these files once, and its summary counts them, and what was left out of your messages by reason.
+A `.json` or `.jsonl` file in a format MemPalace does not know, a Gemini CLI session for example, is not stored either, since nobody can tell which part of it is the output of a tool. The run names each of these files once, and its summary counts them, and what was left out of your messages by reason.
 
 What applied is in the header of the run, and in `mempalace sweep`, `mempalace status` and `mempalace privacy check`:
 

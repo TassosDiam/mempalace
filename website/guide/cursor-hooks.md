@@ -331,20 +331,21 @@ mine --mode convos` captures the verbatim transcript on its own (because
 `normalize.py` has a Claude Code JSONL parser), and the LLM-driven diary
 nudge is opt-in behind `MEMPAL_VERBOSE`.
 
-Cursor is different. Cursor's transcript format is **undocumented** and
-`normalize.py` has **no Cursor parser**, so the background mine stores
-nothing with the default `convo.capture`, and raw JSON with `"all"`. That makes
-the `followup_message` — which drives the agent to file its own in-context
-verbatim quotes via `mempalace_add_drawer` / `mempalace_diary_write` — the
-**load-bearing verbatim-capture path** for Cursor. Turning it off by
-default would leave a default install capturing nothing, so it is on by
-default.
+Cursor is different. Cursor's transcript format is **undocumented**.
+`normalize.py` has a reader for it, written from what others have described
+and not yet tried on a transcript of a current Cursor. It guesses nothing: if
+one line has another form, the background mine counts the file as one of
+unknown format and stores none of it. Until the reader is confirmed, the
+`followup_message` — which drives the agent to file its own in-context
+verbatim quotes via `mempalace_add_drawer` / `mempalace_diary_write` — stays
+the capture path a default install can count on, so it is on by default. The
+message itself is not stored as one of yours.
 
 If you want the Claude-style "zero tokens in the chat window" behaviour
-and accept the reduced capture, set `MEMPAL_CURSOR_SILENT=1` (or
-`MEMPAL_VERBOSE=false`). The proper long-term fix is a Cursor transcript
-parser in `normalize.py` (tracked follow-up); once that works, this
-default flips to silent to match Claude.
+and rely on the background mine, set `MEMPAL_CURSOR_SILENT=1` (or
+`MEMPAL_VERBOSE=false`). `cursor_hook.log` tells whether it stores your
+sessions: `Files of unknown format, not stored` means it does not. Once the
+reader is confirmed, this default flips to silent to match Claude.
 
 ## Known limitations
 
@@ -355,14 +356,17 @@ default flips to silent to match Claude.
   hook lifecycle.
 - **`preCompact` cannot block.** See the diagram above. The
   pending-save marker is the workaround.
-- **Transcript file format is opaque.** Cursor does not document the
-  schema of the file at `transcript_path`, and `mempalace/normalize.py`
-  has no Cursor parser yet, so the background `mempalace mine --mode
-  convos` counts the file as one of unknown format and does not store it,
-  unless `convo.capture` is `"all"`. The `followup_message` is the
-  load-bearing capture path (see below). Adding a Cursor parser to
-  `normalize.py` is tracked follow-up work; once it lands, the followup
-  can default to silent like the Claude hook.
+- **Transcript file format is undocumented.** The reader in
+  `mempalace/normalize.py` knows the form others have described. A file
+  with a line of any other form is counted by the background `mempalace mine
+  --mode convos` as one of unknown format, and none of it is stored. The
+  `followup_message` stays on for that case (see above).
+- **Transcripts do not name their folder.** For
+  [`exclude_projects`](/guide/mining#projects-that-are-never-stored) the hook
+  goes by the folders Cursor gives it. A mine you start yourself goes by the
+  name of the folder under `~/.cursor/projects/` and by the paths the tools
+  were given; the name does not say where it ends, so with `/w/foo` excluded
+  `/w/foo-bar` is left out too.
 
 ## Related
 

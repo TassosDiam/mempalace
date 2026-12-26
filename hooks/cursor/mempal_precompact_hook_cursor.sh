@@ -16,9 +16,9 @@
 #      so whatever Cursor's transcript contains is ingested BEFORE
 #      Cursor summarises the conversation — zero LLM cost, no agent
 #      interaction needed. NOTE: this is BEST-EFFORT for Cursor.
-#      Cursor's transcript format is undocumented and normalize.py has
-#      no Cursor parser, so this does not yet produce clean verbatim
-#      drawers; it is a safety net, not the primary capture path.
+#      Cursor's transcript format is undocumented, and normalize.py
+#      stores nothing of a file with a line of a form it does not know;
+#      it is a safety net, not the primary capture path.
 #
 #   2. Drop a `.pending` marker file keyed on conversation_id. The
 #      next `stop` hook reads that marker and forces a save followup

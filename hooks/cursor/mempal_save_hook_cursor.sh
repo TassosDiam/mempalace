@@ -22,18 +22,19 @@
 # Code JSONL parser.
 #
 # Cursor is different. Cursor's transcript format is undocumented (see
-# STDIN_SHAPE.md) and normalize.py has NO Cursor parser, so the
-# background mine below is BEST-EFFORT only — it does not yet yield clean
-# verbatim drawers for Cursor. The followup_message is therefore the
-# load-bearing verbatim-capture path: it drives the agent to call
-# mempalace_add_drawer / mempalace_diary_write from its in-context memory.
-# That is why it is ON by default here — silencing it by default would
-# leave a default Cursor install capturing nothing.
+# STDIN_SHAPE.md). normalize.py reads the form others have described and
+# stores nothing of a file with a line of another form, so until that is
+# confirmed the background mine below is BEST-EFFORT only. The
+# followup_message is therefore the load-bearing verbatim-capture path: it
+# drives the agent to call mempalace_add_drawer / mempalace_diary_write
+# from its in-context memory. That is why it is ON by default here —
+# silencing it by default could leave a default Cursor install capturing
+# nothing.
 #
 # Users who want the Claude-style "zero tokens in the chat window"
 # behaviour can silence the followup (see MEMPAL_CURSOR_SILENT /
-# MEMPAL_VERBOSE below). Once normalize.py learns to read Cursor
-# transcripts, this default should flip to silent to match Claude.
+# MEMPAL_VERBOSE below). Once the reader of Cursor transcripts is
+# confirmed, this default should flip to silent to match Claude.
 #
 # Companion files in this directory:
 #   * lib/common.sh                       — shared helpers (sourced)
@@ -233,10 +234,9 @@ mempal_log "stop" "$MEMPAL_CONV_ID" "TRIGGERING SAVE at counter=$NEXT"
 #   2. MEMPAL_DIR (user-configured project) → --mode projects
 #
 # IMPORTANT (Cursor caveat): the --mode convos mine is BEST-EFFORT for
-# Cursor. Cursor's transcript format is undocumented and
-# mempalace/normalize.py has no Cursor parser, so this call does not
-# yet produce clean verbatim conversation drawers — at best it ingests
-# raw bytes. The verbatim-capture guarantee for Cursor is carried by
+# Cursor. Cursor's transcript format is undocumented, and
+# mempalace/normalize.py stores nothing of a file with a line of a form
+# it does not know. The verbatim-capture guarantee for Cursor is carried by
 # the followup_message below, which drives the agent to file its own
 # in-context verbatim quotes. The --mode projects target (MEMPAL_DIR)
 # is unaffected — normalize.py reads ordinary project files fine.

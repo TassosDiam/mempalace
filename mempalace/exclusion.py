@@ -12,7 +12,8 @@ with is one of them or lies in one:
   writes that path or goes up to it from a folder of the session (``../infra``). A command
   like ``cd ~/work/infra && cat .env`` leaves the working directory of the session as it was;
 - for a file that names no folder, the project that the name of its folder under
-  ``~/.claude/projects/`` stands for.
+  ``~/.claude/projects/`` stands for. A transcript of Cursor never says where it was
+  written, so the name of its folder under ``~/.cursor/projects/`` always counts.
 
 Folders are compared by their parts, both as written, since one may be gone, and with
 their links followed. A linked worktree counts as its project. In doubt the file stays out.
@@ -23,7 +24,7 @@ answered.
 Public:
     ExcludedProjects(folders)
         .holds(path) -> bool         a folder or file is in one
-        .covers(path) -> bool        or is what Claude Code keeps for one
+        .covers(path) -> bool        or is what Claude Code or Cursor keeps for one
         .prune(root, folders)        the same for the folders of a walk
         .leaves_out(path) -> bool    a session or another file that would be stored
         .touched_by(records, folders) -> bool
@@ -45,7 +46,13 @@ from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 from urllib.parse import unquote
 
-from .capture import SESSION_ID, SESSION_SUBFOLDERS, SUBAGENT_TOOLS, claude_project_name
+from .capture import (
+    SESSION_ID,
+    SESSION_SUBFOLDERS,
+    SUBAGENT_TOOLS,
+    claude_project_name,
+    cursor_project_name,
+)
 from .fsio import open_source_file
 from .git_worktree import in_main_checkout
 
@@ -117,6 +124,21 @@ def _project_name(path: str) -> str:
 
 # Claude Code cuts a longer name here and adds a hash.
 _NAME_LENGTH = 200
+_DASHES = re.compile("-+")
+
+
+def _cursor_names(path: str) -> Set[str]:
+    """The names Cursor can have given the folder of a project: a dash for every separator, and
+    none at its ends. What it does with any other character than a letter or a number is written
+    nowhere, so it is tried as kept, as a dash and as left out."""
+    name = path.replace("\\", "/").replace("/", "-")
+    odd = {c for c in name if c != "-" and not (c.isascii() and c.isalnum())}
+    ways = ({}, dict.fromkeys(odd, "-"), dict.fromkeys(odd, ""))
+    return {_cursor_name(name.translate(str.maketrans(way))) for way in ways}
+
+
+def _cursor_name(name: str) -> str:
+    return _DASHES.sub("-", unicodedata.normalize("NFC", name)).strip("-")
 
 
 # ── what a session writes ───────────────────────────────────────────────
@@ -238,19 +260,20 @@ def _json_text(raw: bytes) -> str:
 def _session_files(path: Path) -> Tuple[Optional[Path], List[Path]]:
     """The transcript of the session ``path`` belongs to, and every file that tells its folders.
 
-    ``<id>/subagents/`` and the other folders beside ``<id>.jsonl`` belong to that session. The
-    transcript is None when it is not there any more."""
+    ``<id>/subagents/`` and the other folders beside ``<id>.jsonl`` belong to that session. Cursor
+    has the transcript in the folder too. It is None when it is not there any more."""
     main: Optional[Path] = path
     child = path.name
     for parent in path.parents:
         if child.lower() in SESSION_SUBFOLDERS or SESSION_ID.fullmatch(parent.name):
-            beside = parent.with_name(f"{parent.name}.jsonl")
-            main = beside if beside.is_file() else None
+            name = f"{parent.name}.jsonl"
+            main = next(filter(Path.is_file, (parent.with_name(name), parent / name)), None)
             break
         child = parent.name
     files = [path] if main in (None, path) else [main, path]
     if main is not None:
-        files += sorted((main.with_suffix("") / "subagents").rglob("*.jsonl"))
+        folder = main.parent if main.parent.name == main.stem else main.with_suffix("")
+        files += sorted((folder / "subagents").rglob("*.jsonl"))
     return main, list(dict.fromkeys(files))
 
 
@@ -272,6 +295,12 @@ class ExcludedProjects:
             for folder in forms
             for form in ("NFC", "NFD")
         }
+        self._cursor_names = {
+            name
+            for folder in forms
+            for form in ("NFC", "NFD")
+            for name in _cursor_names(unicodedata.normalize(form, folder))
+        } - {""}
         self._commands = [p for p in map(_command_pattern, forms) if p]
         marks = [_marks(form) for form in forms]
         self._any_case = any(map(_ignores_case, forms))
@@ -334,8 +363,11 @@ class ExcludedProjects:
         return project and os.path.join(project, os.path.relpath(path, folder))
 
     def covers(self, path) -> bool:
-        """Whether ``path`` is in one of the folders, or in what Claude Code keeps for one."""
-        return self.holds(path) or (bool(self) and self._is_named(path))
+        """Whether ``path`` is in one of the folders, or in what Claude Code or Cursor keeps for
+        one."""
+        return self.holds(path) or (
+            bool(self) and (self._is_named(path) or self._is_named_by_cursor(path))
+        )
 
     def prune(self, root, folders: List[str], left_out: Optional[list] = None) -> None:
         """Take out of ``folders``, the names ``os.walk`` found in ``root``, those a mine is not
@@ -362,6 +394,17 @@ class ExcludedProjects:
             for ours in map(fold, self._names)
         )
 
+    def _is_named_by_cursor(self, path) -> bool:
+        """The same for the folder of ``path`` under ``~/.cursor/projects/``, or in a copy of it."""
+        name = cursor_project_name(path)
+        if name is None:
+            return False
+        fold = str.casefold if self._any_case else str
+        name = fold(_cursor_name(name))
+        return any(
+            name == ours or name.startswith(f"{ours}-") for ours in map(fold, self._cursor_names)
+        )
+
     def refuse(self, folder) -> None:
         """Raise :class:`ExcludedFolderError` for a folder nothing is to be stored of."""
         if self.covers(folder):
@@ -377,7 +420,7 @@ class ExcludedProjects:
         if not self:
             return False
         path = Path(os.path.abspath(os.path.expanduser(os.fspath(path))))
-        if self.holds(path):
+        if self.holds(path) or self._is_named_by_cursor(path):
             return True
         main, files = _session_files(path)
         told = False
@@ -406,7 +449,8 @@ class ExcludedProjects:
         with os.fdopen(fd, "rb") as lines:
             for line in lines:
                 for field, raw in _NAMED.findall(line):
-                    is_cwd = field[-3:].lower() == b"cwd"
+                    # The second is what Cursor names it in a command.
+                    is_cwd = field[-3:].lower() == b"cwd" or field == b"working_directory"
                     if (is_cwd, raw) in seen:
                         continue
                     seen.add((is_cwd, raw))
