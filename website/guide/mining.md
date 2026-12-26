@@ -58,6 +58,17 @@ A session of Claude Code, Codex, Antigravity, Cursor or Pi is never stored as th
 
 Cursor documents the form of its transcripts (`~/.cursor/projects/<name>/agent-transcripts/`) nowhere, so the reader knows it from what others have described. It guesses nothing: a file with one line of another form counts as one of unknown format, and none of it is stored.
 
+### Old Conversations of Cursor
+
+Older versions of Cursor wrote no transcript: a conversation is only in their database. One command files them, and no hook runs it:
+
+```bash
+mempalace import-cursor --dry-run   # what it would file
+mempalace import-cursor
+```
+
+It reads `state.vscdb` where Cursor keeps it, or the one you name, and changes nothing there. Of what is in it only the conversations and their messages are read, never your login. What is stored of them is what is stored of a transcript, the projects in `exclude_projects` are left out (with it set, also a conversation that names no folder), and a second run adds only what is new. The summary also counts the conversations whose messages the database does not have.
+
 ### What Is Stored
 
 By default a conversation is stored as its messages: what you wrote and what the assistant answered, without the output of tools. Command output, file contents and API answers are where a session holds things nobody meant to keep.

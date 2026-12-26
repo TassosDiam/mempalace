@@ -473,6 +473,41 @@ def mine_source_adapter(
                 knowledge_graph.close()
 
 
+def cmd_import_cursor(args):
+    """File the conversations Cursor kept in its database (``state.vscdb``)."""
+    from ..backends.base import (
+        DimensionMismatchError,
+        EmbedderIdentityMismatchError,
+        EmbedderIdentityRecordError,
+        EmbeddingFunctionMismatchError,
+    )
+    from ..cursor_import import CursorDatabaseError, import_conversations
+    from ..embedding import EmbeddingAPIError, EmbeddingFunctionUnavailableError
+    from ..palace import MineAlreadyRunning, MineFileErrors, MineValidationError
+
+    _exit_on_excluded_folder()
+    _exit_on_misspelled_embedding_model()
+    palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
+    try:
+        import_conversations(
+            args.database, palace_path, wing=args.wing, agent=args.agent, dry_run=args.dry_run
+        )
+    except (
+        CursorDatabaseError,
+        MineAlreadyRunning,
+        MineFileErrors,
+        MineValidationError,
+        EmbeddingAPIError,
+        EmbeddingFunctionUnavailableError,
+        EmbedderIdentityRecordError,
+        EmbedderIdentityMismatchError,
+        DimensionMismatchError,
+        EmbeddingFunctionMismatchError,
+    ) as exc:
+        print(f"mempalace: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
 def cmd_sweep(args):
     """Sweep a transcript file or directory.
 

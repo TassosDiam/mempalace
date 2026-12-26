@@ -74,6 +74,24 @@ No mode stores anything of a folder in `exclude_projects`, see [Projects That Ar
 
 Exits `1` when one or more files could not be mined (a stale-drawer purge failed). The summary shows `Files failed: N`, and stderr reports the failed files. Those files keep their existing drawers and are retried by the next mine.
 
+## `mempalace import-cursor`
+
+File the conversations older versions of Cursor kept only in their database. See [Old Conversations of Cursor](/guide/mining#old-conversations-of-cursor).
+
+```bash
+mempalace import-cursor --dry-run
+mempalace import-cursor
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `<database>` | where Cursor keeps it | The `state.vscdb` to read; it is only read |
+| `--wing` | `wing_api` | Wing to file them in |
+| `--agent` | `mempalace` | Agent name tag |
+| `--dry-run` | — | Preview without filing |
+
+Exits `1` when the file is no database of Cursor, another writer has the palace, or a conversation could not be filed.
+
 ## `mempalace search`
 
 Find anything by semantic search.

@@ -27,6 +27,7 @@ Public:
         .covers(path) -> bool        or is what Claude Code or Cursor keeps for one
         .prune(root, folders)        the same for the folders of a walk
         .leaves_out(path) -> bool    a session or another file that would be stored
+        .leaves_out_records(records) -> bool    the same for one that is in no file
         .touched_by(records, folders) -> bool
         .refuse(folder)
         .folders                     the folders as they were written
@@ -42,8 +43,9 @@ import posixpath
 import re
 import sys
 import unicodedata
+from io import BytesIO
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import BinaryIO, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 from urllib.parse import unquote
 
 from .capture import (
@@ -435,6 +437,13 @@ class ExcludedProjects:
         # of its session it goes by the name, like a file with no folder in it.
         return not told and self._is_named(path)
 
+    def leaves_out_records(self, records: Iterable[dict]) -> bool:
+        """Whether a session that is not in a file of its own is of one of the projects."""
+        if not self:
+            return False
+        lines = b"\n".join(json.dumps(record).encode() for record in records)
+        return self._read_lines(BytesIO(lines), jsonl=True)[0]
+
     def _read(self, path: Path) -> Tuple[bool, bool]:
         """Whether the records in ``path`` lead to one of the folders, and whether any names the
         folder it was written in."""
@@ -442,38 +451,40 @@ class ExcludedProjects:
             fd, _st = open_source_file(os.path.realpath(path))
         except (FileNotFoundError, NotADirectoryError):
             return False, False
+        with os.fdopen(fd, "rb") as lines:
+            return self._read_lines(lines, jsonl=path.suffix.lower() == ".jsonl")
+
+    def _read_lines(self, lines: BinaryIO, *, jsonl: bool) -> Tuple[bool, bool]:
         folders: Set[str] = set()
         relative: Set[str] = set()
         seen: Set[Tuple[bool, bytes]] = set()
         unread: List[bytes] = []
-        with os.fdopen(fd, "rb") as lines:
-            for line in lines:
-                for field, raw in _NAMED.findall(line):
-                    # The second is what Cursor names it in a command.
-                    is_cwd = field[-3:].lower() == b"cwd" or field == b"working_directory"
-                    if (is_cwd, raw) in seen:
-                        continue
-                    seen.add((is_cwd, raw))
-                    value = _json_text(raw)
-                    if not _ABSOLUTE.match(value):
-                        relative.add(value)
-                    elif self.holds(value):
-                        return True, True
-                    elif is_cwd:
-                        folders.add(value)
-                if self._may_name(line):
-                    try:
-                        record = json.loads(line.decode("utf-8", "replace").lstrip("\ufeff"))
-                    except (ValueError, RecursionError):
-                        unread.append(line)
-                        continue
-                    if self._touched(record, relative):
-                        return True, True
-            if unread:
-                lines.seek(0)
-                cut = unread if path.suffix.lower() == ".jsonl" else []
-                if self._touched_unread(lines.read(), cut, relative):
+        for line in lines:
+            for field, raw in _NAMED.findall(line):
+                # The second is what Cursor names it in a command.
+                is_cwd = field[-3:].lower() == b"cwd" or field == b"working_directory"
+                if (is_cwd, raw) in seen:
+                    continue
+                seen.add((is_cwd, raw))
+                value = _json_text(raw)
+                if not _ABSOLUTE.match(value):
+                    relative.add(value)
+                elif self.holds(value):
                     return True, True
+                elif is_cwd:
+                    folders.add(value)
+            if self._may_name(line):
+                try:
+                    record = json.loads(line.decode("utf-8", "replace").lstrip("\ufeff"))
+                except (ValueError, RecursionError):
+                    unread.append(line)
+                    continue
+                if self._touched(record, relative):
+                    return True, True
+        if unread:
+            lines.seek(0)
+            if self._touched_unread(lines.read(), unread if jsonl else [], relative):
+                return True, True
         return self._reached_from(folders, relative), bool(folders)
 
     def _may_name(self, line: bytes) -> bool:
