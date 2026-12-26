@@ -31,13 +31,20 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 from ._source_state import SourceChangedDuringReadError
-from .capture import ANTIGRAVITY, ANTIGRAVITY_USERS, CLAUDE_CODE, transcript_platform
+from .capture import (
+    ANTIGRAVITY,
+    ANTIGRAVITY_USERS,
+    CLAUDE_CODE,
+    CODEX,
+    PI,
+    transcript_platform,
+)
 from .fsio import read_source_text
 from .privacy import hide_private_unit
 
 
 class UnparsedCodexTranscriptError(ValueError):
-    """A recognized Codex rollout did not yield a supported conversation."""
+    """A Codex rollout may hold a conversation in a form its reader does not know."""
 
 
 # Provenance footer appended to Slack transcript output so downstream consumers
@@ -303,8 +310,8 @@ def _split_conversations(content: str, filepath: str) -> list:
     # filed as JSON, with every tool output in it, is the one that yields no
     # conversation.
     platform = transcript_platform(content, jsonl=ext == ".jsonl")
-    if platform == ANTIGRAVITY:
-        normalized = _attempt(_try_antigravity_jsonl, content)
+    if platform in _SESSION_READERS:
+        normalized = _attempt(_SESSION_READERS[platform], content)
         return [normalized] if normalized else []
     session = platform == CLAUDE_CODE
 
@@ -520,7 +527,7 @@ def _try_claude_code_jsonl(content: str, *, fewest: int = 2) -> Optional[str]:
     return None
 
 
-def _try_codex_jsonl(content: str) -> Optional[str]:
+def _try_codex_jsonl(content: str, *, session: bool = False) -> Optional[str]:
     """OpenAI Codex CLI sessions (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl).
 
     Prefers event_msg entries (user_message / agent_message), which represent
@@ -532,12 +539,20 @@ def _try_codex_jsonl(content: str) -> Optional[str]:
     fallback: its role=user messages are written by the parent agent or by
     Codex's reviewer, which is handed whole transcripts of other sessions,
     so none of them are the user's words.
+
+    ``session`` says that ``content`` is known to be a rollout. One turn is
+    then enough, and events are read without a ``session_meta`` too; items are
+    not, since only that record tells a sub-agent. A rollout of a sub-agent
+    gives None: what it found is in the session that started it. One with no
+    turn gives None too, or raises ``UnparsedCodexTranscriptError`` when it
+    holds a record that may be a turn in a form unknown here.
     """
     lines = [line.strip() for line in content.strip().split("\n") if line.strip()]
     messages = []
     response_messages = []
     has_session_meta = False
     is_subagent = False
+    unread = False
     for line in lines:
         try:
             entry = json.loads(line)
@@ -555,6 +570,7 @@ def _try_codex_jsonl(content: str) -> Optional[str]:
                 is_subagent = True
             continue
 
+        unread = unread or _codex_unread(entry)
         payload = entry.get("payload", {})
         if not isinstance(payload, dict):
             continue
@@ -589,11 +605,74 @@ def _try_codex_jsonl(content: str) -> Optional[str]:
         elif payload_type == "agent_message":
             messages.append(("assistant", text))
 
-    if not messages and not is_subagent:
+    if session and is_subagent:
+        return None
+    if not messages and has_session_meta and not is_subagent:
         messages = response_messages
-    if len(messages) >= 2 and has_session_meta:
+    if len(messages) >= (1 if session else 2) and (has_session_meta or session):
         return _messages_to_transcript(messages)
+    if session and (unread or response_messages):
+        raise UnparsedCodexTranscriptError(
+            "Codex rollout holds no conversation this version can read; refusing raw JSON fallback"
+        )
     return None
+
+
+# What a rollout holds next to the conversation. Only looked at when no turn was found, to tell
+# a rollout without one from a rollout in a newer form.
+_CODEX_NOTES = ("turn_context", "world_state", "token_usage_record", "compacted")
+_CODEX_EVENTS = (
+    "agent_reasoning",
+    "context_compacted",
+    "error",
+    "task_complete",
+    "task_started",
+    "thread_settings_applied",
+    "token_count",
+    "turn_aborted",
+)
+_CODEX_ITEMS = (
+    "CommandExecution",
+    "ContextCompaction",
+    "EnteredReviewMode",
+    "ExitedReviewMode",
+    "FileChange",
+    "McpToolCall",
+    "Reasoning",
+    "WebSearch",
+)
+
+
+def _codex_unread(entry: dict) -> bool:
+    """Whether a record of a rollout may hold a turn that ``_try_codex_jsonl`` does not read."""
+    kind, payload = entry.get("type"), entry.get("payload")
+    if kind in _CODEX_NOTES:
+        return False
+    if not isinstance(payload, dict):
+        return True
+    inner = payload.get("type")
+    if kind == "event_msg":
+        if inner in ("user_message", "agent_message"):
+            return not isinstance(payload.get("message"), str)
+        if inner == "item_completed":
+            item = payload.get("item")
+            return not isinstance(item, dict) or item.get("type") not in _CODEX_ITEMS
+        return inner not in _CODEX_EVENTS
+    if kind == "response_item" and isinstance(inner, str):
+        if inner == "message":
+            return payload.get("role") in ("user", "assistant") and not _has_text_blocks(payload)
+        return inner not in ("reasoning", "additional_tools") and not inner.endswith(
+            ("_call", "_output")
+        )
+    return True
+
+
+def _has_text_blocks(payload: dict) -> bool:
+    """Whether the content of a message is a list with text in it, or an empty one."""
+    blocks = payload.get("content")
+    return isinstance(blocks, list) and (
+        not blocks or any(isinstance(b, dict) and isinstance(b.get("text"), str) for b in blocks)
+    )
 
 
 # Codex injects these as role=user messages; they are context, not turns.
@@ -786,7 +865,7 @@ def _try_antigravity_jsonl(content: str) -> Optional[str]:
     return _messages_to_transcript(messages) if messages else None
 
 
-def _try_pi_jsonl(content: str) -> Optional[str]:
+def _try_pi_jsonl(content: str, *, session: bool = False) -> Optional[str]:
     """Pi agent sessions (~/.config/pi/agent/sessions/{cwd}/{timestamp}_{uuid}.jsonl).
 
     Pi stores sessions as JSONL with a tree-structured message history.
@@ -796,6 +875,9 @@ def _try_pi_jsonl(content: str) -> Optional[str]:
     Tool results (role "toolResult") are skipped — operational, not conversation.
 
     Format documented at github.com/badlogic/pi-mono session.md.
+
+    ``session`` says that ``content`` is known to be one, so one turn is enough
+    and its first record may lack the version, as in the oldest ones.
     """
     lines = [line.strip() for line in content.strip().split("\n") if line.strip()]
     messages = []
@@ -832,9 +914,18 @@ def _try_pi_jsonl(content: str) -> Optional[str]:
         elif role == "assistant" and text:
             messages.append(("assistant", text))
 
-    if len(messages) >= 2 and has_session_header:
+    if len(messages) >= (1 if session else 2) and (has_session_header or session):
         return _messages_to_transcript(messages)
     return None
+
+
+# Formats known by their records that one reader covers: no other is tried, one turn is enough,
+# and without any nothing is filed.
+_SESSION_READERS = {
+    ANTIGRAVITY: _try_antigravity_jsonl,
+    CODEX: partial(_try_codex_jsonl, session=True),
+    PI: partial(_try_pi_jsonl, session=True),
+}
 
 
 def _try_gemini_json(data) -> Optional[str]:

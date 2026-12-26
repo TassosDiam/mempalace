@@ -54,7 +54,7 @@ Supports five chat formats automatically:
 - Markdown conversations
 - Plain text transcripts
 
-A session of Claude Code or Antigravity is never stored as the JSON it is written in, which holds every tool output whole. Only its conversation is, also when that is a single message; a session without one stores nothing.
+A session of Claude Code, Codex, Antigravity or Pi is never stored as the JSON it is written in, which holds every tool output whole. Only its conversation is, also when that is a single message; a session without one stores nothing. Neither does a Codex session of a sub-agent. A Codex session in a form this version cannot read is reported and tried again at the next run.
 
 ### General Extraction
 
