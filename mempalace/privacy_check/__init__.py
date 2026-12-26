@@ -89,8 +89,12 @@ def _options(samples: bool, known: Optional[KnownSecrets]) -> _Options:
     )
 
 
-def _joined(path: str, options: _Options, redact_private: bool) -> Tuple[str, NormalizeRun]:
-    with recording_transforms(options.spellcheck, redact_private, options.capture) as run:
+def _joined(
+    path: str, options: _Options, redact_private: bool, redact_commands: bool = False
+) -> Tuple[str, NormalizeRun]:
+    with recording_transforms(
+        options.spellcheck, redact_private, options.capture, redact_commands=redact_commands
+    ) as run:
         conversations, _ = normalize_conversations_with_mtime(path)
     return "\n\n".join(c for c in conversations if c), run
 
@@ -101,8 +105,10 @@ def _read(path: str, options: _Options) -> _Found:
         found.excluded = True
         return found
     with redact.trial() as hidden:
-        source, run = _joined(path, options, options.redact_private)
-        text = redact_private_spans(source, enabled=options.redact_private, transcript=True)
+        # The reader redacts the commands it meets, so what was there before is read again.
+        text, run = _joined(path, options, options.redact_private, redact_commands=True)
+        source = _joined(path, options, options.redact_private)[0] if hidden else text
+        text = redact_private_spans(text, enabled=options.redact_private, transcript=True)
         found.hidden.update(hidden)
         # A drawer is redacted again when it is stored, and a value judged by a word that the
         # cut left in another drawer can be judged differently there.

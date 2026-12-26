@@ -175,6 +175,8 @@ It also checks that the ids Claude Code writes still have the form redaction lea
 
 Long random-looking runs are replaced only near a word that says they may be a secret. To replace every one, names in code and digests included, set `"secret_shapes": "all"` in the palace's `config.json`.
 
+A shell command is the exception, since an argument has no word beside it: in a `Bash` call, or a command typed with `!`, every random run of 20 characters or more is replaced (17 in quotes, when it mixes capitals, small letters and digits). Names, paths, git commits, UUIDs, addresses and digests with their label stay. This follows `redact_secrets` and `secret_rules_off` like every other rule. A shorter value with nothing beside it stays, as in `./login.sh maria sunflower42`.
+
 ## `mempalace export`
 
 Write the palace out as a folder of markdown files: an `index.md` table of

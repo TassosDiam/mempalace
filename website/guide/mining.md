@@ -64,7 +64,7 @@ By default a conversation is stored as its messages: what you wrote and what the
 |---|---|
 | Your messages, also those typed while the assistant was working, and the assistant's text | yes |
 | Your answers to questions and plans, and your words when you turn a tool call down | yes, whole |
-| A `Bash` command, up to 200 characters; the path of `Read`, `Edit` and `Write`; the pattern of `Grep` and `Glob` | one line |
+| A `Bash` command, up to 200 characters and without the long random values in it; the path of `Read`, `Edit` and `Write`; the pattern of `Grep` and `Glob` | one line |
 | A call to any other tool | its name |
 | The output of tools, and of commands typed with `!` or `/` | no |
 | Sub-agents (`--include-subagents` alone does not add them) | no |

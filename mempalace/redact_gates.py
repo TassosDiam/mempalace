@@ -12,7 +12,8 @@ applied. Two layers use the same detector:
   (:func:`wrap_collection_writes`).
 
 The entry gates are the ``<private>`` functions in :mod:`mempalace.privacy`, which every ingest
-path already calls on whole text and which run the detector too; ``validate_tool_arguments``,
+path already calls on whole text and which run the detector too; the readers of a conversation,
+which know a shell command from what was said (:func:`redact_command`); ``validate_tool_arguments``,
 which every door that runs an MCP tool goes through (:func:`redact_tool_arguments`); and
 ``HubClient.post``, before a tool call leaves for a hub. The store gates beside the collections
 are the knowledge graph's writes, the WAL, the revision journal, the logstream, the daemon's job
@@ -162,6 +163,18 @@ def redact_text(text):
     if not isinstance(text, str) or not text:
         return text
     return _redact.redact(text)
+
+
+@_fail_closed
+def redact_command(command, shown: Optional[int] = None):
+    """:func:`redact_text` for a shell command, where a long random run needs no word beside it
+    (:func:`~mempalace.redact.redact_command`). With ``shown``, only what the first ``shown``
+    characters of it become."""
+    if enabled():
+        _redact.patterns()
+        if isinstance(command, str) and command:
+            return _redact.redact_command(command, shown)
+    return command[:shown] if isinstance(command, str) else command
 
 
 # ── The key table ────────────────────────────────────────────────────────

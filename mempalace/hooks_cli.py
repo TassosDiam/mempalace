@@ -30,7 +30,12 @@ from typing import Optional
 from mempalace import paths, transcript_cursor
 from mempalace._env import env_float, env_str, parse_bool
 from mempalace._proc import pid_alive as _pid_alive
-from mempalace.capture import TypedRecords, is_subagent_file
+from mempalace.capture import (
+    TypedRecords,
+    is_subagent_file,
+    is_typed_command,
+    redact_typed_command,
+)
 from mempalace.config import MempalaceConfig, normalize_wing_name
 from mempalace.fsio import decode_source
 from mempalace.normalize import codex_response_message
@@ -1102,7 +1107,10 @@ def _extract_recent_messages(transcript_path: str, count: int = _RECENT_MSG_COUN
                             continue
                         if _is_harness_boilerplate(content):
                             continue
-                        messages.append(redact_private_text(content).strip()[:200])
+                        text = redact_private_text(content)
+                        if is_typed_command(content):
+                            text = redact_typed_command(text)
+                        messages.append(text.strip()[:200])
                     # Codex CLI format
                     elif entry.get("type") == _CODEX_EVENT:
                         payload = entry.get("payload", {})

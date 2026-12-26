@@ -16,11 +16,18 @@ What is stored of a conversation is the setting ``convo.capture`` (:class:`Captu
 of tools too. :class:`TypedRecords` tells what a user typed from what a harness wrote
 in a record of the user's. A mine, ``mempalace sweep`` and the Stop hook all ask it.
 
+A shell command is redacted here, where it is still known for one: in it a long random value
+needs no word beside it (:func:`~mempalace.redact_gates.redact_command`).
+
 Public:
     Capture(mode, keep_tool_output)
         .line -> str
     TypedRecords(capture, left_out).take(record) -> dict | None
     left_out_line(left_out) -> str
+    command_line(command) -> str
+    without_command_secrets(tool_input) -> tool_input
+    is_typed_command(text) -> bool
+    redact_typed_command(text) -> str
     is_subagent_file(path) -> bool
     transcript_platform(text) -> str | None
     file_platform(path) -> str | None
@@ -507,6 +514,47 @@ class TypedRecords:
             return True
         self._queued, self._last = [], text
         return False
+
+
+# How much of the command of a tool call is stored.
+COMMAND_SHOWN = 200
+_COMMAND_OPEN, _COMMAND_CLOSE = "<bash-input>", "</bash-input>"
+
+
+def _redact_command(command: str, shown: Optional[int] = None) -> str:
+    # Lazy: ``config`` imports this module, and the detector takes time to load.
+    from .redact_gates import redact_command
+
+    return redact_command(command, shown)
+
+
+def command_line(command: str, *, redacted: bool = True) -> str:
+    """The command of a tool call as it is stored: its first ``COMMAND_SHOWN`` characters without
+    their secrets, and "..." when there was more. ``redacted`` off leaves it as it was written,
+    for ``mempalace privacy check``, which compares the two."""
+    shown = _redact_command(command, COMMAND_SHOWN) if redacted else command[:COMMAND_SHOWN]
+    return shown if len(command) <= COMMAND_SHOWN else f"{shown}..."
+
+
+def without_command_secrets(tool_input):
+    """The input of a call to any tool, the ``command`` in it redacted as one, whole."""
+    if isinstance(tool_input, dict) and isinstance(tool_input.get("command"), str):
+        return {**tool_input, "command": _redact_command(tool_input["command"])}
+    return tool_input
+
+
+def is_typed_command(text: str) -> bool:
+    """Whether a message of the user's is a command typed with "!"."""
+    return text.lstrip().startswith(_COMMAND_OPEN)
+
+
+def redact_typed_command(text: str) -> str:
+    """A message that is a command typed with "!", redacted as one between its tags. Where
+    ``<private>`` took a tag, the text is a command from its start, or to its end."""
+    start = text.find(_COMMAND_OPEN) + len(_COMMAND_OPEN) if is_typed_command(text) else 0
+    end = text.rfind(_COMMAND_CLOSE)
+    end = end if end >= start else len(text)
+    return text[:start] + _redact_command(text[start:end]) + text[end:]
 
 
 def left_out_line(left_out: Counter) -> str:

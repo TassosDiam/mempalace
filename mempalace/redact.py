@@ -138,7 +138,18 @@ import re
 import stat
 import threading
 import time
-from typing import Any, Counter, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Tuple
+from typing import (
+    Any,
+    Counter,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    Union,
+)
 
 from .bip39_words import BIP39_ENGLISH
 from .paths import REDACTION_KEY_FILENAME as KEY_FILE
@@ -807,6 +818,13 @@ def _keeps_name(s: str, eq: int) -> bool:
     return _is_name(_name_of(s, eq)) and not _is_encoded(s[:eq])
 
 
+def _keeps_option(s: str, eq: int) -> bool:
+    """``_keeps_name`` for an option of a shell command ("--zone=")."""
+    name = _name_of(s, eq)
+    bare = name.lstrip("-")
+    return len(name) - len(bare) in (1, 2) and _is_name(bare) and not _is_encoded(s[:eq])
+
+
 # --- Which of those runs go -----------------------------------------------------------------------
 # A shape cannot tell a key from a name in code, a digest or an id. Counted on local transcripts
 # (2026-12-24, 348 files as a mine stores them), the four shapes took 1,567 distinct runs: 314 read
@@ -845,14 +863,15 @@ class _Judge:
     """Whether a run that has a shape is taken, for the runs of one text.
 
     ``anywhere`` takes every run (``"secret_shapes": "all"``); None takes none and collects every
-    one in ``left``. The words of a line are read once,
+    one in ``left``; ``_COMMAND`` takes those that are no name and no public id, as in a shell
+    command (``redact_command``). The words of a line are read once,
     when its first run is met, whatever the number of runs in it. ``left`` collects the runs that
     stay only because no word stands near them."""
 
     def __init__(
         self,
         text: str,
-        anywhere: Optional[bool],
+        anywhere: Union[bool, str, None],
         left: Optional[List[Tuple[int, int]]] = None,
     ):
         self.text, self.anywhere, self.left = text, anywhere, left
@@ -871,10 +890,12 @@ class _Judge:
         value = self.text[start:end]
         if CLAUDE_ID.fullmatch(value):
             return False
-        if self.anywhere:
+        if self.anywhere is True:
             return True
         if _reads_as_name(value):
             return False
+        if self.anywhere == _COMMAND and _has_random_part(value):
+            return True
         if self._hinted(start, end):
             return True
         if self.left is not None:
@@ -972,10 +993,13 @@ def _reads_as_name(s: str) -> bool:
 def _redact_encoded(
     text: str,
     skip_hex: bool = False,
-    anywhere: Optional[bool] = True,
+    anywhere: Union[bool, str, None] = True,
     left: Optional[List[Tuple[int, int]]] = None,
 ) -> str:
     judge = _Judge(text, anywhere, left)
+
+    def keeps(s: str, eq: int) -> bool:
+        return _keeps_name(s, eq) or (anywhere == _COMMAND and _keeps_option(s, eq))
 
     def replace(m: re.Match) -> str:
         s = m.group(0)
@@ -985,7 +1009,7 @@ def _redact_encoded(
         # it has a name's shape, else it is value bytes too and the whole run goes (review round 1).
         eq = _assignment_end(s)
         if eq > 0 and _is_encoded(s[eq:]):
-            start = eq if _keeps_name(s, eq) else 0
+            start = eq if keeps(s, eq) else 0
             if not judge.takes(at + start, m.end()):
                 return s
             return s[:start] + _placeholder("encoded", s[start:])
@@ -1000,7 +1024,7 @@ def _redact_encoded(
         if eq > 0:
             spans = _shape_spans(s, skip_hex)
             if spans:
-                start = eq if _keeps_name(s, eq) else 0
+                start = eq if keeps(s, eq) else 0
                 if spans != [(start, len(s))] and judge.takes(at + start, m.end()):
                     return s[:start] + _placeholder("encoded", s[start:])
         return s
@@ -1051,7 +1075,9 @@ def _case_breaks(s: str) -> int:
 
 
 def _redact_letters(
-    text: str, anywhere: Optional[bool] = True, left: Optional[List[Tuple[int, int]]] = None
+    text: str,
+    anywhere: Union[bool, str, None] = True,
+    left: Optional[List[Tuple[int, int]]] = None,
 ) -> str:
     judge = _Judge(text, anywhere, left)
 
@@ -1074,7 +1100,7 @@ def _redact_shapes(
     text: str,
     skip_hex: bool = False,
     off: FrozenSet[str] = frozenset(),
-    anywhere: Optional[bool] = True,
+    anywhere: Union[bool, str, None] = True,
     left: Optional[List[Tuple[int, int]]] = None,
 ) -> str:
     """``text`` without the runs that have a shape, those ``_Judge`` takes: every one, or, not
@@ -1124,6 +1150,75 @@ def unhinted_runs(text: str) -> List[Tuple[int, int]]:
         if not out or start >= out[-1][1]:  # not a part of the run before it
             out.append((start, end))
     return out
+
+
+# --- Random runs in a shell command ---------------------------------------------------------------
+# An argument has no word beside it: ``./deploy.sh <key>``. So in a command every run that has a
+# shape goes, unless it reads as a name or is a public id, and so does a random run of letters of
+# one case with digits, which no shape takes below 32 hex digits. Measured 2026-12-26 on 54,263
+# commands of local transcripts: 108 have more hidden than by the rules for text, and none of it is
+# a path or a name with a date.
+_COMMAND = "command"  # a value of ``anywhere``
+# Ids that say what they are, alone or in a longer run ("pod-<uuid>"): a UUID, a git commit, an
+# address and an id of the Claude API.
+_PUBLIC_ID = re.compile(
+    r"(?<![A-Za-z0-9])(?:[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
+    rf"|(?:0[xX])?[0-9a-fA-F]{{40}}|{CLAUDE_ID.pattern})(?![A-Za-z0-9])"
+)
+_ONE_CASE = re.compile(
+    # The ends of the token shape, whose alphabet it has, and what the hex shape leaves.
+    rf"{_PLACEHOLDER}|(?:(?<![A-Za-z0-9_\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{{2}}))"
+    r"(?!0[xX][0-9a-fA-F]{64}(?![A-Za-z0-9_-]))"  # a key or a hash: ``_redact_hex_keys`` tells
+    + _LABELLED_DIGEST
+    + r"(?:[a-z0-9_-]{20,}|[A-Z0-9_-]{20,})(?![A-Za-z0-9_-])"
+)
+_HEX_RUN = re.compile(r"(?:0[xX])?[0-9a-fA-F]+")
+_RANDOM_LEAST = 16  # characters left once names and public ids are out
+_RANDOM_LEAST_SHAPED = 10  # and in a run that has a shape
+_RANDOM_LETTERS = 3  # "2026-12-25t13-21-02z" has two
+_RANDOM_PER_CHANGE = 8
+
+
+def _is_word(part: str) -> bool:
+    """Whether a part of a run is a word, with a number or not ("http2"). A short one of capitals
+    and digits is none: it is a group of a key written in groups ("24DOH-QNV78-…")."""
+    if len(part) < 8 and part.isupper() and _class_changes(part):
+        return False
+    return _reads_as_name(part) and _class_changes(part) * 4 < len(part)
+
+
+def _is_random(run: str, least: int = _RANDOM_LEAST) -> bool:
+    """Whether what is left of ``run`` without its words and public ids is random: letters and
+    digits that change places at least once in 8 characters. On invented values of 24 characters
+    this takes 98% of small letters with digits and 99.6% of hex; of 8,172 runs with a digit in
+    Python source it takes 57."""
+    parts = [p for p in _RUN_PART.findall(_PUBLIC_ID.sub("", run)) if not _is_word(p)]
+    plain = "".join(parts)
+    return (
+        len(plain) >= least
+        and len(set(plain)) >= _SHAPE_MIN_DISTINCT
+        and sum(map(str.isalpha, plain)) >= _RANDOM_LETTERS
+        and sum(map(_class_changes, parts)) * _RANDOM_PER_CHANGE >= len(plain)
+    )
+
+
+def _has_random_part(run: str) -> bool:
+    """Whether a run that has a shape has it from something random, not from a public id, a date
+    or the short names of many folders: each part between slashes is judged alone."""
+    if _HEX_KEY.fullmatch(run):
+        return False
+    return any(_is_random(part, _RANDOM_LEAST_SHAPED) for part in run.split("/"))
+
+
+def _redact_one_case(text: str, off: FrozenSet[str]) -> str:
+    def replace(m: re.Match) -> str:
+        run = m.group(0)
+        kind = "hex" if _HEX_RUN.fullmatch(run) else "token"
+        if run[0] == "[" or kind in off or not _is_random(run):
+            return run
+        return _placeholder(kind, run)
+
+    return _ONE_CASE.sub(replace, text)
 
 
 _lock = threading.Lock()
@@ -1501,17 +1596,81 @@ def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
     return clean
 
 
+# How much of a command is read past the part that is shown: enough for the end of a value the cut
+# falls in, and for a word after it that says what it is.
+_COMMAND_AHEAD = 1800
+
+
+def redact_command(command: str, shown: Optional[int] = None) -> str:
+    """A shell command without its secrets: what ``redact`` takes, and every long random run that
+    is no name and no public id, with no word needed beside it.
+
+    With ``shown`` the result is what the first ``shown`` characters of ``command`` become. A value
+    the cut falls in is one placeholder, whole. No more than 1,800 characters past the cut are read,
+    so a file written in a heredoc costs nothing."""
+    if shown is not None:
+        command = command[: shown + _COMMAND_AHEAD]
+    trial, tally = _TRIAL.get(), collections.Counter()
+    whole = _redact(command, False, False, None if trial is None else tally, _COMMAND)
+    clean = whole if shown is None or len(command) <= shown else _cut(command, whole, shown)
+    if trial is not None:
+        _count_cut(tally, command, whole[len(clean) :])
+        trial.hidden.update(+tally)
+    return clean
+
+
+def _cut(command: str, clean: str, shown: int) -> str:
+    """The start of ``clean``, a redacted ``command``, that the first ``shown`` characters of
+    ``command`` became; a value the cut falls in is there as its placeholder. The text after each
+    placeholder is looked for from the last one back, so where a value holds the same text it is
+    found too late and less is shown, never more."""
+    stop, last, after = len(clean), len(command), len(clean)
+    for mark in reversed(list(_KEEP.finditer(clean))):
+        text = clean[mark.end() : stop]
+        at = command.rfind(text, 0, last)
+        if at < 0:  # a rule left a part of another's placeholder
+            at = max(0, last - len(text))
+        if at < shown:
+            break
+        stop, after = mark.start(), mark.end()
+        # A placeholder that was in the command stands for itself, any other for one character
+        # or more.
+        last = at - (len(mark.group(0)) if command.endswith(mark.group(0), 0, at) else 1)
+    else:
+        text, at = clean[:stop], 0
+    start = stop - len(text)
+    return clean[: start + shown - at] if at + len(text) >= shown else clean[:after]
+
+
+# The rules other than "assignment" that write its placeholder.
+_ASSIGNMENT_WRITERS = ("http", "k8s", "netrc", "pgpass", "webhook")
+
+
+def _count_cut(tally: Counter[str], command: str, gone: str) -> None:
+    """Take off ``tally`` the placeholders in ``gone``, which a cut left out of a command. One that
+    the command held before was never counted."""
+    held = collections.Counter(_KEEP.findall(command))
+    for mark, n in (collections.Counter(_KEEP.findall(gone)) - held).items():
+        rule = _KIND.match(mark, len("[redacted ")).group()
+        for _ in range(n):
+            if rule == "assignment" and tally[rule] <= 0:  # another rule wrote it
+                rule = next((r for r in _ASSIGNMENT_WRITERS if tally[r] > 0), rule)
+            tally[rule] -= 1
+
+
 def _redact(
     text: str,
     skip_hex: bool,
     skip_shapes: bool,
     tally: Optional[Counter[str]] = None,
-    anywhere: bool = False,
+    anywhere: Union[bool, str] = False,
 ) -> str:
     """``redact``, with what each rule replaced counted in ``tally``. ``anywhere`` takes a run that
-    has a shape without a word beside it, whatever ``secret_shapes`` says."""
+    has a shape without a word beside it, whatever ``secret_shapes`` says; ``_COMMAND`` reads
+    ``text`` as a shell command."""
     passes, settings = _state()
-    anywhere = anywhere or settings.shapes_anywhere
+    command = anywhere == _COMMAND
+    anywhere = settings.shapes_anywhere or anywhere
     if not text:
         return text
     off = settings.off
@@ -1577,6 +1736,8 @@ def _redact(
             clean = done("webhook", _redact_webhook_ids(clean))
         if not skip_shapes:
             clean = done("token", _redact_shapes(clean, skip_hex, off, anywhere))
+        if command:
+            clean = done("token", _redact_one_case(clean, off))
         if "ethkey" not in off:
             # Last: a 0x value is judged by the words around it, which the passes above may
             # have replaced (see _redact_hex_keys).

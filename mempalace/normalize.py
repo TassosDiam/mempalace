@@ -38,12 +38,17 @@ from .capture import (
     ANTIGRAVITY_USERS,
     CLAUDE_CODE,
     CODEX,
+    COMMAND_SHOWN,
     PI,
     Capture,
     TypedRecords,
+    command_line,
     is_subagent_file,
+    is_typed_command,
     is_users_answer,
+    redact_typed_command,
     transcript_platform,
+    without_command_secrets,
 )
 from .fsio import read_source_text
 from .privacy import hide_private_unit
@@ -81,6 +86,13 @@ def _messages_only() -> Optional[Capture]:
     return run.capture if run is not None and run.capture.messages_only else None
 
 
+def _redacts_commands() -> bool:
+    """Whether a shell command is redacted as it is read. Not so only in a second reading by
+    ``mempalace privacy check``, which compares the two."""
+    run = _NORMALIZE_RUN.get()
+    return run is None or run.redact_commands
+
+
 def _hide_private_unit(text, kind):
     """``<private>`` spans of one message, tool call or tool output become the marker, when the
     open ``recording_transforms`` block asks for it. Returns the text and what goes before and
@@ -99,9 +111,13 @@ def _hide_private_unit(text, kind):
     return text, run.half_pair(kind, "c", closers), run.half_pair(kind, "o", openers)
 
 
-def _hide_private(text):
-    """``_hide_private_unit`` for a whole message, which nothing cuts."""
+def _hide_private(text, *, command: bool = False):
+    """``_hide_private_unit`` for a whole message, which nothing cuts. ``command`` says it is a
+    command typed with "!", which is redacted as one once its spans are hidden and before the
+    marks, which are random, stand beside it."""
     text, before, after = _hide_private_unit(text, "m")
+    if command and _redacts_commands():
+        text = redact_typed_command(text)
     return f"{before}{text}{after}" if before or after else text
 
 
@@ -542,7 +558,7 @@ class ClaudeCodeReader:
         text = strip_noise(text) if text else ""
         if not is_tool_only:
             # Each tool output was read for tags on its own, before any cut.
-            text = _hide_private(text)
+            text = _hide_private(text, command=kind != "assistant" and is_typed_command(text))
         if not text:
             return None
         return ("assistant" if kind == "assistant" else "user"), text, is_tool_only
@@ -1456,12 +1472,14 @@ def _format_tool_use(block: dict) -> str:
         inp = {}
 
     if name == "Bash":
-        cmd, before, after = _hide_private_unit(inp.get("command", ""), "t")
+        command = inp.get("command") or ""
+        if not isinstance(command, str):
+            command = str(command)
+        command, before, after = _hide_private_unit(command, "t")
         _note_input_left_out(inp, ("command",))
-        if len(cmd) > 200:
+        if len(command) > COMMAND_SHOWN:
             _record("conversations.tool_input_summarize")
-            cmd = cmd[:200] + "..."
-        return f"{before}[Bash] {cmd}{after}"
+        return f"{before}[Bash] {command_line(command, redacted=_redacts_commands())}{after}"
 
     if name == "Read":
         path = inp.get("file_path", "?")
@@ -1499,6 +1517,8 @@ def _format_tool_use(block: dict) -> str:
         return f"[{name}]"
 
     # Serialize input, truncate
+    if _redacts_commands():
+        inp = without_command_secrets(inp)
     summary, before, after = _hide_private_unit(json.dumps(inp, separators=(",", ":")), "t")
     if len(summary) > 200:
         _record("conversations.tool_input_summarize")
@@ -1620,9 +1640,14 @@ class NormalizeRun:
     knows (``unknown_format``)."""
 
     def __init__(
-        self, spellcheck: bool, redact_private: bool = False, capture: Capture = _EVERYTHING
+        self,
+        spellcheck: bool,
+        redact_private: bool = False,
+        capture: Capture = _EVERYTHING,
+        redact_commands: bool = True,
     ):
         self.spellcheck = spellcheck
+        self.redact_commands = redact_commands
         self.redact_private = redact_private
         self.capture = capture
         self.applied: set = set()
@@ -1657,7 +1682,11 @@ class NormalizeRun:
 
 @contextmanager
 def recording_transforms(
-    spellcheck: bool = False, redact_private: bool = False, capture: Capture = _EVERYTHING
+    spellcheck: bool = False,
+    redact_private: bool = False,
+    capture: Capture = _EVERYTHING,
+    *,
+    redact_commands: bool = True,
 ):
     """Record the transformations applied to conversations parsed inside this
     block, and spell-correct their user messages when ``spellcheck`` is on.
@@ -1668,9 +1697,12 @@ def recording_transforms(
 
     ``capture`` is what to keep of a conversation (``MempalaceConfig.convo_capture``).
 
+    Shell commands are redacted as they are read; ``redact_commands`` off is for a reading that
+    stores nothing.
+
     Yields a ``NormalizeRun``. Turns are kept as written otherwise.
     """
-    run = NormalizeRun(spellcheck, redact_private, capture)
+    run = NormalizeRun(spellcheck, redact_private, capture, redact_commands)
     token = _NORMALIZE_RUN.set(run)
     try:
         yield run

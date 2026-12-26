@@ -57,7 +57,13 @@ from collections import Counter
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
-from .capture import Capture, is_subagent_file
+from .capture import (
+    Capture,
+    is_subagent_file,
+    is_typed_command,
+    redact_typed_command,
+    without_command_secrets,
+)
 from .config import MempalaceConfig
 from .exclusion import ExcludedProjects
 from .fsio import decode_source, encoding_metadata
@@ -80,7 +86,8 @@ def _flatten_content(content) -> str:
     content blocks like [{"type": "text", "text": "..."}, {"type":
     "tool_use", ...}]. All blocks are preserved verbatim — the design
     principle is "verbatim always", so tool inputs and results are
-    serialized in full, never truncated.
+    serialized in full, never truncated. A shell command loses its secrets
+    here, where it is still known for one.
     """
     if isinstance(content, str):
         return content
@@ -93,9 +100,10 @@ def _flatten_content(content) -> str:
             if btype == "text":
                 parts.append(block.get("text", ""))
             elif btype == "tool_use":
+                tool_input = without_command_secrets(block.get("input", {}))
                 parts.append(
                     f"[tool_use: {block.get('name', '?')} "
-                    f"input={json.dumps(block.get('input', {}), default=str)}]"
+                    f"input={json.dumps(tool_input, default=str)}]"
                 )
             elif btype == "tool_result":
                 parts.append(f"[tool_result: {json.dumps(block.get('content', ''), default=str)}]")
@@ -129,6 +137,8 @@ def parse_claude_jsonl(path: str) -> Iterator[dict]:
         if role not in ("user", "assistant"):
             continue
         content = _flatten_content(msg.get("content", ""))
+        if role == "user" and is_typed_command(content):
+            content = redact_typed_command(content)
         if content.strip():
             yield {**key, "role": role, "content": content}
 
