@@ -7,6 +7,7 @@ project (``~/trees/one``). The hooks name the wing after the project, and
 
 Public:
     linked_worktree(folder) -> (worktree, project) | None
+    in_main_checkout(folder) -> str | None
 """
 
 from __future__ import annotations
@@ -83,3 +84,9 @@ def linked_worktree(folder: str) -> Optional[Tuple[str, str]]:
     except (OSError, ValueError):
         pass
     return None
+
+
+def in_main_checkout(folder: str) -> Optional[str]:
+    """Where ``folder``, in a linked worktree, is in the main checkout, or ``None``."""
+    found = linked_worktree(folder)
+    return found and os.path.join(found[1], os.path.relpath(folder, found[0]))

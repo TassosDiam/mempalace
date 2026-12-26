@@ -44,6 +44,7 @@ from .hub_client import (  # noqa: E402
     sent_nothing,
     tool_result,
 )
+from .mcp_session import refuse_tool  # noqa: E402
 from .query_parser import (  # noqa: E402
     QueryParseError,
     parse_coordinate_input,
@@ -1362,6 +1363,9 @@ class _LightHubProxy:
         underlying = _classify_underlying_tool(tool_name, arguments)
         if not underlying:
             return _unknown_target_error(request.get("id"))
+        refused = refuse_tool(request.get("id"), underlying)
+        if refused is not None:
+            return refused
 
         if underlying in SEARCH_TOOL_NAMES and search_settings_overridden():
             return self._fallback_local(request, degraded=False)

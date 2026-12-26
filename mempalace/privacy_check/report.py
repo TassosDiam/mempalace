@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any, Dict, List, Optional
 
+from ..convo_miner import not_stored_lines
 from .suspects import SHAPES
 
 _WIDTH = 52
@@ -80,7 +82,11 @@ def render(
         f"  Files:       {_files(report['files'])}",
         f"  Text:        {report['characters'] / 1e6:,.1f} M characters, "
         f"{_count(report['drawers']['count'], 'drawer')}",
+        f"  Capture:     {report['capture']}",
     ]
+    out = report["not_stored"]
+    for line in not_stored_lines(out["excluded"], out["unknown_format"], Counter(out["left_out"])):
+        lines.append(f"  {line}")
     if report["off"]:
         lines.append(f"  Note:        {report['off']}")
         lines.append("               The numbers below are for when it is on.")

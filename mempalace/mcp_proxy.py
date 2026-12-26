@@ -37,6 +37,7 @@ from .hub_client import (
     search_settings_overridden,
     sent_nothing,
 )
+from .mcp_session import refusal
 from .stored_text import dumps_client
 from .update_awareness import cached_update_status, schedule_update_check
 
@@ -308,6 +309,9 @@ def _handle(request: dict, palace_path, local: _LocalServer, backend=None):
     if not isinstance(request, dict):
         # What the full server answers it with.
         return _json_rpc_error(None, -32600, "Invalid Request")
+    refused = refusal(request)
+    if refused is not None:
+        return refused
     if _search_stays_local(request, backend):
         # The hub is fine; this one search just runs with this session's settings.
         try:

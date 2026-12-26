@@ -32,6 +32,10 @@ Now your AI has all 47 tools available. Ask it anything:
 
 Claude calls `mempalace_search` automatically, gets verbatim results, and answers you.
 
+### Projects Nothing Is Stored Of
+
+In a session of a project in `exclude_projects` the server refuses the tools that write, see [Projects That Are Never Stored](/guide/mining#projects-that-are-never-stored). It goes by `CLAUDE_PROJECT_DIR`, or by the folder it was started in, so let the client start `mempalace-mcp` in the folder of the project. A client connected to the URL of a hub is not checked.
+
 ## Compatible Tools
 
 MemPalace works with any tool that supports MCP:

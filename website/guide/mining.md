@@ -70,7 +70,13 @@ By default a conversation is stored as its messages: what you wrote and what the
 | Sub-agents (`--include-subagents` alone does not add them) | no |
 | What Claude Code or an IDE adds to your messages: reminders, selected lines, opened files, notifications of tasks, summaries, messages of other sessions | no |
 
-A `.json` or `.jsonl` file in a format MemPalace does not know, a Gemini CLI or Cursor session for example, is not stored either, since nobody can tell which part of it is the output of a tool. The summary of the run counts these files, and what was left out of your messages by reason.
+A `.json` or `.jsonl` file in a format MemPalace does not know, a Gemini CLI or Cursor session for example, is not stored either, since nobody can tell which part of it is the output of a tool. The run names each of these files once, and its summary counts them, and what was left out of your messages by reason.
+
+What applied is in the header of the run, and in `mempalace sweep`, `mempalace status` and `mempalace privacy check`:
+
+```
+  Capture: messages only (tool output left out of transcripts)
+```
 
 The settings are in `~/.mempalace/config.json`:
 
@@ -136,16 +142,30 @@ What each route does:
 - `mine --mode convos` and `sweep` skip those files, and the summary counts them: `Files of excluded projects, not stored: N`.
 - `mine` and `mine --mode extract` do not go into the folder. Pointed at the folder itself they stop with a message and exit `1`, and so does `init`. From a folder above, `init` learns no names from it.
 - The hooks of Claude Code, Codex, Cursor and Antigravity save nothing in such a session and do not ask the agent to. The hook log says `excluded project`, without the path.
-- The Hermes provider stores no turn and no memory there, and refuses the tools that write. Its searches work.
+- The MCP server refuses the tools that write, and those that delete, in a session of the project: the one Claude Code names in `CLAUDE_PROJECT_DIR`, or the folder the client started the server in. The agent is told why, with error `-32006`. The tools that read work. This holds with a hub or a daemon behind the server too.
+- The Hermes provider stores no turn and no memory there, and refuses the same tools. Its searches work.
+- `mempalace privacy check` does not read those files, and counts them.
 
 Limits:
 
 - What is already stored stays. The list applies from the next mine or hook on.
 - A command that reaches the folder without writing its path is not recognized: through a pattern such as `infr*`, a variable, or in two steps, as in `cd ~/work && cat infra/.env`. Of a link to the folder, list the path too. The path a tool is given is always recognized, links included.
-- What an agent stores itself through MCP is not checked.
+- The MCP server knows the folder a session started in, not what the session did. An agent that reads the folder from a session of another project can still store what it read, with a tool that writes. The conversation itself is left out.
+- A client connected straight to the URL of a hub is not checked, since the hub cannot tell which project it works in. Nor is one that starts its server in another folder, or in a container. Connect it with `mempalace-mcp`, started in the folder of the project.
+- What you write yourself from the command line is not checked, with `mempalace kg` for example.
 - A session file that names no folder goes by the name of its folder under `~/.claude/projects/`, where `/w/foo` and `/w/foo-bar` look alike: with the first in the list, such a file of the second is left out too. Gemini CLI names no folder at all, so its sessions are left out only by the paths of its tools.
 
 A list that cannot be read, or an entry that is no such folder, stops everything that stores until it is fixed, and the message says which entry it is.
+
+`mempalace status` shows how many files of sessions on this machine each folder of the list keeps out:
+
+```
+  Projects in exclude_projects, and the files of their sessions here:
+    ~/work/infra  12
+    ~/old/name    none: a wrong folder, or nothing is left to keep out
+```
+
+Keep a folder in the list as long as it has any, also after you delete the project: without it the next mine stores them. When Claude Code runs the command it sees `entry 1`, `entry 2` in place of the folders, since what it reads goes to its provider.
 
 ## Splitting Mega-Files
 

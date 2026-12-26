@@ -1095,15 +1095,17 @@ def _print_room_counts(room_counts) -> None:
             print(f"    {room:20} {count} drawers")
 
 
-def _print_not_stored(files_excluded: int, files_unknown: int, left_out: Counter) -> None:
+def not_stored_lines(files_excluded: int, files_unknown: int, left_out: Counter) -> list:
     """What ``exclude_projects`` left out, and what ``convo.capture`` at "messages" did besides
     the output of tools."""
+    lines = []
     if files_excluded:
-        print(f"  {excluded_line(files_excluded)}")
+        lines.append(excluded_line(files_excluded))
     if files_unknown:
-        print(f"  Files of unknown format, not stored: {files_unknown}")
+        lines.append(f"Files of unknown format, not stored: {files_unknown}")
     if left_out:
-        print(f"  {left_out_line(left_out)}")
+        lines.append(left_out_line(left_out))
+    return lines
 
 
 def _yield_and_reopen(palace_path: str, collection, dry_run: bool):
@@ -1184,6 +1186,7 @@ def _mine_convos_impl(
     print(f"  Palace:  {palace_path}")
     if dry_run:
         print("  DRY RUN -- nothing will be filed")
+    print(f"  {capture.line}")
     print_off_notice()
     print(f"{'-' * 55}\n")
 
@@ -1270,7 +1273,10 @@ def _mine_convos_impl(
                     source_metadata=source_metadata,
                 )
             left_out.update(normalize_run.left_out)
-            files_unknown += normalize_run.unknown_format
+            if normalize_run.unknown_format:
+                files_unknown += 1
+                name = f"{filepath.name[:50]:50}"
+                print(f"  - [{i:4}/{len(files)}] {name} unknown format, not stored")
             if normalized is None:
                 continue
             conversations, source_mtime = normalized
@@ -1383,7 +1389,8 @@ def _mine_convos_impl(
     print(f"  Files processed: {files_done}")
     print_files_failed(files_failed)
     print(f"  Files skipped (already filed): {files_skipped}")
-    _print_not_stored(files_excluded, files_unknown, left_out)
+    for line in not_stored_lines(files_excluded, files_unknown, left_out):
+        print(f"  {line}")
     print(f"  Drawers filed: {total_drawers}")
     _print_room_counts(room_counts)
     print('\n  Next: mempalace search "what you\'re looking for"')

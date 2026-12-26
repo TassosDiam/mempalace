@@ -533,6 +533,7 @@ def cmd_sweep(args):
     else:
         print(f"  ERROR: Not a file or directory: {target}", file=sys.stderr)
         sys.exit(1)
+    print(f"  {MempalaceConfig().convo_capture.line}")
     if result.get("excluded"):
         print(f"  {excluded_line(result['excluded'])}")
     if result.get("left_out"):

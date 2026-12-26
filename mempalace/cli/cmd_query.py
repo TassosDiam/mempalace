@@ -207,3 +207,44 @@ def cmd_status(args):
     redaction = off_notice() or problem_notice()
     if redaction:
         print(f"\n  Note: {redaction}")
+    _print_what_is_left_out(MempalaceConfig())
+
+
+def _print_what_is_left_out(config) -> None:
+    """``convo.capture``, and for each entry of ``exclude_projects`` how many files of sessions on
+    this machine it keeps out. An entry is needed as long as there are any: without it the next
+    mine stores them."""
+    from .._env import env_str
+    from ..exclusion import ExcludeProjectsInvalid, files_by_folder
+
+    print(f"\n  {config.convo_capture.line}")
+    try:
+        folders = config.exclude_projects.folders
+    except ExcludeProjectsInvalid as exc:
+        print(f"\n  Note: {exc}: nothing is stored until that is fixed.")
+        return
+    if not folders:
+        return
+    print("\n  Projects in exclude_projects, and the files of their sessions here:", flush=True)
+    files = _session_files()
+    # A process takes longer to start than a few files to read.
+    jobs = max(1, (os.cpu_count() or 2) // 2) if len(files) > 50 else 1
+    # What an agent reads goes to its provider, so it gets no name. Claude Code sets CLAUDECODE.
+    agent = env_str("CLAUDECODE") is not None
+    names = [f"entry {n}" if agent else folder for n, folder in enumerate(folders, 1)]
+    width = max(map(len, names))
+    for name, count in zip(names, files_by_folder(folders, files, jobs)):
+        said = f"{count:,}" if count else "none: a wrong folder, or nothing is left to keep out"
+        print(f"    {name:<{width}}  {said}")
+
+
+def _session_files() -> list:
+    """The files a mine would take from the folders where agents keep their sessions."""
+    import contextlib
+    import io
+
+    from ..capture import session_folders
+    from ..convo_miner import scan_convos
+
+    with contextlib.redirect_stderr(io.StringIO()):  # what it skips is news for a mine only
+        return [file for folder in session_folders() for file in scan_convos(str(folder))]

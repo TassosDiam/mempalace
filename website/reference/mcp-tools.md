@@ -121,6 +121,8 @@ Returns the AAAK dialect specification.
 
 ## Palace — Write Tools
 
+In a session of a project in [`exclude_projects`](/guide/mining#projects-that-are-never-stored) the stdio server refuses every tool that modifies the palace, the knowledge graph, the diaries or the logs with JSON-RPC error `-32006`. The message says why, and the tools that read work. The same error answers while `exclude_projects` cannot be read.
+
 Tools that modify the palace are refused with JSON-RPC error `-32005` while the server is running a library version that is no longer the one installed on disk — see `library_versions` under `mempalace_status` above. That set does not line up with this section: the knowledge-graph, navigation and diary writes documented further down are included in it, while `mempalace_get_drawer` and `mempalace_list_drawers` below are reads and are never refused. The error names both versions, sets `action_required: "restart_mcp_server"`, and carries `override_env` naming the variable that disables the check.
 
 ### `mempalace_add_drawer`

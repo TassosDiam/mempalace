@@ -18,6 +18,7 @@ in a record of the user's. A mine, ``mempalace sweep`` and the Stop hook all ask
 
 Public:
     Capture(mode, keep_tool_output)
+        .line -> str
     TypedRecords(capture, left_out).take(record) -> dict | None
     left_out_line(left_out) -> str
     is_subagent_file(path) -> bool
@@ -31,6 +32,8 @@ Public:
     is_session_folder(path) -> bool
     is_antigravity_logs(path) -> bool
     is_beside_antigravity_logs(path) -> bool
+    claude_code_sessions() -> str
+    session_folders() -> list[Path]
 """
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from ._env import env_str
 from .fsio import decode_source, open_source_file
 
 CLAUDE_CODE, CODEX = "Claude Code (Anthropic)", "Codex (OpenAI)"
@@ -299,6 +303,29 @@ def is_session_folder(path) -> bool:
     return path.name.lower() in SESSION_SUBFOLDERS and in_claude_projects(path)
 
 
+def claude_code_sessions() -> str:
+    """Where Claude Code keeps its sessions: under CLAUDE_CONFIG_DIR, or ~/.claude."""
+    root = env_str("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude")
+    return os.path.join(os.path.expanduser(root), "projects")
+
+
+def session_folders() -> List[Path]:
+    """The folders on this machine where the agents a mine can read keep their sessions."""
+    codex = env_str("CODEX_HOME") or "~/.codex"
+    folders = (
+        claude_code_sessions(),
+        os.path.join(codex, "sessions"),
+        os.path.join(codex, "archived_sessions"),
+        "~/.gemini/tmp",
+        "~/.gemini/antigravity-cli/brain",
+        "~/.gemini/antigravity/brain",
+        "~/.pi/agent/sessions",
+        "~/.config/pi/agent/sessions",
+        "~/.continue/sessions",
+    )
+    return [folder for f in folders if (folder := Path(f).expanduser()).is_dir()]
+
+
 def refuse_transcripts_folder(path) -> None:
     """Raise :class:`TranscriptsFolderError` for the folder of Claude Code's sessions
     and for a session folder: there is nothing else to mine in them."""
@@ -327,6 +354,21 @@ class Capture:
     @property
     def messages_only(self) -> bool:
         return self.mode != ALL
+
+    @property
+    def described(self) -> str:
+        """The setting for the user. It does not say that no output is stored: a command, an answer
+        and what an agent stores itself can hold some."""
+        if not self.messages_only:
+            return ALL
+        kept = (
+            f", except {', '.join(sorted(self.keep_tool_output))}" if self.keep_tool_output else ""
+        )
+        return f"messages only (tool output left out of transcripts{kept})"
+
+    @property
+    def line(self) -> str:
+        return f"Capture: {self.described}"
 
     def keeps_output(self, tool: str) -> bool:
         """Whether the output of ``tool`` is stored, shortened as in "all"."""

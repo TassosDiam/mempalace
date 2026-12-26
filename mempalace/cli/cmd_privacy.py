@@ -2,14 +2,6 @@
 # `mempalace privacy check`: what redaction does to local transcripts (mempalace/privacy_check/).
 
 
-def _claude_code_transcripts() -> str:
-    """Where Claude Code keeps its sessions: under CLAUDE_CONFIG_DIR, or ~/.claude."""
-    from .._env import env_str
-
-    root = env_str("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude")
-    return os.path.join(os.path.expanduser(root), "projects")
-
-
 def cmd_privacy(args):
     """Count what redaction would replace and what it would leave. Reads transcripts, opens no
     palace, writes nothing but the samples file it is asked for."""
@@ -18,10 +10,12 @@ def cmd_privacy(args):
         sys.exit(2)
     from .. import privacy_check
     from .._env import env_str
+    from ..capture import claude_code_sessions
+    from ..exclusion import ExcludeProjectsInvalid
     from ..privacy_check.report import render
     from ..redact import SecretPatternsUnavailable, why_unavailable
 
-    source = os.path.expanduser(args.dir) if args.dir else _claude_code_transcripts()
+    source = os.path.expanduser(args.dir) if args.dir else claude_code_sessions()
     samples = os.path.abspath(os.path.expanduser(args.samples)) if args.samples else None
     try:
         report = privacy_check.check(
@@ -34,10 +28,10 @@ def cmd_privacy(args):
     except SecretPatternsUnavailable as exc:
         print(f"mempalace: {why_unavailable(exc)}", file=sys.stderr)
         sys.exit(1)
-    except OSError as exc:
+    except (OSError, ExcludeProjectsInvalid) as exc:
         print(f"mempalace: {exc}", file=sys.stderr)
         sys.exit(1)
-    if not report["files"]["read"] and not report["files"]["failed"]:
+    if not any(report["files"].values()) and not report["not_stored"]["excluded"]:
         if samples:
             os.unlink(samples)
         print(f"mempalace: no conversation files in {source}", file=sys.stderr)

@@ -371,8 +371,9 @@ def run_sweep(payload: dict[str, Any]) -> dict[str, Any]:
             "exit_code": 1,
         }
 
+    print(f" {MempalaceConfig().convo_capture.line}")
     if result.get("excluded"):
-        print(f"  {excluded_line(result['excluded'])}")
+        print(f" {excluded_line(result['excluded'])}")
     if result.get("left_out"):
         print(f" {left_out_line(result['left_out'])}")
     failures = result.get("failures") or []

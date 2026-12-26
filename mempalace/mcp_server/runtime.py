@@ -80,11 +80,17 @@ def _dispatch_stdio_request(request: dict):
     the failure provably happened before the hub accepted the request — a
     mutating call that failed mid-flight must NOT be replayed locally (the
     hub may still be executing it), so it surfaces as a JSON-RPC error.
+
+    A write in a session of a project in ``exclude_projects`` goes to neither.
     """
     import urllib.error
 
     from ..hub_client import FORWARD_ERRORS, proxy_error_response, sent_nothing
+    from ..mcp_session import refusal
 
+    refused = refusal(request)
+    if refused is not None:
+        return refused
     hub = _hub_proxy_target()
     if hub is None:
         return handle_request(request)

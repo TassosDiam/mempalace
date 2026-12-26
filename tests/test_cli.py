@@ -30,6 +30,7 @@ from mempalace.cli import (
     cmd_wakeup,
     main,
 )
+from mempalace.exclusion import ExcludedProjects
 from mempalace.palace import MineAlreadyRunning
 
 
@@ -119,6 +120,7 @@ def test_cli_main_strips_leaked_pythonpath_from_env():
 @patch("mempalace.cli.MempalaceConfig")
 def test_cmd_status_default_palace(mock_config_cls):
     mock_config_cls.return_value.palace_path = "/fake/palace"
+    mock_config_cls.return_value.exclude_projects = ExcludedProjects()
     args = argparse.Namespace(palace=None)
     mock_miner = MagicMock()
     with patch.dict("sys.modules", {"mempalace.miner": mock_miner}):
@@ -128,6 +130,7 @@ def test_cmd_status_default_palace(mock_config_cls):
 
 @patch("mempalace.cli.MempalaceConfig")
 def test_cmd_status_custom_palace(mock_config_cls):
+    mock_config_cls.return_value.exclude_projects = ExcludedProjects()
     args = argparse.Namespace(palace="~/my_palace")
     mock_miner = MagicMock()
     with patch.dict("sys.modules", {"mempalace.miner": mock_miner}):

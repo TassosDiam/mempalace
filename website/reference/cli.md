@@ -143,7 +143,7 @@ mempalace compress --config entities.json
 
 ## `mempalace status`
 
-Show what's been filed — drawer count, wing/room breakdown.
+Show what's been filed — drawer count, wing/room breakdown. It also says which [`convo.capture`](/guide/mining#what-is-stored) applies and, for each folder in [`exclude_projects`](/guide/mining#projects-that-are-never-stored), how many files of sessions on this machine it keeps out. That count reads all of them, so with a list the command takes a few seconds more.
 
 ```bash
 mempalace status
@@ -151,7 +151,7 @@ mempalace status
 
 ## `mempalace privacy check`
 
-Count what secret redaction would do to your conversations before you mine them. It reads the files `mine --mode convos` reads, stores nothing, and prints numbers only. It counts even while redaction is off, so you can look before you turn it on.
+Count what secret redaction would do to your conversations before you mine them. It reads the files `mine --mode convos` reads, stores nothing, and prints numbers only. It counts even while redaction is off, so you can look before you turn it on. It follows `convo.capture` and `exclude_projects` as a mine does: the report names the capture setting, and counts the files and the parts of messages that would not be stored.
 
 ```bash
 mempalace privacy check                                  # Claude Code's sessions

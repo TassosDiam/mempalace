@@ -28,7 +28,9 @@ Public:
         .leaves_out(path) -> bool    a session or another file that would be stored
         .touched_by(records, folders) -> bool
         .refuse(folder)
+        .folders                     the folders as they were written
     excluded_line(count) -> str
+    files_by_folder(folders, files, jobs) -> list[int]
 """
 
 from __future__ import annotations
@@ -40,12 +42,12 @@ import re
 import sys
 import unicodedata
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 from urllib.parse import unquote
 
 from .capture import SESSION_ID, SESSION_SUBFOLDERS, SUBAGENT_TOOLS, claude_project_name
 from .fsio import open_source_file
-from .git_worktree import linked_worktree
+from .git_worktree import in_main_checkout
 
 _SETTING = "exclude_projects"
 
@@ -261,7 +263,8 @@ class ExcludedProjects:
     It remembers what it answered, so one is made for each run and not kept for longer."""
 
     def __init__(self, folders: Iterable[str] = ()):
-        written = [_absolute(_local(folder)) for folder in folders]
+        self.folders = tuple(folders)
+        written = [_absolute(_local(folder)) for folder in self.folders]
         forms = list(dict.fromkeys(f for w in written for f in (w, _real(w)) if f))
         self._keys = {_key(form) for form in forms}
         self._names = {
@@ -326,10 +329,7 @@ class ExcludedProjects:
         while not os.path.isdir(folder) and folder != os.path.dirname(folder):
             folder = os.path.dirname(folder)
         if folder not in self._projects:
-            found = linked_worktree(folder)
-            self._projects[folder] = found and os.path.join(
-                found[1], os.path.relpath(folder, found[0])
-            )
+            self._projects[folder] = in_main_checkout(folder)
         project = self._projects[folder]
         return project and os.path.join(project, os.path.relpath(path, folder))
 
@@ -518,3 +518,34 @@ def _what_is_wrong(folder) -> Optional[str]:
     if re.search(r"[*?]", folder) and not os.path.isdir(local):
         return "has a pattern; it takes folders, and all that is in them goes with them"
     return None
+
+
+def _count(part: Tuple[Sequence[str], Sequence]) -> List[int]:
+    folders, files = part
+    every, each = ExcludedProjects(folders), [ExcludedProjects([folder]) for folder in folders]
+    counts = [0] * len(each)
+    for file in files:
+        try:
+            # Most files are of none, which one look tells.
+            if every.leaves_out(file):
+                counts = [n + one.leaves_out(file) for n, one in zip(counts, each)]
+        except OSError:
+            pass
+    return counts
+
+
+def files_by_folder(folders: Sequence[str], files: Sequence, jobs: int = 1) -> List[int]:
+    """How many of ``files`` each of ``folders`` leaves out, were it alone in the list. It reads all
+    of them, so it takes ``jobs`` processes. A file that cannot be read counts for none."""
+    jobs = max(1, min(jobs, len(files)))
+    # Neighbours are of one project and about as slow to read, so each process gets every n-th.
+    parts = [(folders, files[n::jobs]) for n in range(jobs)]
+    if jobs == 1:
+        return _count(parts[0])
+    from concurrent.futures import ProcessPoolExecutor
+
+    try:
+        with ProcessPoolExecutor(jobs) as pool:
+            return [sum(counts) for counts in zip(*pool.map(_count, parts))]
+    except (ImportError, OSError, RuntimeError):  # none can be started here, or one was killed
+        return _count((folders, files))

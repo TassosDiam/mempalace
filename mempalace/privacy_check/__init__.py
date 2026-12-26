@@ -19,13 +19,14 @@ import dataclasses
 import os
 import re
 from concurrent.futures import ProcessPoolExecutor
-from typing import Any, Counter, Dict, Iterable, Iterator, List, Optional, Sequence, TextIO
+from typing import Any, Counter, Dict, Iterable, Iterator, List, Optional, Sequence, TextIO, Tuple
 
 from .. import redact, redact_gates
 from ..capture import Capture
 from ..config import MempalaceConfig
 from ..convo_miner import MIN_CHUNK_SIZE, chunk_exchanges, scan_convos
-from ..normalize import normalize_conversations_with_mtime, recording_transforms
+from ..exclusion import ExcludedProjects
+from ..normalize import NormalizeRun, normalize_conversations_with_mtime, recording_transforms
 from ..privacy import PRIVATE_MARKER, redact_private_spans
 from . import claude_ids, known as known_values, samples as sample_lines
 from .known import KnownSecrets
@@ -48,6 +49,7 @@ class _Options:
     spellcheck: bool
     redact_private: bool
     capture: Capture
+    excluded: ExcludedProjects
     samples: bool
     known: Optional[KnownSecrets]
 
@@ -57,6 +59,9 @@ class _Found:
     """The numbers of one file."""
 
     failed: Optional[str] = None  # the type of the error that stopped it
+    excluded: bool = False  # of a project in exclude_projects, so not read
+    unknown_format: bool = False
+    left_out: Counter[str] = dataclasses.field(default_factory=collections.Counter)
     characters: int = 0
     drawers: int = 0
     private: int = 0
@@ -78,21 +83,25 @@ def _options(samples: bool, known: Optional[KnownSecrets]) -> _Options:
         spellcheck=config.convo_spellcheck,
         redact_private=bool(config.redact_private_spans),
         capture=config.convo_capture,
+        excluded=config.exclude_projects,
         samples=samples,
         known=known,
     )
 
 
-def _joined(path: str, options: _Options, redact_private: bool) -> str:
-    with recording_transforms(options.spellcheck, redact_private, options.capture):
+def _joined(path: str, options: _Options, redact_private: bool) -> Tuple[str, NormalizeRun]:
+    with recording_transforms(options.spellcheck, redact_private, options.capture) as run:
         conversations, _ = normalize_conversations_with_mtime(path)
-    return "\n\n".join(c for c in conversations if c)
+    return "\n\n".join(c for c in conversations if c), run
 
 
 def _read(path: str, options: _Options) -> _Found:
     found = _Found()
+    if options.excluded.leaves_out(path):
+        found.excluded = True
+        return found
     with redact.trial() as hidden:
-        source = _joined(path, options, options.redact_private)
+        source, run = _joined(path, options, options.redact_private)
         text = redact_private_spans(source, enabled=options.redact_private, transcript=True)
         found.hidden.update(hidden)
         # A drawer is redacted again when it is stored, and a value judged by a word that the
@@ -104,6 +113,7 @@ def _read(path: str, options: _Options) -> _Found:
         drawers = [_CUT_PLACEHOLDER.sub("", chunk["content"]) for chunk in chunks]
         stored = redact_gates.redact_documents(drawers)
         found.hidden_in_drawers.update(hidden - found.hidden)
+    found.unknown_format, found.left_out = run.unknown_format, run.left_out
     left = suspects(text)
     for suspect in left:
         found.left[suspect.shape] += 1
@@ -119,7 +129,7 @@ def _read(path: str, options: _Options) -> _Found:
     if PRIVATE_MARKER in text:
         # The text may hold the marker itself, as this file does.
         found.private = text.count(PRIVATE_MARKER)
-        found.private -= _joined(path, options, False).count(PRIVATE_MARKER)
+        found.private -= _joined(path, options, False)[0].count(PRIVATE_MARKER)
     return found
 
 
@@ -181,9 +191,9 @@ def check(
 
     ``samples`` names a new file for lines of the transcripts, for the user to judge;
     ``known_secrets`` files whose values are counted before and after. Raises ``OSError`` for a
-    file it cannot read or that is there already, and
-    :class:`~mempalace.redact.SecretPatternsUnavailable` for a config or a key that would stop the
-    mine."""
+    file it cannot read or that is there already, and what would stop the mine too:
+    :class:`~mempalace.redact.SecretPatternsUnavailable` for a config or a key, and
+    :class:`~mempalace.exclusion.ExcludeProjectsInvalid` for ``exclude_projects``."""
     redact.patterns()
     known = KnownSecrets.read(known_secrets) if known_secrets else None
     if samples is None:
@@ -208,7 +218,7 @@ def _check(
     paths = [str(path) for path in scan_convos(source, include_subagents=include_subagents)]
     paths.sort(key=_size, reverse=True)  # the longest first, so no worker ends late
     found = list(_results(paths, options, jobs))
-    read = [f for f in found if f.failed is None]
+    read = [f for f in found if f.failed is None and not f.excluded]
     if samples is not None:
         sample_lines.write(samples, [f.samples for f in read])
     private = [f.private for f in read if f.private > 0]
@@ -219,6 +229,12 @@ def _check(
         "files": {
             "read": len(read),
             "failed": dict(collections.Counter(f.failed for f in found if f.failed)),
+        },
+        "capture": options.capture.described,
+        "not_stored": {
+            "excluded": sum(f.excluded for f in found),
+            "unknown_format": sum(f.unknown_format for f in read),
+            "left_out": dict(sum((f.left_out for f in read), collections.Counter())),
         },
         "characters": sum(f.characters for f in read),
         "off": redact_gates.off_notice(),
