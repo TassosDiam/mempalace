@@ -57,19 +57,13 @@ from collections import Counter
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
-from .capture import (
-    Capture,
-    is_subagent_file,
-    is_typed_command,
-    redact_typed_command,
-    without_command_secrets,
-)
+from .capture import Capture, is_subagent_file, is_typed_command, redact_typed_command
 from .config import MempalaceConfig
 from .exclusion import ExcludedProjects
 from .fsio import decode_source, encoding_metadata
 from .normalize import ClaudeCodeReader, NormalizeRun, hide_split_private, recording_transforms
 from .palace import get_collection
-from .privacy import redact_private_text
+from .privacy import redact_private_json, redact_private_text
 from .source_identity import source_directory_identity
 from .timeutil import utc_now_iso
 
@@ -86,8 +80,7 @@ def _flatten_content(content) -> str:
     content blocks like [{"type": "text", "text": "..."}, {"type":
     "tool_use", ...}]. All blocks are preserved verbatim — the design
     principle is "verbatim always", so tool inputs and results are
-    serialized in full, never truncated. A shell command loses its secrets
-    here, where it is still known for one.
+    serialized in full, never truncated.
     """
     if isinstance(content, str):
         return content
@@ -100,10 +93,9 @@ def _flatten_content(content) -> str:
             if btype == "text":
                 parts.append(block.get("text", ""))
             elif btype == "tool_use":
-                tool_input = without_command_secrets(block.get("input", {}))
                 parts.append(
                     f"[tool_use: {block.get('name', '?')} "
-                    f"input={json.dumps(tool_input, default=str)}]"
+                    f"input={json.dumps(block.get('input', {}), default=str)}]"
                 )
             elif btype == "tool_result":
                 parts.append(f"[tool_result: {json.dumps(block.get('content', ''), default=str)}]")
@@ -137,8 +129,6 @@ def parse_claude_jsonl(path: str) -> Iterator[dict]:
         if role not in ("user", "assistant"):
             continue
         content = _flatten_content(msg.get("content", ""))
-        if role == "user" and is_typed_command(content):
-            content = redact_typed_command(content)
         if content.strip():
             yield {**key, "role": role, "content": content}
 
@@ -412,7 +402,13 @@ def sweep(
             continue
 
         drawer_id = _drawer_id_for_message(sid, rec["uuid"])
-        content = redact_private_text(rec["content"])
+        content = rec["content"]
+        if config.convo_capture.messages_only:
+            content = redact_private_text(content)
+        else:
+            typed = rec["role"] == "user" and is_typed_command(content)
+            content = redact_private_json(content)
+            content = redact_typed_command(content) if typed else content
         document = f"{rec['role'].upper()}: {content}"
         metadata = {
             "session_id": sid,

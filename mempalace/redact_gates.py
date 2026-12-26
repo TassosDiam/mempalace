@@ -14,11 +14,11 @@ applied. Two layers use the same detector:
 The entry gates are the ``<private>`` functions in :mod:`mempalace.privacy`, which every ingest
 path already calls on whole text and which run the detector too; the readers of a conversation,
 which know a shell command from what was said (:func:`redact_command`) and shorten what a tool was
-given or gave back (:func:`redact_then_cut`); ``validate_tool_arguments``, which every door that
-runs an MCP tool goes through (:func:`redact_tool_arguments`); and ``HubClient.post``, before a
-tool call leaves for a hub. The store gates beside the collections are the knowledge graph's
-writes, the WAL, the revision journal, the logstream, the daemon's job queue and tunnel labels,
-each calling :func:`redact_text` or :func:`redact_value`.
+given or gave back, or write it as JSON (:func:`redact_then_cut`); ``validate_tool_arguments``,
+which every door that runs an MCP tool goes through (:func:`redact_tool_arguments`); and
+``HubClient.post``, before a tool call leaves for a hub. The store gates beside the collections are
+the knowledge graph's writes, the WAL, the revision journal, the logstream, the daemon's job queue
+and tunnel labels, each calling :func:`redact_text` or :func:`redact_value`.
 
 Text that is sent and never stored needs a gate of its own, since no store gate sees it: the
 excerpts ``init`` gives its model, the terminal ``search`` query, and every text the
@@ -179,12 +179,15 @@ def redact_command(command, shown: Optional[int] = None):
 
 
 @_fail_closed
-def redact_then_cut(text: str, cut: Callable[[str], str]) -> str:
-    """:func:`redact_text` for text that is stored only in part, before ``cut`` shortens it."""
+def redact_then_cut(
+    text: str, cut: Optional[Callable[[str], str]] = None, *, holds_json: bool = False
+) -> str:
+    """:func:`redact_text` for what a tool was given or gave back: before ``cut`` shortens it, and
+    with ``holds_json`` also inside the strings of the JSON in it."""
     if enabled():
         _redact.patterns()
-        return _redact.redact_then_cut(text, cut)
-    return cut(text)
+        return _redact.redact_then_cut(text, cut, holds_json=holds_json)
+    return text if cut is None else cut(text)
 
 
 # ── The key table ────────────────────────────────────────────────────────

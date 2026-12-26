@@ -278,3 +278,12 @@ def redact_private_text(
     return redact_text(
         _redact_private_text_only(text, config=config, enabled=enabled, marker=marker)
     )
+
+
+def redact_private_json(text: str) -> str:
+    """:func:`redact_private_text` for a message that holds what a tool was given or gave back as
+    JSON. The spans go first there too: a value would take a tag that it touches with it, and with
+    both tags of a span gone, what is between them would stay."""
+    from .redact_gates import redact_then_cut
+
+    return redact_then_cut(_redact_private_text_only(text), holds_json=True)

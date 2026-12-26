@@ -1620,17 +1620,51 @@ def redact_command(command: str, shown: Optional[int] = None) -> str:
     return clean
 
 
-def redact_then_cut(text: str, cut: Callable[[str], str]) -> str:
+def redact_then_cut(
+    text: str, cut: Optional[Callable[[str], str]] = None, *, holds_json: bool = False
+) -> str:
     """``cut`` of ``text`` without its secrets, for text that is stored only in part. Cut first, a
     value could lose its other half, or the word that says what it is. A trial counts what is in
-    the part that is stored."""
+    the part that is stored. ``holds_json`` says that ``json.dumps`` wrote strings of it, which are
+    read as the text they stand for."""
     trial, tally = _TRIAL.get(), collections.Counter()
-    whole = _redact(text, False, False, None if trial is None else tally)
-    clean = cut(whole)
+    counted = None if trial is None else tally
+    whole = _redact_json_strings(text, counted) if holds_json else text
+    whole = _redact(whole, False, False, counted)
+    clean = whole if cut is None else cut(whole)
     if trial is not None:
         _count_cut(tally, text, whole, clean)
         trial.hidden.update(+tally)
     return clean
+
+
+# A string of JSON, and the key before it when it is a shell command's. One with no end is taken as
+# far as its line goes, so no quote in it is tried again.
+_JSON_STRING = re.compile(
+    r'(?P<command>"command": ?)?(?P<string>"[^"\\\n]*(?:\\.[^"\\\n]*)*(?P<end>")?)'
+)
+
+
+def _redact_json_strings(text: str, tally: Optional[Counter[str]]) -> str:
+    """``text`` with the strings ``json.dumps`` wrote in it redacted as the text they stand for: a
+    shell command as one, and any of more than one line, where a line ends in a "\\n" that the
+    rules for lines do not know. A string on one line is left to the pass over the whole text, which
+    knows its key, and so is one that ``json.dumps`` would write in another way."""
+
+    def read(m: re.Match) -> str:
+        written = m["string"]
+        if not m["end"] or not (m["command"] or "\\n" in written):
+            return m[0]
+        try:
+            value = json.loads(written)
+        except ValueError:
+            return m[0]
+        if json.dumps(value) != written:
+            return m[0]
+        clean = _redact(value, False, False, tally, _COMMAND if m["command"] else False)
+        return (m["command"] or "") + json.dumps(clean)
+
+    return _JSON_STRING.sub(read, text)
 
 
 def first_characters(text: str, shown: int) -> str:

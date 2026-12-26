@@ -25,7 +25,6 @@ Public:
     TypedRecords(capture, left_out).take(record) -> dict | None
     left_out_line(left_out) -> str
     command_line(command) -> str
-    without_command_secrets(tool_input) -> tool_input
     is_typed_command(text) -> bool
     redact_typed_command(text) -> str
     is_subagent_file(path) -> bool
@@ -534,13 +533,6 @@ def command_line(command: str, *, redacted: bool = True) -> str:
     for ``mempalace privacy check``, which compares the two."""
     shown = _redact_command(command, COMMAND_SHOWN) if redacted else command[:COMMAND_SHOWN]
     return shown if len(command) <= COMMAND_SHOWN else f"{shown}..."
-
-
-def without_command_secrets(tool_input):
-    """The input of a call to any tool, the ``command`` in it redacted as one, whole."""
-    if isinstance(tool_input, dict) and isinstance(tool_input.get("command"), str):
-        return {**tool_input, "command": _redact_command(tool_input["command"])}
-    return tool_input
 
 
 def is_typed_command(text: str) -> bool:

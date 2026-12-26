@@ -48,7 +48,6 @@ from .capture import (
     is_users_answer,
     redact_typed_command,
     transcript_platform,
-    without_command_secrets,
 )
 from .fsio import read_source_text
 from .privacy import hide_private_unit
@@ -87,20 +86,20 @@ def _messages_only() -> Optional[Capture]:
 
 
 def _redacts_as_read() -> bool:
-    """Whether a shell command, and what is cut, is redacted as it is read. Not so only in a second
-    reading by ``mempalace privacy check``, which compares the two."""
+    """Whether a shell command, the input of a tool, and what is cut, is redacted as it is read. Not
+    so only in a second reading by ``mempalace privacy check``, which compares the two."""
     run = _NORMALIZE_RUN.get()
     return run is None or run.redact_as_read
 
 
-def _redact_then_cut(text: str, cut: Callable[[str], str]) -> str:
-    """``cut`` of a text that is too long to be stored whole, after its secrets are gone."""
+def _redact_then_cut(text: str, cut: Callable[[str], str], *, holds_json: bool = False) -> str:
+    """``cut`` of what a tool was given or gave back, after its secrets are gone."""
     if not _redacts_as_read():
         return cut(text)
     # Lazy, as in ``privacy``: the detector takes time to load.
     from .redact_gates import redact_then_cut
 
-    return redact_then_cut(text, cut)
+    return redact_then_cut(text, cut, holds_json=holds_json)
 
 
 def _first_characters(text: str, shown: int) -> str:
@@ -1533,11 +1532,8 @@ def _format_tool_use(block: dict) -> str:
         return f"[{name}]"
 
     # Serialize input, truncate
-    if _redacts_as_read():
-        inp = without_command_secrets(inp)
     summary, before, after = _hide_private_unit(json.dumps(inp, separators=(",", ":")), "t")
-    if len(summary) > _TOOL_INPUT_MAX:
-        summary = _redact_then_cut(summary, _cut_tool_input)
+    summary = _redact_then_cut(summary, _cut_tool_input, holds_json=True)
     return f"{before}[{name}] {summary}{after}"
 
 
@@ -1731,8 +1727,9 @@ def recording_transforms(
 
     ``capture`` is what to keep of a conversation (``MempalaceConfig.convo_capture``).
 
-    Shell commands, and what a tool was given or gave back when it is too long to be stored whole,
-    are redacted as they are read; ``redact_as_read`` off is for a reading that stores nothing.
+    Shell commands, what a tool was given, and what it gave back when it is too long to be stored
+    whole, are redacted as they are read; ``redact_as_read`` off is for a reading that stores
+    nothing.
 
     Yields a ``NormalizeRun``. Turns are kept as written otherwise.
     """

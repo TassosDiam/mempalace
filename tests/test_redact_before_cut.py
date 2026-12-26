@@ -225,7 +225,7 @@ def test_one_line_or_character_more_is_a_cut():
 
 
 @pytest.mark.parametrize("tool", ["Bash", "Grep", "WebFetch"])
-def test_what_is_not_cut_is_left_for_the_gate_of_the_store(tool, monkeypatch):
+def test_an_output_that_is_not_cut_is_left_for_the_gate_of_the_store(tool, monkeypatch):
     """As before: the join and the drawers are redacted anyway."""
     monkeypatch.setattr(redact, "_redact", lambda *a, **k: pytest.fail("read twice"))
     rows = {"Bash": 40, "Grep": 20, "WebFetch": 1}[tool]
@@ -233,7 +233,10 @@ def test_what_is_not_cut_is_left_for_the_gate_of_the_store(tool, monkeypatch):
     text = text if tool != "WebFetch" else "x" * (2048 - len(text)) + text
     line = _format_tool_result(text, tool)
     assert line == "→ " + text.replace("\n", "\n→ ")
-    call = {"name": "mcp__box__send", "input": {"note": GITHUB + "x" * (189 - len(GITHUB))}}
+
+
+def test_an_input_of_200_characters_is_whole():
+    call = {"name": "mcp__box__send", "input": {"note": "x " * 94 + "x"}}
     assert len(_format_tool_use(call)) == len("[mcp__box__send] ") + 200
 
 
