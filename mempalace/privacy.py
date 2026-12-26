@@ -236,7 +236,8 @@ def redact_private_text(
 
             config = MempalaceConfig()
         enabled = bool(getattr(config, "redact_private_spans", True))
-    return redact_private_spans(text, enabled=enabled, marker=marker)
+    # By this name: the other one also redacts secrets, once this module is loaded.
+    return _redact_private_spans_only(text, enabled=enabled, marker=marker)
 
 
 # Secrets go the same way as private spans. Every ingest path calls one of the two functions
@@ -278,6 +279,11 @@ def redact_private_text(
     return redact_text(
         _redact_private_text_only(text, config=config, enabled=enabled, marker=marker)
     )
+
+
+def hide_private_text(text: str) -> str:
+    """The first half of :func:`redact_private_text`, for a gate that redacts secrets after it."""
+    return _redact_private_text_only(text)
 
 
 def redact_private_json(text: str) -> str:

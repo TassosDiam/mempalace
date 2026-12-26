@@ -55,6 +55,7 @@ from typing import Any, Callable, Optional, Tuple
 
 from . import redact as _redact
 from ._env import env_flag, env_str
+from .privacy import hide_private_text
 
 # ── On or off ────────────────────────────────────────────────────────────
 
@@ -358,6 +359,25 @@ SCALAR_ARGUMENTS = frozenset(
         "timeout_ms",
     }
 )
+
+# The tools that hide ``<private>`` spans in the text they are given. The arguments of a call are
+# redacted before it runs, and a value takes a tag that it touches with it: with both tags of a span
+# gone, the tool found none, and what was between them was stored. So the gate hides the spans
+# first, which also keeps them from the daemon's queue and from a hub. The other tools store a tag
+# as it is: a patch without its lines does not apply.
+HIDES_PRIVATE_SPANS = frozenset(
+    {
+        "mempalace_add_drawer",
+        "mempalace_checkpoint",
+        "mempalace_diary_write",
+        "mempalace_kg_add",
+        "mempalace_kg_invalidate",
+        "mempalace_kg_query",
+        "mempalace_kg_supersede",
+        "mempalace_kg_timeline",
+        "mempalace_update_drawer",
+    }
+)
 # The names of this code's own arguments and metadata: schema, not text.
 _OWN_NAMES = LOOKUP_KEYS | CONTENT_ARGUMENTS | SCALAR_ARGUMENTS
 _ONE_IDENTIFIER = re.compile(r"\S+")
@@ -424,12 +444,15 @@ def _key_names(value: dict) -> dict:
     return names
 
 
-def _keyed(key, value, rules: Optional[Tuple[bool, bool, bool]] = None):
+def _keyed(key, value, rules: Optional[Tuple[bool, bool, bool]] = None, spans: bool = False):
     """``value`` found under ``key``, redacted by that key's rule, at any depth. ``rules`` is
-    ``_key_rules(key)`` when the caller has it already."""
+    ``_key_rules(key)`` when the caller has it already. ``spans`` hides ``<private>`` spans first,
+    in what is no lookup value."""
     if isinstance(value, str):
         if key in LOOKUP_KEYS:
             return _lookup_string(key, value)
+        if spans:
+            value = hide_private_text(value)
         if rules is None:
             rules = _key_rules(key)
         # A digest or an id by name keeps its hex (a content hash for dedup).
@@ -437,7 +460,7 @@ def _keyed(key, value, rules: Optional[Tuple[bool, bool, bool]] = None):
         out = _redact.redact(value, skip_hex=skip_hex)
         return _redact.ASSIGNMENT_PLACEHOLDER if _secret_key_value(rules, value, out) else out
     if isinstance(value, dict):
-        out = {k: _keyed(k if isinstance(k, str) else "", v) for k, v in value.items()}
+        out = {k: _keyed(k if isinstance(k, str) else "", v, spans=spans) for k, v in value.items()}
         names = _key_names(value)
         if names:
             return {names.get(k, k): v for k, v in out.items()}
@@ -446,7 +469,7 @@ def _keyed(key, value, rules: Optional[Tuple[bool, bool, bool]] = None):
         # Items of a list keep the key they sit under ("ids": [...] is a list of identifiers).
         if rules is None:
             rules = _key_rules(key)
-        out = [_keyed(key, v, rules) for v in value]
+        out = [_keyed(key, v, rules, spans) for v in value]
         if all(a is b for a, b in zip(out, value)):
             return value
         # A changed tuple comes back as a plain one: a subclass may not rebuild from one iterable.
@@ -466,15 +489,15 @@ def redact_value(value):
 
 @_fail_closed
 def redact_tool_arguments(tool_name: str, arguments):
-    """An MCP tool's arguments with secrets redacted, each by its key's rule, at any depth.
+    """An MCP tool's arguments with secrets redacted, each by its key's rule, at any depth, and
+    ``<private>`` spans before them for a tool that hides those (:data:`HIDES_PRIVATE_SPANS`).
 
     Run on every call before the tool, the WAL, the daemon's queue or a hub sees the arguments,
     so a query or a filter holding a secret matches the placeholder it was stored as."""
-    del tool_name  # one table for every tool; kept so a per-tool rule needs no new signature
     if not enabled():
         return arguments
     _redact.patterns()
-    return _keyed("", arguments)
+    return _keyed("", arguments, spans=tool_name in HIDES_PRIVATE_SPANS)
 
 
 def _redact_metadata(meta):
