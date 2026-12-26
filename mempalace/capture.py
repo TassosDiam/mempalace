@@ -14,11 +14,12 @@ recognized too.
 What is stored of a conversation is the setting ``convo.capture`` (:class:`Capture`):
 "messages", what the user wrote and the assistant answered, or "all", with the output
 of tools too. :class:`TypedRecords` tells what a user typed from what a harness wrote
-in a record of the user's.
+in a record of the user's. A mine, ``mempalace sweep`` and the Stop hook all ask it.
 
 Public:
     Capture(mode, keep_tool_output)
     TypedRecords(capture, left_out).take(record) -> dict | None
+    left_out_line(left_out) -> str
     is_subagent_file(path) -> bool
     transcript_platform(text) -> str | None
     file_platform(path) -> str | None
@@ -404,7 +405,8 @@ class TypedRecords:
             blocks = [block for block in blocks if _text_of(block) is None]
         if not blocks:
             return None
-        return {**record, "message": {**message, "content": blocks}}
+        content = blocks if isinstance(content, list) else blocks[0]
+        return {**record, "message": {**message, "content": content}}
 
     def _typed(self, blocks: list, reason: Optional[str]) -> list:
         """``blocks`` with only what was typed in their text. The results of tools stay: whether
@@ -453,6 +455,12 @@ class TypedRecords:
             return True
         self._queued, self._last = [], text
         return False
+
+
+def left_out_line(left_out: Counter) -> str:
+    """How the summary of a run tells what :class:`TypedRecords` left out."""
+    reasons = sorted(left_out.items(), key=lambda x: (-x[1], x[0]))
+    return f"Left out, not typed by you: {', '.join(f'{r} {n}' for r, n in reasons)}"
 
 
 def _text_of(block) -> Optional[str]:

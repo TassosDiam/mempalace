@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from mempalace import hooks_cli
+from mempalace.capture import Capture
 from mempalace.write_routing import (
     ResolvedWriteRoutingPolicy,
     WriteRoutingError,
@@ -18,6 +19,8 @@ from mempalace.write_routing import (
 
 
 class _HookConfig:
+    convo_capture = Capture()
+
     def __init__(
         self,
         policy: WriteRoutingPolicy = WriteRoutingPolicy.DIRECT,

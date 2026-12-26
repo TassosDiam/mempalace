@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ from typing import Optional
 from mempalace import paths, transcript_cursor
 from mempalace._env import env_float, env_str, parse_bool
 from mempalace._proc import pid_alive as _pid_alive
+from mempalace.capture import TypedRecords, is_subagent_file
 from mempalace.config import MempalaceConfig, normalize_wing_name
 from mempalace.fsio import decode_source
 from mempalace.normalize import codex_response_message
@@ -1012,7 +1014,9 @@ def _desktop_toast(body: str, title: str = "MemPalace"):
 
 
 #: Markers of harness-injected text that lands in the transcript with
-#: ``role: "user"`` but was never typed by the user. A message opening with
+#: ``role: "user"`` but says nothing about the topic. Who wrote a record is
+#: for ``TypedRecords`` to tell; this list is for what is left after it, as a
+#: slash command, and for transcripts it does not read. A message opening with
 #: any of them is skipped when composing the checkpoint's ``recent:`` line,
 #: which otherwise fills with the same boilerplate in every session instead of
 #: what the session was about. Literal substrings, deliberately: the wrappers
@@ -1032,6 +1036,9 @@ _HARNESS_BOILERPLATE_MARKERS = (
     "Another Claude session sent a message:",  # subagent hand-back
     "The app was quit while you were working.",  # resume notice
 )
+
+
+_CODEX_EVENT = "event_msg"
 
 
 def _is_harness_boilerplate(text: str) -> bool:
@@ -1060,19 +1067,29 @@ def _is_harness_boilerplate(text: str) -> bool:
 def _extract_recent_messages(transcript_path: str, count: int = _RECENT_MSG_COUNT) -> list[str]:
     """Extract the last N user messages from a JSONL transcript.
 
-    Harness-injected messages are skipped (see
-    :data:`_HARNESS_BOILERPLATE_MARKERS`) so the checkpoint summarizes the
-    conversation rather than the tooling around it.
+    With ``convo.capture`` at "messages" a record of Claude Code is first
+    reduced to what the user typed, as in a mine. Not every record in the role
+    of the user is one of theirs: a copy of what was sent to the model has it
+    too, with the reminders of the harness. Harness-injected messages are
+    skipped (see :data:`_HARNESS_BOILERPLATE_MARKERS`) so the checkpoint
+    summarizes the conversation rather than the tooling around it.
     """
     path = Path(transcript_path).expanduser()
     if not path.is_file():
         return []
+    capture, typed = MempalaceConfig().convo_capture, None
+    if capture.messages_only:
+        typed = TypedRecords(capture, Counter(), subagent=is_subagent_file(path))
     messages = []
     try:
         with open(path, "rb") as f:
             for raw_line in f:
                 try:
                     entry = json.loads(decode_source(raw_line)[0])
+                    if typed is not None and entry.get("type", _CODEX_EVENT) != _CODEX_EVENT:
+                        entry = typed.take(entry)
+                        if entry is None:
+                            continue
                     # Claude Code format
                     msg = entry.get("message") or entry.get("event_message") or {}
                     if isinstance(msg, dict) and msg.get("role") == "user":
@@ -1087,7 +1104,7 @@ def _extract_recent_messages(transcript_path: str, count: int = _RECENT_MSG_COUN
                             continue
                         messages.append(redact_private_text(content).strip()[:200])
                     # Codex CLI format
-                    elif entry.get("type") == "event_msg":
+                    elif entry.get("type") == _CODEX_EVENT:
                         payload = entry.get("payload", {})
                         if isinstance(payload, dict) and payload.get("type") == "user_message":
                             text = payload.get("message", "")
@@ -1118,8 +1135,6 @@ def _extract_themes(messages: list[str], max_themes: int = 3) -> list[str]:
 
     Note: stopword list is English-only; non-English corpora will produce noisy themes.
     """
-    from collections import Counter
-
     words: Counter[str] = Counter()
     for msg in messages:
         for word in msg.lower().split():

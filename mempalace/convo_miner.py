@@ -20,7 +20,7 @@ from typing import Optional
 
 from ._source_state import source_fingerprint
 from .backends import PalaceNotFoundError
-from .capture import is_antigravity_logs, is_beside_antigravity_logs
+from .capture import is_antigravity_logs, is_beside_antigravity_logs, left_out_line
 from .entities import entities_metadata
 from .fsio import encoding_metadata, open_source_file
 from .ids import (
@@ -1099,8 +1099,7 @@ def _print_not_stored(files_unknown: int, left_out: Counter) -> None:
     if files_unknown:
         print(f"  Files of unknown format, not stored: {files_unknown}")
     if left_out:
-        reasons = sorted(left_out.items(), key=lambda x: (-x[1], x[0]))
-        print(f"  Left out, not typed by you: {', '.join(f'{r} {n}' for r, n in reasons)}")
+        print(f"  {left_out_line(left_out)}")
 
 
 def _yield_and_reopen(palace_path: str, collection, dry_run: bool):

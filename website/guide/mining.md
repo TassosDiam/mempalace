@@ -86,7 +86,15 @@ The settings are in `~/.mempalace/config.json`:
 - `capture`: `"messages"`, or `"all"` to store the output of tools too (shortened) and files of unknown format as they are. `MEMPALACE_CONVO_CAPTURE` wins over it. Any other value is taken as `"messages"`, with a warning.
 - `keep_tool_output`: tools whose output is stored with `"messages"` too, by the name the session has for them. `"Agent"` also brings back the messages of sub-agents, and with `--include-subagents` their own files.
 
-A change applies to files mined from then on: a file that did not change is not read again, and what is already stored stays. `mempalace sweep`, the Hermes provider and what an agent stores itself through MCP do not follow this setting yet.
+A change applies to files mined from then on: a file that did not change is not read again, and what is already stored stays.
+
+The other ways a conversation is stored on its own follow the same setting:
+
+- `mempalace sweep` stores each message by itself, with the text a mine stores of it, and also counts what was left out. With `"all"` it stores every part of a message whole.
+- The entry that the Stop hook writes in the diary names only what you typed.
+- The Hermes provider reads the setting when a session starts. `"Agent"` also brings back the task and the answer of a delegated sub-agent.
+
+What an agent decides to store itself, through MCP, does not follow it.
 
 ### General Extraction
 

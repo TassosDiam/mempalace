@@ -105,6 +105,14 @@ def _hide_private(text):
     return f"{before}{text}{after}" if before or after else text
 
 
+def hide_split_private(messages: list) -> list:
+    """[(key, text), ...] of one session, read in the open ``recording_transforms`` block, without
+    what lies between the halves of a ``<private>`` pair left in two of them."""
+    run = _NORMALIZE_RUN.get()
+    marks = run.half_pair_marks if run is not None else None
+    return messages if marks is None else _hide_between(messages, marks)
+
+
 def _hide_between(messages, mark):
     """Drop what lies between the halves of a ``<private>`` pair left in different units.
 
@@ -487,85 +495,88 @@ def _try_normalize_json_split(
     return None
 
 
+class ClaudeCodeReader:
+    """Reads the records of a Claude Code session, one at a time and in the order of the file,
+    inside a ``recording_transforms`` block.
+
+    With ``convo.capture`` at "messages", ``TypedRecords`` first takes out of a record what the
+    user did not type; ``left_out`` and ``subagent`` are for it.
+    """
+
+    def __init__(self, left_out: Counter, *, subagent: bool = False):
+        capture = _messages_only()
+        self._typed = capture and TypedRecords(capture, left_out, subagent=subagent)
+        self._tools = {}  # tool_use_id → tool_name
+
+    def read(self, entry: dict) -> Optional[Tuple[str, str, bool]]:
+        """The role and the text of a record, and whether it holds results of tools only.
+
+        None for a record that is no message, or has no text to store.
+        """
+        if self._typed is not None:
+            entry = self._typed.take(entry)
+            if entry is None:
+                return None
+        # system, summary and other entries carry session bookkeeping and UI
+        # chrome rather than conversation, so skipping them is not recorded.
+        kind, message = entry.get("type", ""), entry.get("message", {})
+        if kind not in ("human", "user", "assistant") or not isinstance(message, dict):
+            return None
+        content = message.get("content", "")
+        blocks = content if isinstance(content, list) else []
+        if kind == "assistant":
+            for block in blocks:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    tool_id = block.get("id", "")
+                    if tool_id:
+                        self._tools[tool_id] = block.get("name", "Unknown")
+
+        is_tool_only = (
+            kind != "assistant"
+            and isinstance(content, list)
+            and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks)
+        )
+        text = _extract_content(content, tool_use_map=self._tools)
+        # Strip Claude Code system-injected noise per message, never across
+        # message boundaries — prevents span-eating.
+        text = strip_noise(text) if text else ""
+        if not is_tool_only:
+            # Each tool output was read for tags on its own, before any cut.
+            text = _hide_private(text)
+        if not text:
+            return None
+        return ("assistant" if kind == "assistant" else "user"), text, is_tool_only
+
+
 def _try_claude_code_jsonl(
     content: str, *, fewest: int = 2, subagent: bool = False
 ) -> Optional[str]:
-    """Claude Code JSONL sessions of at least ``fewest`` turns.
-
-    With ``convo.capture`` at "messages", ``TypedRecords`` first takes out of the
-    records what the user did not type; ``subagent`` is for it.
-    """
+    """Claude Code JSONL sessions of at least ``fewest`` turns."""
     lines = [line.strip() for line in content.strip().split("\n") if line.strip()]
     messages = []
-    tool_use_map = {}  # tool_use_id → tool_name
-    capture, left_out = _messages_only(), Counter()
-    typed = capture and TypedRecords(capture, left_out, subagent=subagent)
+    left_out = Counter()
+    reader = ClaudeCodeReader(left_out, subagent=subagent)
 
     for line in lines:
         try:
             entry = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if not isinstance(entry, dict):
+        message = reader.read(entry) if isinstance(entry, dict) else None
+        if message is None:
             continue
-        if typed is not None:
-            entry = typed.take(entry)
-            if entry is None:
-                continue
-        msg_type = entry.get("type", "")
-        # system, summary and other entries carry session bookkeeping and UI
-        # chrome rather than conversation, so skipping them is not recorded.
-        message = entry.get("message", {})
-        if not isinstance(message, dict):
-            continue
-        msg_content = message.get("content", "")
-
-        # Build tool_use_map from assistant messages
-        if msg_type == "assistant" and isinstance(msg_content, list):
-            for block in msg_content:
-                if isinstance(block, dict) and block.get("type") == "tool_use":
-                    tool_id = block.get("id", "")
-                    if tool_id:
-                        tool_use_map[tool_id] = block.get("name", "Unknown")
-
-        if msg_type in ("human", "user"):
-            # Check if this message is tool_results only (no user text)
-            is_tool_only = isinstance(msg_content, list) and all(
-                isinstance(b, dict) and b.get("type") == "tool_result" for b in msg_content
-            )
-            text = _extract_content(msg_content, tool_use_map=tool_use_map)
-            # Strip Claude Code system-injected noise per message, never across
-            # message boundaries — prevents span-eating.
-            if text:
-                text = strip_noise(text)
-            if not is_tool_only:
-                # Each tool output was read for tags on its own, before any cut.
-                text = _hide_private(text)
-            if text:
-                if is_tool_only and messages and messages[-1][0] == "assistant":
-                    # Append tool results to the previous assistant message
-                    prev_role, prev_text = messages[-1]
-                    messages[-1] = (prev_role, prev_text + "\n" + text)
-                elif not is_tool_only:
-                    messages.append(("user", text))
-                elif capture is not None:
-                    # What is left of a result here was asked for, so no reply open to add
-                    # it to is no reason to lose it: a queued prompt can stand between.
-                    messages.append(("assistant", text))
-                else:
-                    _record("tool_result_omitted")
-        elif msg_type == "assistant":
-            text = _extract_content(msg_content, tool_use_map=tool_use_map)
-            if text:
-                text = _hide_private(strip_noise(text))
-            if text:
-                # If previous message is also assistant (multi-turn tool loop),
-                # merge into the same assistant turn
-                if messages and messages[-1][0] == "assistant":
-                    prev_role, prev_text = messages[-1]
-                    messages[-1] = (prev_role, prev_text + "\n" + text)
-                else:
-                    messages.append(("assistant", text))
+        role, text, is_tool_only = message
+        if role == "user" and not is_tool_only:
+            messages.append(("user", text))
+        elif messages and messages[-1][0] == "assistant":
+            # Results of tools, and the texts of a multi-turn tool loop, are one reply.
+            messages[-1] = ("assistant", messages[-1][1] + "\n" + text)
+        elif role == "assistant" or _messages_only():
+            # What is left of a result with "messages" was asked for, so no reply open to
+            # add it to is no reason to lose it: a queued prompt can stand between.
+            messages.append(("assistant", text))
+        else:
+            _record("tool_result_omitted")
 
     if left_out and (len(messages) >= fewest or fewest == 1):
         _NORMALIZE_RUN.get().left_out.update(left_out)
@@ -1678,9 +1689,7 @@ def _messages_to_transcript(messages: list, *, hidden: bool = False) -> str:
     run = _NORMALIZE_RUN.get()
     if not hidden:
         messages = [(role, _hide_private(text)) for role, text in messages]
-    marks = run.half_pair_marks if run is not None else None
-    if marks is not None:
-        messages = _hide_between(messages, marks)
+    messages = hide_split_private(messages)
     lines = []
     i = 0
     while i < len(messages):

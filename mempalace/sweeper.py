@@ -12,6 +12,9 @@ Algorithm, per session:
         if cursor is not None and newest < cursor: skip
         else: upsert a drawer keyed by (session_id, message_uuid)
 
+What of a message is stored is the setting ``convo.capture``, as in a mine: with
+"messages" the text a mine would store of it, with "all" every block whole.
+
 Properties:
 
   - Idempotent on its own writes: rerunning is a no-op because drawer
@@ -50,10 +53,14 @@ import json
 import logging
 import stat
 import sys
+from collections import Counter
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterator, List, Optional, Tuple
 
+from .capture import Capture, is_subagent_file
+from .config import MempalaceConfig
 from .fsio import decode_source, encoding_metadata
+from .normalize import ClaudeCodeReader, NormalizeRun, hide_split_private, recording_transforms
 from .palace import get_collection
 from .privacy import redact_private_text
 from .source_identity import source_directory_identity
@@ -98,7 +105,7 @@ def _flatten_content(content) -> str:
 
 
 def parse_claude_jsonl(path: str) -> Iterator[dict]:
-    """Yield user/assistant records from a Claude Code .jsonl file.
+    """Yield user/assistant records from a Claude Code .jsonl file, every block of them whole.
 
     Each yield is:
         {
@@ -111,9 +118,44 @@ def parse_claude_jsonl(path: str) -> Iterator[dict]:
         }
 
     Non-message records (progress, file-history-snapshot, system,
-    queue-operation, last-prompt) are filtered out. Malformed lines are
-    skipped silently — data quality is the transcript writer's problem,
-    not ours.
+    queue-operation, last-prompt) are filtered out.
+    """
+    for key, record in _records(path):
+        msg = record.get("message")
+        if record["type"] == "attachment" or not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        content = _flatten_content(msg.get("content", ""))
+        if content.strip():
+            yield {**key, "role": role, "content": content}
+
+
+def read_messages(
+    path: str, capture: Capture, *, redact_private: bool = True
+) -> Tuple[List[dict], NormalizeRun]:
+    """What ``parse_claude_jsonl`` yields, but of each record only the text a mine stores of it
+    with ``capture``, and the run that read them, which says what was left out."""
+    messages = []
+    with recording_transforms(redact_private=redact_private, capture=capture) as run:
+        reader = ClaudeCodeReader(run.left_out, subagent=is_subagent_file(path))
+        for key, record in _records(path):
+            message = reader.read(record)
+            if message is not None:
+                role, text, _results_only = message
+                messages.append(({**key, "role": role}, text))
+        messages = hide_split_private(messages)
+    return [{**key, "content": text} for key, text in messages], run
+
+
+def _records(path: str) -> Iterator[Tuple[dict, dict]]:
+    """Each record of a file that can hold a message, after what tells it apart: the fields of a
+    ``parse_claude_jsonl`` yield without its role and content.
+
+    A record with no id, session or time has no drawer of its own and is passed
+    over. Malformed lines are skipped silently — data quality is the transcript
+    writer's problem, not ours.
 
     Raises ``OSError`` when ``path`` is not a regular file. ``rglob`` in
     ``sweep_directory`` lists a FIFO named ``session.jsonl`` like any
@@ -134,14 +176,9 @@ def parse_claude_jsonl(path: str) -> Iterator[dict]:
                 record = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            rtype = record.get("type")
-            if rtype not in ("user", "assistant"):
+            if not isinstance(record, dict):
                 continue
-            msg = record.get("message") or {}
-            if not isinstance(msg, dict):
-                continue
-            role = msg.get("role")
-            if role not in ("user", "assistant"):
+            if record.get("type") not in ("user", "assistant", "attachment"):
                 continue
             timestamp = record.get("timestamp")
             if not timestamp:
@@ -152,17 +189,15 @@ def parse_claude_jsonl(path: str) -> Iterator[dict]:
             session_id = record.get("sessionId") or record.get("session_id")
             if not session_id:
                 continue
-            content = _flatten_content(msg.get("content", ""))
-            if not content.strip():
-                continue
-            yield {
-                "session_id": session_id,
-                "uuid": uuid,
-                "timestamp": timestamp,
-                "role": role,
-                "content": content,
-                "encoding": encoding,
-            }
+            yield (
+                {
+                    "session_id": session_id,
+                    "uuid": uuid,
+                    "timestamp": timestamp,
+                    "encoding": encoding,
+                },
+                record,
+            )
 
 
 # ── Cursor resolution ────────────────────────────────────────────────
@@ -237,8 +272,11 @@ def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None)
         `get(ids=...)` and counted as "already present", not "added").
       - Else, upsert a drawer with deterministic ID so reruns dedupe.
 
+    What of a message is stored follows ``convo.capture``. With "messages" a
+    message can have nothing to store, and then has no drawer.
+
     Returns ``{drawers_added, drawers_already_present, drawers_skipped,
-    drawers_upserted, cursor_by_session}``:
+    drawers_upserted, left_out, cursor_by_session}``:
 
     * ``drawers_added`` — rows that did not exist before this sweep.
     * ``drawers_already_present`` — rows whose deterministic ID was
@@ -246,11 +284,21 @@ def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None)
     * ``drawers_skipped`` — records skipped by the cursor (strictly
       earlier than what's already stored).
     * ``drawers_upserted`` — total writes = added + already_present.
+    * ``left_out`` — records or blocks of the user's not stored because the
+      user did not write them, by reason.
     """
     collection = get_collection(palace_path, create=True)
     source_file = source_label or jsonl_path
     cursors: dict = {}
     newest: dict = {}
+    config = MempalaceConfig()
+    if config.convo_capture.messages_only:
+        records, run = read_messages(
+            jsonl_path, config.convo_capture, redact_private=config.redact_private_spans
+        )
+        left_out, transforms = dict(run.left_out), run.transforms
+    else:
+        records, left_out, transforms = parse_claude_jsonl(jsonl_path), {}, ""
 
     drawers_added = 0
     drawers_already_present = 0
@@ -320,7 +368,7 @@ def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None)
     # other directory would answer for something the drawer never names.
     source_dir_ino = source_directory_identity(source_file)
 
-    for rec in parse_claude_jsonl(jsonl_path):
+    for rec in records:
         sid = rec["session_id"]
         if sid not in cursors:
             cursors[sid] = get_palace_cursor(collection, sid, source_file)
@@ -347,6 +395,8 @@ def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None)
         # decides a swept drawer by the same reading as a mined one.
         if source_dir_ino:
             metadata["source_dir_ino"] = source_dir_ino
+        if transforms:
+            metadata["transforms"] = transforms
         metadata.update(encoding_metadata(rec["encoding"]))
 
         batch_ids.append(drawer_id)
@@ -363,6 +413,7 @@ def sweep(jsonl_path: str, palace_path: str, source_label: Optional[str] = None)
         "drawers_already_present": drawers_already_present,
         "drawers_upserted": drawers_added + drawers_already_present,
         "drawers_skipped": drawers_skipped,
+        "left_out": left_out,
         "cursor_by_session": cursors,
     }
 
@@ -381,6 +432,7 @@ def sweep_directory(dir_path: str, palace_path: str) -> dict:
     total_added = 0
     total_already_present = 0
     total_skipped = 0
+    left_out: Counter = Counter()
     per_file = []
 
     failures: list[dict] = []
@@ -416,6 +468,7 @@ def sweep_directory(dir_path: str, palace_path: str) -> dict:
         total_added += result["drawers_added"]
         total_already_present += result.get("drawers_already_present", 0)
         total_skipped += result["drawers_skipped"]
+        left_out.update(result["left_out"])
         per_file.append(
             {
                 "file": str(f),
@@ -431,6 +484,7 @@ def sweep_directory(dir_path: str, palace_path: str) -> dict:
         "drawers_added": total_added,
         "drawers_already_present": total_already_present,
         "drawers_skipped": total_skipped,
+        "left_out": dict(left_out),
         "per_file": per_file,
         "failures": failures,
     }

@@ -460,6 +460,7 @@ def cmd_sweep(args):
     metadata, so running both miners may store overlapping content under
     different IDs.
     """
+    from ..capture import left_out_line
     from ..sweeper import sweep, sweep_directory
 
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
@@ -504,13 +505,15 @@ def cmd_sweep(args):
             f"{result['drawers_already_present']} already present, "
             f"{result['drawers_skipped']} skipped (< cursor)."
         )
-        failures = result.get("failures") or []
-        if failures:
-            print(
-                f"  WARNING: {len(failures)} file(s) failed to sweep - see stderr / logs for details.",
-                file=sys.stderr,
-            )
-            sys.exit(2)
     else:
         print(f"  ERROR: Not a file or directory: {target}", file=sys.stderr)
         sys.exit(1)
+    if result.get("left_out"):
+        print(f"  {left_out_line(result['left_out'])}")
+    failures = result.get("failures") or []
+    if failures:
+        print(
+            f"  WARNING: {len(failures)} file(s) failed to sweep - see stderr / logs for details.",
+            file=sys.stderr,
+        )
+        sys.exit(2)

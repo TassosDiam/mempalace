@@ -22,6 +22,10 @@ Design notes
   the copies. Any future safety net here must first scan what is
   already filed and add only what is missing.
 
+* What of a turn is filed follows mempalace's own ``convo.capture``, read
+  when a session starts: with "messages", the default, neither the output
+  of tools nor what a delegated subagent returned.
+
 * The provider is **inactive** under ``agent_context in {"cron", "flush"}``
   or ``platform == "cron"``. Cron-context turns are system-generated and
   would otherwise corrupt the user's representation.
@@ -71,6 +75,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from mempalace import paths
+from mempalace.capture import ALL, Capture
 from mempalace.config import (
     MAX_NAME_LENGTH,
     MempalaceConfig,
@@ -248,7 +253,10 @@ def _match_wing_by_keywords(text: str, wing_config: Dict[str, Any]) -> str:
     return "wing_general"
 
 
-def _normalize_content(content: Any) -> str:
+_EVERYTHING = Capture(ALL)
+
+
+def _normalize_content(content: Any, capture: Capture = _EVERYTHING) -> str:
     """Flatten an Anthropic/OpenAI ``content`` field to a plain string.
 
     Hermes turns frequently carry ``content`` as a list of typed parts
@@ -256,7 +264,9 @@ def _normalize_content(content: Any) -> str:
     A naive ``f"User: {content}"`` would persist the literal ``repr`` of
     the list and corrupt semantic search recall over the palace. Concatenate
     the ``text`` blocks (and surface a tool-use marker so search hits still
-    say a tool was called) instead.
+    say a tool was called) instead. The result of a tool is left out unless
+    ``capture`` keeps the output of that tool; one whose call is not in
+    ``content`` has no name to be kept by.
     """
     if not content:
         return ""
@@ -264,6 +274,7 @@ def _normalize_content(content: Any) -> str:
         return content
     if isinstance(content, list):
         parts: List[str] = []
+        tools: Dict[Any, str] = {}
         for block in content:
             if not isinstance(block, dict):
                 parts.append(str(block))
@@ -275,8 +286,11 @@ def _normalize_content(content: Any) -> str:
                     parts.append(text)
             elif btype == "tool_use":
                 name = block.get("name", "?")
+                tools[block.get("id")] = name
                 parts.append(f"[tool_use: {name}]")
             elif btype == "tool_result":
+                if not capture.keeps_output(tools.get(block.get("tool_use_id"), "")):
+                    continue
                 result = block.get("content")
                 parts.append(f"[tool_result] {_normalize_content(result)}")
             else:
@@ -646,6 +660,7 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
         self._wake_up_cache: str = ""
         self._initialized = False
         self._cron_skipped = False
+        self._capture = Capture()
 
         # Per-session bookkeeping
         self._session_id: str = ""
@@ -732,6 +747,7 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
             # write and read sides diverge silently, making the provider
             # look mute.
             self._collection_name = mempalace_config.collection_name
+            self._capture = mempalace_config.convo_capture
 
             self._load_wing_config()
             self._load_identity()
@@ -854,8 +870,8 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
     ) -> None:
         if self._cron_skipped or not self._initialized:
             return
-        user_text = _normalize_content(user_content)
-        assistant_text = _normalize_content(assistant_content)
+        user_text = _normalize_content(user_content, self._capture)
+        assistant_text = _normalize_content(assistant_content, self._capture)
         if not user_text and not assistant_text:
             return
         try:
@@ -966,8 +982,11 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
         child_session_id: str = "",
         **kwargs: Any,
     ) -> None:
-        # Record the (task, result) pair as a synthetic turn so the parent
-        # session's recall surfaces the delegated work.
+        # What a subagent returns is the output of a tool, and its task is the
+        # agent's own words. Where that is kept, record the (task, result) pair
+        # as a synthetic turn so the parent session's recall surfaces it.
+        if not self._capture.keeps_subagents:
+            return
         self.sync_turn(
             f"[delegated task]\n{task}",
             f"[subagent {child_session_id} returned]\n{result}",
