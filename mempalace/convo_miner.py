@@ -26,6 +26,8 @@ from .capture import (
     is_beside_cursor_transcripts,
     is_cursor_project,
     is_cursor_projects_folder,
+    is_gemini_tool_outputs,
+    is_subagent_file,
     left_out_line,
 )
 from .entities import entities_metadata
@@ -647,8 +649,9 @@ def scan_convos(convo_dir: str, include_subagents: bool = False) -> list:
     ``subagentsbackup`` are not affected.
 
     Of what Antigravity keeps for a conversation only the uncut log is taken,
-    and of what Cursor keeps for a project only the transcripts, unless a file
-    or folder of the rest is asked for by name.
+    of what Cursor keeps for a project only the transcripts, and of what Gemini
+    CLI keeps for one not the outputs of tools, unless a file or folder of the
+    rest is asked for by name.
     """
     # A direct conversation file is a valid source. For a file, feed only
     # its basename through the existing directory validation loop.
@@ -667,6 +670,7 @@ def scan_convos(convo_dir: str, include_subagents: bool = False) -> list:
             and (include_subagents or d.lower() != "subagents")
             and not is_beside_antigravity_logs(os.path.join(root, d))
             and not is_beside_cursor_transcripts(os.path.join(root, d))
+            and not is_gemini_tool_outputs(os.path.join(root, d))
         ]
         if is_cursor_project(root) and not single_file:
             continue  # its own files hold settings, not conversations
@@ -1054,9 +1058,12 @@ def _normalize_convo_conversations(
     extract_mode: str,
     dry_run: bool,
     source_metadata: Optional[dict] = None,
+    run=None,
 ) -> Optional[tuple[list, float]]:
     """Normalize a transcript file into its individual conversations,
-    registering it as filed when there's nothing worth mining. Returns None
+    registering it as filed when there's nothing worth mining. A file of a
+    format nobody knows is not registered: another setting, or a later version,
+    may take it. ``run`` is the ``recording_transforms`` that says so. Returns None
     when the caller should skip the file (normalize failed, or the normalized
     content is only whitespace). A short transcript is still mined: the
     chunker keeps text below the min chunk size rather than dropping it.
@@ -1085,7 +1092,7 @@ def _normalize_convo_conversations(
         return None
 
     if not any(c.strip() for c in conversations):
-        if not dry_run:
+        if not dry_run and not (run is not None and run.unknown_format):
             _register_file(
                 collection,
                 source_file,
@@ -1118,6 +1125,14 @@ def not_stored_lines(files_excluded: int, files_unknown: int, left_out: Counter)
     if left_out:
         lines.append(left_out_line(left_out))
     return lines
+
+
+def _without_subagents(files: list) -> list:
+    """``files`` without the transcripts of subagents. They are left out before they are read: a
+    file that was read is marked, and not read again when the setting changes."""
+    one_of = {path.parent: path for path in files}
+    left_out = {folder for folder, path in one_of.items() if is_subagent_file(path)}
+    return [path for path in files if path.parent not in left_out]
 
 
 def _yield_and_reopen(palace_path: str, collection, dry_run: bool):
@@ -1186,7 +1201,8 @@ def _mine_convos_impl(
     convo_path = Path(convo_dir).expanduser().resolve()
     wing = _resolve_wing(convo_path, wing)
 
-    files = scan_convos(convo_dir, include_subagents=include_subagents)
+    found = scan_convos(convo_dir, include_subagents=include_subagents)
+    files = found if capture.keeps_subagents else _without_subagents(found)
 
     print(f"\n{'=' * 55}")
     print("  MemPalace Mine -- Conversations")
@@ -1199,6 +1215,9 @@ def _mine_convos_impl(
     if dry_run:
         print("  DRY RUN -- nothing will be filed")
     print(f"  {capture.line}")
+    if len(files) < len(found):
+        print("  Transcripts of subagents are the output of a tool, so they are left out. To store")
+        print('  them, set "convo": {"keep_tool_output": ["Agent"]} in config.json')
     print_off_notice()
     print(f"{'-' * 55}\n")
 
@@ -1283,6 +1302,7 @@ def _mine_convos_impl(
                     extract_mode,
                     dry_run,
                     source_metadata=source_metadata,
+                    run=normalize_run,
                 )
             left_out.update(normalize_run.left_out)
             if normalize_run.unknown_format:

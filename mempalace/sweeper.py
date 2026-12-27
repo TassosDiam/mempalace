@@ -57,7 +57,14 @@ from collections import Counter
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
-from .capture import Capture, is_subagent_file, is_typed_command, redact_typed_command
+from .capture import (
+    ALL,
+    Capture,
+    TypedRecords,
+    is_subagent_file,
+    is_typed_command,
+    redact_typed_command,
+)
 from .config import MempalaceConfig
 from .exclusion import ExcludedProjects
 from .fsio import decode_source, encoding_metadata
@@ -119,9 +126,14 @@ def parse_claude_jsonl(path: str) -> Iterator[dict]:
         }
 
     Non-message records (progress, file-history-snapshot, system,
-    queue-operation, last-prompt) are filtered out.
+    queue-operation, last-prompt) are filtered out. A prompt that waited for the
+    assistant to finish is a message, once.
     """
+    typed = TypedRecords(Capture(ALL), Counter())
     for key, record in _records(path):
+        record = typed.take(record)
+        if record is None:
+            continue
         msg = record.get("message")
         if record["type"] == "attachment" or not isinstance(msg, dict):
             continue

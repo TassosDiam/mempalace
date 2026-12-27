@@ -431,6 +431,11 @@ def test_a_mine_files_the_conversation(projects, tmp_path, capsys):
     assert not [word for word in NEVER_FILED if word in text]
     assert {m["wing"] for m in stored["metadatas"]} == {"wing_api"}
     assert "Files of unknown format, not stored: 1" in said
+    # The hook goes by that line, so a second run has to say it too, and only of that file.
+    convo_miner.mine_convos(str(folder), str(tmp_path / "palace"))
+    said = capsys.readouterr().out
+    assert "Files of unknown format, not stored: 1" in said
+    assert "Drawers filed: 0" in said
 
 
 # ── A mine of project files, and a sweep ────────────────────────────────

@@ -14,7 +14,8 @@ recognized too.
 What is stored of a conversation is the setting ``convo.capture`` (:class:`Capture`):
 "messages", what the user wrote and the assistant answered, or "all", with the output
 of tools too. :class:`TypedRecords` tells what a user typed from what a harness wrote
-in a record of the user's. A mine, ``mempalace sweep`` and the Stop hook all ask it.
+in a record of the user's, and finds the prompts that waited for the assistant to finish.
+A mine, ``mempalace sweep`` and the Stop hook all ask it.
 
 A shell command is redacted here, where it is still known for one: in it a long random value
 needs no word beside it (:func:`~mempalace.redact_gates.redact_command`).
@@ -36,6 +37,7 @@ Public:
     in_claude_projects(path) -> bool
     claude_project_name(path) -> str | None
     is_session_folder(path) -> bool
+    is_gemini_tool_outputs(path) -> bool
     is_antigravity_logs(path) -> bool
     is_beside_antigravity_logs(path) -> bool
     is_cursor_projects_folder(path) -> bool
@@ -276,7 +278,8 @@ def claude_project_name(path) -> Optional[str]:
 def is_subagent_file(path) -> bool:
     """Whether ``path`` is a transcript Claude Code or Cursor keeps for a subagent of a session."""
     return any(
-        p.name.lower() == "subagents" and (in_cursor_transcripts(p) or in_claude_projects(p))
+        p.name.lower() == "subagents"
+        and (in_cursor_transcripts(p) or in_claude_projects(p) or is_session_folder(p.parent))
         for p in Path(path).parents
     )
 
@@ -293,6 +296,13 @@ def _is_gemini_project(path: Path) -> bool:
         )
     except OSError:
         return False
+
+
+def is_gemini_tool_outputs(path) -> bool:
+    """Whether ``path`` is the folder where Gemini CLI keeps the long outputs of all sessions of a
+    project."""
+    path = Path(path)
+    return path.name == "tool-outputs" and _is_gemini_project(path.parent)
 
 
 def is_antigravity_logs(path) -> bool:
@@ -349,23 +359,38 @@ def cursor_project_name(path) -> Optional[str]:
     return None
 
 
+def _holds_session_subfolder(path: Path) -> bool:
+    try:
+        return any(p.name.lower() in SESSION_SUBFOLDERS and p.is_dir() for p in path.iterdir())
+    except OSError:
+        return False
+
+
 def is_session_folder(path) -> bool:
     """Whether ``path`` is a folder an agent keeps beside its transcripts. Claude Code
     has one per session: tool outputs too long for it, transcripts of subagents, the
     state of workflows. Gemini CLI has ``tool-outputs/`` for all sessions of a project,
     Antigravity a few in ``.system_generated/``, and Cursor one for each project, with the
     transcripts in it. None of it is a document of the user's.
+
+    The folder of a session is known also in a backup: beside the transcript of the same name,
+    whatever that name is, or by its own name and what it holds when the transcript is gone.
     """
     path = Path(path)
     if is_beside_antigravity_logs(path):
         return True
     if is_cursor_project(path) or is_beside_cursor_transcripts(path):
         return True
-    if path.name == "tool-outputs":
-        return _is_gemini_project(path.parent)
-    if SESSION_ID.fullmatch(path.name):
-        return path.with_name(f"{path.name}.jsonl").is_file() or in_claude_projects(path)
-    return path.name.lower() in SESSION_SUBFOLDERS and in_claude_projects(path)
+    if is_gemini_tool_outputs(path):
+        return True
+    transcript = Path(f"{path}.jsonl")
+    if SESSION_ID.fullmatch(path.name) and (
+        transcript.is_file() or _holds_session_subfolder(path) or in_claude_projects(path)
+    ):
+        return True
+    if path.name.lower() in SESSION_SUBFOLDERS and in_claude_projects(path):
+        return True
+    return file_platform(transcript) == CLAUDE_CODE
 
 
 def claude_code_sessions() -> str:
@@ -493,35 +518,39 @@ class TypedRecords:
     Records go in in the order of the file: a prompt typed while the assistant was working can be
     there twice, as an attachment and as a message, and counts once. What was left out is counted
     in ``left_out`` by reason. ``subagent`` says that the whole file is one of a subagent.
+
+    With "all" nothing is left out but that second copy: every other record comes back as it was,
+    and such a prompt as a message.
     """
 
     def __init__(self, capture: Capture, left_out: Counter, *, subagent: bool = False):
-        self._capture, self._left_out, self._subagent = capture, left_out, subagent
+        self._capture, self._subagent = capture, subagent
+        self._left_out = left_out if capture.messages_only else Counter()
         self._queued: List[str] = []  # since the last message, and not yet seen as one
         self._last = ""  # the last message, until a queued prompt repeats it
 
     def take(self, record: dict) -> Optional[dict]:
+        whole = not self._capture.messages_only
         kind, queued = record.get("type"), False
-        if kind == "attachment":
-            attachment = record.get("attachment")
-            if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
-                return None
-            if attachment.get("commandMode") != "prompt":
-                return None
-            record, kind, queued = _as_message(record, attachment), "user", True
+        if kind == "attachment" and (prompt := _queued_prompt(record)) is not None:
+            record, kind, queued = prompt, "user", True
         message = record.get("message")
         if kind not in ("user", "human", "assistant") or not isinstance(message, dict):
-            return None
+            return record if whole else None
         if (self._subagent or record.get("isSidechain")) and not self._capture.keeps_subagents:
             self._left_out["subagent"] += 1
             return None
         if kind == "assistant":
+            self._last = ""  # the copy of a message comes right after it
             return record
         content = message.get("content")
-        blocks = content if isinstance(content, list) else [content]
-        blocks = self._typed(blocks, _harness_reason(record))
-        if self._said_twice("\n".join(filter(None, map(_text_of, blocks))).strip(), queued):
-            blocks = [block for block in blocks if _text_of(block) is None]
+        every = content if isinstance(content, list) else [content]
+        blocks = self._typed(every, _harness_reason(record))
+        twice = self._said_twice("\n".join(filter(None, map(_text_of, blocks))).strip(), queued)
+        if whole and not twice:
+            return record
+        if twice:
+            blocks = [b for b in (every if whole else blocks) if _text_of(b) is None]
         if not blocks:
             return None
         content = blocks if isinstance(content, list) else blocks[0]
@@ -571,6 +600,7 @@ class TypedRecords:
             return False
         if text in self._queued:
             self._queued.remove(text)
+            self._last = ""
             return True
         self._queued, self._last = [], text
         return False
@@ -623,9 +653,16 @@ def _text_of(block) -> Optional[str]:
     return block if isinstance(block, str) else None
 
 
-def _as_message(record: dict, attachment: dict) -> dict:
-    """A prompt that waited for the assistant to finish, as the record of a message."""
-    message = {"role": "user", "content": attachment.get("prompt")}
+def _queued_prompt(record: dict) -> Optional[dict]:
+    """A prompt that waited for the assistant to finish, as the record of a message. None for any
+    other attachment."""
+    attachment = record.get("attachment")
+    if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
+        return None
+    prompt = attachment.get("prompt")
+    if attachment.get("commandMode") != "prompt" or not isinstance(prompt, (str, list)):
+        return None
+    message = {"role": "user", "content": prompt}
     marks = {key: attachment.get(key) or record.get(key) for key in ("isMeta", "origin")}
     return {**record, **marks, "type": "user", "message": message}
 

@@ -250,11 +250,12 @@ class TestSweeperTandem:
         again = sweep(str(jsonl_path), palace_path)
         assert (again["drawers_added"], again["drawers_skipped"]) == (1, 1)
 
-    def test_the_file_of_a_subagent_does_not_hide_its_session(self, tmp_path):
+    def test_the_file_of_a_subagent_does_not_hide_its_session(self, tmp_path, monkeypatch):
         """It has the session id of the session that started it, is read before
         it, and can end after it."""
         from mempalace.sweeper import sweep_directory
 
+        monkeypatch.setenv("MEMPALACE_CONVO_CAPTURE", "all")  # subagents are stored too
         folder, palace_path = tmp_path / "chats", str(tmp_path / "palace")
         (folder / "s1" / "subagents").mkdir(parents=True)
         lines = [self._user_line("u1", 1, "first"), self._user_line("u2", 5, "second")]

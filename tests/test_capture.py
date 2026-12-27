@@ -439,8 +439,29 @@ def test_a_session_folder_is_known_beside_its_transcript(tmp_path):
     copy = fill_project_folder(tmp_path / "copy")
     assert capture.is_session_folder(copy / SESSION)
     assert not capture.is_session_folder(copy / "memory")
-    (copy / f"{SESSION}.jsonl").unlink()
-    assert not capture.is_session_folder(copy / SESSION)
+
+
+@pytest.mark.parametrize("held", ["tool-results", "subagents", "Subagents"])
+def test_and_in_a_copy_without_it_by_what_it_holds(tmp_path, held):
+    """Claude Code deletes a transcript after a while, so a backup can have the folder alone."""
+    _write(tmp_path / "copy" / SESSION / held / "a.txt", f"{PAGED} " * 40)
+    assert capture.is_session_folder(tmp_path / "copy" / SESSION)
+
+
+@pytest.mark.parametrize("held", ["tool-results", "Subagents", "a-later-one"])
+def test_a_session_folder_can_have_another_name(tmp_path, held):
+    """A session saved under a name of the user's, with its folder."""
+    _write(tmp_path / "copy" / "monday.jsonl", session_text())
+    _write(tmp_path / "copy" / "monday" / held / "a.txt", f"{PAGED} " * 40)
+    _write(tmp_path / "copy" / "tuesday" / held / "a.txt", f"{KEPT} " * 40)
+    assert capture.is_session_folder(tmp_path / "copy" / "monday")
+    assert not capture.is_session_folder(tmp_path / "copy" / "tuesday")
+
+
+def test_a_folder_beside_the_session_of_another_agent_is_no_session_folder(tmp_path):
+    _write(tmp_path / "app" / "monday.jsonl", codex_text())
+    _write(tmp_path / "app" / "monday" / "subagents" / "notes.md", f"{KEPT} " * 40)
+    assert not capture.is_session_folder(tmp_path / "app" / "monday")
 
 
 def test_a_session_folder_outlives_its_transcript(claude_root):
@@ -562,6 +583,16 @@ def test_nothing_of_geminis_tool_outputs_is_stored(tmp_path, capsys):
     assert PAGED.encode() not in stored
     with pytest.raises(capture.TranscriptsFolderError):
         _mine(folder / "tool-outputs", tmp_path)
+
+
+def test_nothing_of_a_copy_without_its_transcripts_is_stored(tmp_path):
+    copy = fill_project_folder(tmp_path / "copy")
+    (copy / f"{SESSION}.jsonl").rename(copy / "monday.jsonl")
+    _write(copy / "monday" / "tool-results" / "toolu_02.txt", f"{PAGED} " * 40)
+    stored = stored_text(_mine(copy, tmp_path))
+    assert KEPT.encode() in stored
+    for word in (STDOUT, FILE_TEXT, THINKING, PAGED, AGENT, WORKFLOW):
+        assert word.encode() not in stored
 
 
 def test_nothing_of_a_session_folder_is_stored(claude_root, tmp_path, capsys):
@@ -726,7 +757,7 @@ def test_init_mines_a_project_as_before_and_counts_its_transcripts(project, tmp_
     assert "conversations" not in question
     out = capsys.readouterr().out
     assert "~1 files" in out
-    assert "1 session transcript(s) left out" in out
+    assert "Session transcripts skipped: 1 (mine them with --mode convos)" in out
 
 
 def test_init_hands_the_daemon_a_conversation_mine(claude_root, tmp_path):
@@ -824,3 +855,19 @@ def test_the_conversation_mine_does_not_file_what_init_wrote(claude_root):
         _write(claude_root / name, "{}")
     names = [p.name for p in scan_convos(str(claude_root))]
     assert sorted(names) == sorted([f"{SESSION}.jsonl", "MEMORY.md"])
+
+
+@pytest.mark.parametrize("place", [".gemini/tmp/app", "backup"])
+def test_nor_the_tool_outputs_of_gemini(tmp_path, place):
+    """Each is the whole output of a command, too long for the session."""
+    folder = tmp_path / place
+    _write(folder / "chats" / "session-1.json", gemini_document())
+    output = _write(folder / "tool-outputs" / "shell_1.txt", f"{PAGED} " * 40)
+    assert [p.name for p in scan_convos(str(folder))] == ["session-1.json"]
+    assert [p.name for p in scan_convos(str(tmp_path))] == ["session-1.json"]
+    assert scan_convos(str(output)) == [output]  # asked for by name
+
+
+def test_tool_outputs_beside_no_session_of_gemini_are_read(tmp_path):
+    _write(tmp_path / "exports" / "tool-outputs" / "chat.md", "> Why?\nBecause.\n")
+    assert [p.name for p in scan_convos(str(tmp_path / "exports"))] == ["chat.md"]

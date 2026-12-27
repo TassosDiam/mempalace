@@ -85,7 +85,7 @@ By default a conversation is stored as its messages: what you wrote and what the
 | Sub-agents (`--include-subagents` alone does not add them) | no |
 | What Claude Code or an IDE adds to your messages: reminders, selected lines, opened files, notifications of tasks, summaries, messages of other sessions | no |
 
-A `.json` or `.jsonl` file in a format MemPalace does not know, a Gemini CLI session for example, is not stored either, since nobody can tell which part of it is the output of a tool. The run names each of these files once, and its summary counts them, and what was left out of your messages by reason.
+A `.json` or `.jsonl` file in a format MemPalace does not know, a Gemini CLI session for example, is not stored either, since nobody can tell which part of it is the output of a tool. Each run reads these files again, so a later version or another setting can take them. It names them, and its summary counts them, and what was left out of your messages by reason. The long outputs that Gemini CLI keeps beside its sessions, in `tool-outputs/`, are not read at all.
 
 What applied is in the header of the run, and in `mempalace sweep`, `mempalace status` and `mempalace privacy check`:
 
@@ -105,14 +105,14 @@ The settings are in `~/.mempalace/config.json`:
 ```
 
 - `capture`: `"messages"`, or `"all"` to store the output of tools too (shortened) and files of unknown format as they are. `MEMPALACE_CONVO_CAPTURE` wins over it. Any other value is taken as `"messages"`, with a warning.
-- `keep_tool_output`: tools whose output is stored with `"messages"` too, by the name the session has for them. `"Agent"` also brings back the messages of sub-agents, and with `--include-subagents` their own files.
+- `keep_tool_output`: tools whose output is stored with `"messages"` too, by the name the session has for them. `"Agent"` also brings back the messages of sub-agents, and with `--include-subagents` their own files. Without it that option adds nothing, and the run says so.
 
-A change applies to files mined from then on: a file that did not change is not read again, and what is already stored stays.
+A change applies to files mined from then on: what is already stored stays, and a file that was mined and did not change is not read again. The files of sub-agents are the exception: once the setting takes them, the next `--include-subagents` stores them.
 
 The other ways a conversation is stored on its own follow the same setting:
 
 - `mempalace sweep` stores each message by itself, with the text a mine stores of it, and also counts what was left out. With `"all"` it stores every part of a message whole.
-- The entry that the Stop hook writes in the diary names only what you typed.
+- The entry that the Stop hook writes in the diary names only what you typed, never what a sub-agent was told. With `"all"` it can also quote what Claude Code itself wrote in your name.
 - The Hermes provider reads the setting when a session starts. `"Agent"` also brings back the task and the answer of a delegated sub-agent.
 
 What an agent decides to store itself, through MCP, does not follow it.

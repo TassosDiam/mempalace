@@ -138,13 +138,13 @@ def test_a_mine_names_the_files_it_cannot_read(settings, unknown, palace, capsys
     assert "Files of unknown format, not stored: 2" in said
 
 
-def test_and_not_again_at_the_next_mine(settings, unknown, palace, capsys):
-    """So a hook that mines the same folder does not fill its log with them."""
+def test_and_says_it_again_at_the_next_mine(settings, unknown, palace, capsys):
+    """They are not marked as read, and the hook of Cursor goes by the line with their number."""
     settings()
     mine_convos(str(unknown), palace)
     capsys.readouterr()
     mine_convos(str(unknown), palace)
-    assert "unknown format" not in capsys.readouterr().out
+    assert "Files of unknown format, not stored: 2" in capsys.readouterr().out
 
 
 def test_an_excluded_file_is_counted_and_not_named(settings, sessions, palace, capsys):

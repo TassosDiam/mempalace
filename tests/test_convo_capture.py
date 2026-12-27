@@ -155,6 +155,25 @@ def test_an_output_left_out_is_stamped(tmp_path):
     assert not {"tool_result_truncate", "synthesized_marker"} & run.applied
 
 
+TRANSFORM = "conversations.content_block_drop"
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        _user(f"<ide_selection>{INJECTED}</ide_selection>\nOr so."),
+        _user(INJECTED, isMeta=True),
+        _user(f"<bash-stdout>{OUTPUT}</bash-stdout>"),
+    ],
+    ids=["a block", "a record", "an output"],
+)
+def test_so_is_a_text_that_nobody_typed(tmp_path, record):
+    _text, run = _read(tmp_path, [QUESTION, record, ANSWER])
+    assert TRANSFORM in run.applied
+    assert TRANSFORM not in _read(tmp_path, [QUESTION, ANSWER])[1].applied
+    assert TRANSFORM not in _read(tmp_path, [QUESTION, record, ANSWER], ALL)[1].applied
+
+
 def test_so_is_the_input_of_a_call(tmp_path):
     stamp = "conversations.tool_input_summarize"
     assert stamp in _read(tmp_path, [QUESTION, _call("mcp__x__y", query=ARGUMENT)])[1].applied
@@ -376,7 +395,7 @@ def test_a_queued_prompt_is_a_message(tmp_path, prompt):
     text, run = _read(tmp_path, records)
     assert text == f"> {ASKED}\nLooking.\n\n> {QUEUED}\n{ANSWERED}\n"
     assert run.left_out == {}
-    assert QUEUED not in _read(tmp_path, records, ALL)[0]
+    assert _read(tmp_path, records, ALL)[0] == text
 
 
 def test_what_was_put_into_it_leaves(tmp_path):
@@ -384,6 +403,35 @@ def test_what_was_put_into_it_leaves(tmp_path):
     text, run = _read(tmp_path, [QUESTION, _queued(prompt), ANSWER])
     assert f"> {QUEUED}\n" in text and INJECTED not in text
     assert run.left_out == {"<ide_opened_file>": 1}
+    text, run = _read(tmp_path, [QUESTION, _queued(prompt), ANSWER], ALL)
+    assert QUEUED in text and INJECTED in text and run.left_out == {}
+
+
+@pytest.mark.parametrize("mode", [MESSAGES, ALL])
+@pytest.mark.parametrize("change", [{"commandMode": "task-notification"}, {"type": "file"}])
+def test_no_other_attachment_is_a_message(tmp_path, mode, change):
+    text, _run = _read(tmp_path, [QUESTION, _queued(QUEUED, **change), ANSWER], mode)
+    assert text == WHOLE
+
+
+@pytest.mark.parametrize("mode", [MESSAGES, ALL])
+@pytest.mark.parametrize("prompt", [None, "", [], 7])
+def test_nor_is_one_with_no_prompt(tmp_path, mode, prompt):
+    assert _read(tmp_path, [QUESTION, _queued(prompt), ANSWER], mode)[0] == WHOLE
+
+
+def test_an_output_after_a_queued_prompt_stays_with_all(tmp_path):
+    """Nothing is open to add it to, as when a file begins with one, but here a call came first."""
+    records = [QUESTION, _call("Bash", command="env"), _queued(QUEUED), _result(OUTPUT), ANSWER]
+    text, _run = _read(tmp_path, records, ALL)
+    assert text == f"> {ASKED}\n[Bash] env\n\n> {QUEUED}\n→ {OUTPUT}\n{ANSWERED}\n"
+
+
+def test_but_not_one_after_a_message_sent_since(tmp_path):
+    """Nothing came before it that the output is of, as when a file begins with one."""
+    records = [QUESTION, _says("Looking."), _queued(QUEUED), _user(SECOND), _result(OUTPUT), ANSWER]
+    text, run = _read(tmp_path, records, ALL)
+    assert OUTPUT not in text and "tool_result_omitted" in run.applied
 
 
 SECOND = "And the hyacinth one."
@@ -396,9 +444,10 @@ ONCE = {
 }  # fmt: skip
 
 
+@pytest.mark.parametrize("mode", [MESSAGES, ALL])
 @pytest.mark.parametrize("name", ONCE)
-def test_a_queued_prompt_that_is_a_message_too_counts_once(tmp_path, name):
-    text, _run = _read(tmp_path, [QUESTION, *ONCE[name], ANSWER])
+def test_a_queued_prompt_that_is_a_message_too_counts_once(tmp_path, name, mode):
+    text, _run = _read(tmp_path, [QUESTION, *ONCE[name], ANSWER], mode)
     assert text.count(QUEUED) == 1
     assert text.count(SECOND) == ("both" in name)
 
@@ -411,18 +460,22 @@ TWICE = {
     "queued twice": [_queued("yes"), _queued("yes")],
     "sent twice": [_user("yes"), _user("yes")],
     "sent twice after it": [_queued("yes"), _user("yes"), _user("yes")],
+    "sent, answered, then queued": [_user("yes"), _says("Done."), _queued("yes")],
+    "around the copy of another": [_user("yes"), _queued("A"), _says("Done."), _user("A"), _queued("yes")],
+    "right after the copy of another": [_user("yes"), _queued("A"), _user("A"), _queued("yes")],
     "in a summary": [_user(QUEUED, isCompactSummary=True), _queued(QUEUED)],
-}
+}  # fmt: skip
 
 
+@pytest.mark.parametrize("mode", [MESSAGES, ALL])
 @pytest.mark.parametrize("name", TWICE)
-def test_the_same_words_said_again_are_not_lost(tmp_path, name):
-    text, _run = _read(tmp_path, [QUESTION, *TWICE[name], ANSWER])
+def test_the_same_words_said_again_are_not_lost(tmp_path, name, mode):
+    text, _run = _read(tmp_path, [QUESTION, *TWICE[name], ANSWER], mode)
     said = text.split("\n")
     if name == "in another message":
         assert f"> {QUEUED}" in said and f"> {QUEUED} Or not." in said
     elif name == "in a summary":
-        assert said.count(f"> {QUEUED}") == 1
+        assert said.count(f"> {QUEUED}") == (2 if mode == ALL else 1)
     else:
         assert said.count("> yes") == 2
 
@@ -747,19 +800,74 @@ def test_a_dry_run_says_the_same_and_stores_nothing(mine):
     assert not any(word in written for word in (*SAID_WORDS, OUTPUT))
 
 
-def test_the_next_mine_reads_neither_file_again(mine):
+def test_the_next_mine_reads_only_the_unknown_file_again(mine):
+    """What it holds is not filed, so it has to say so each time."""
     files = {"session.jsonl": SESSION, "other.jsonl": UNKNOWN["records.jsonl"]}
     mine(files)
     printed, _written = mine({})
-    assert "Files skipped (already filed): 2" in printed
-    assert "unknown format" not in printed and "Left out" not in printed
+    assert "Files skipped (already filed): 1" in printed
+    assert "  Files of unknown format, not stored: 1\n" in printed
+    assert "Left out" not in printed
+
+
+def test_a_setting_that_takes_the_unknown_file_finds_it(mine):
+    """Also when the file has not changed since a mine that could not read it."""
+    _printed, written = mine({"other.jsonl": UNKNOWN["records.jsonl"]})
+    assert OUTPUT not in written
+    printed, written = mine({}, {"capture": "all"})
+    assert OUTPUT in written
+    assert "unknown format" not in printed
+
+
+def test_a_known_file_with_no_message_is_not_read_again(mine):
+    mine({"session.jsonl": [_call("Bash", command="env"), _result(OUTPUT)][1:]})
+    printed, _written = mine({})
+    assert "Files skipped (already filed): 1" in printed
+
+
+SUBAGENT = [_user("Look at the edelweiss host.", isSidechain=True, agentId="a1")]
+HINT = '"convo": {"keep_tool_output": ["Agent"]}'
+
+
+@pytest.fixture
+def with_subagent(tmp_path):
+    folder = tmp_path / "chats" / "session" / "subagents"
+    folder.mkdir(parents=True)
+    _write(folder, SUBAGENT, "agent-a1.jsonl")
+    _write(tmp_path / "chats", [QUESTION, ANSWER], "session.jsonl")
+
+
+def test_a_mine_of_subagents_says_which_setting_it_needs(with_subagent, mine):
+    printed, written = mine({}, include_subagents=True)
+    assert "edelweiss" not in written
+    assert HINT in printed
+    assert "  Files:   1\n" in printed
+
+
+def test_and_with_the_setting_it_takes_them(with_subagent, mine):
+    """Also when a mine without it came first: that one did not mark them as read."""
+    mine({}, include_subagents=True)
+    printed, written = mine({}, {"keep_tool_output": ["Agent"]}, include_subagents=True)
+    assert "edelweiss" in written
+    assert HINT not in printed
+
+
+def test_so_it_does_with_all(with_subagent, mine):
+    printed, written = mine({}, {"capture": "all"}, include_subagents=True)
+    assert "edelweiss" in written
+    assert HINT not in printed
+
+
+def test_a_mine_without_subagents_gives_no_hint(with_subagent, mine):
+    printed, written = mine({})
+    assert "edelweiss" not in written
+    assert HINT not in printed
 
 
 def test_with_all_it_stores_what_it_did(mine):
     files = {"session.jsonl": SESSION, "other.jsonl": UNKNOWN["records.jsonl"]}
     printed, written = mine(files, {"capture": "all"})
-    assert all(word in written for word in ("marigold", OUTPUT, ARGUMENT, INJECTED))
-    assert "camellia" not in written
+    assert all(word in written for word in (*SAID_WORDS, OUTPUT, ARGUMENT, INJECTED))
     assert "unknown format" not in printed and "Left out" not in printed
 
 

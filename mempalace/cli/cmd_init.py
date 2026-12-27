@@ -344,9 +344,8 @@ def _maybe_run_mine_after_init(args, cfg) -> None:
             print(f"  ~{file_count} files would be mined into this palace.\n")
     mode_flag = " --mode convos" if convos else ""
     if transcripts and not convos:
-        print(
-            f"  {len(transcripts)} session transcript(s) left out: mine them with --mode convos.\n"
-        )
+        count = len(transcripts)
+        print(f"  Session transcripts skipped: {count} (mine them with --mode convos)\n")
 
     if not auto_mine:
         what = "the conversations in this directory" if convos else "this directory"

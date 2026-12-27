@@ -538,13 +538,13 @@ class ClaudeCodeReader:
     """Reads the records of a Claude Code session, one at a time and in the order of the file,
     inside a ``recording_transforms`` block.
 
-    With ``convo.capture`` at "messages", ``TypedRecords`` first takes out of a record what the
-    user did not type; ``left_out`` and ``subagent`` are for it.
+    ``TypedRecords`` first takes out of a record what the user did not type, with
+    ``convo.capture`` at "messages"; ``left_out`` and ``subagent`` are for it.
     """
 
     def __init__(self, left_out: Counter, *, subagent: bool = False):
-        capture = _messages_only()
-        self._typed = capture and TypedRecords(capture, left_out, subagent=subagent)
+        self._typed = TypedRecords(_messages_only() or Capture(ALL), left_out, subagent=subagent)
+        self._left_out = left_out
         self._tools = {}  # tool_use_id → tool_name
 
     def read(self, entry: dict) -> Optional[Tuple[str, str, bool]]:
@@ -552,10 +552,11 @@ class ClaudeCodeReader:
 
         None for a record that is no message, or has no text to store.
         """
-        if self._typed is not None:
-            entry = self._typed.take(entry)
-            if entry is None:
-                return None
+        entry = self._typed.take(entry)
+        if self._left_out:
+            _record("conversations.content_block_drop")
+        if entry is None:
+            return None
         # system, summary and other entries carry session bookkeeping and UI
         # chrome rather than conversation, so skipping them is not recorded.
         kind, message = entry.get("type", ""), entry.get("message", {})
@@ -593,6 +594,7 @@ def _try_claude_code_jsonl(
     """Claude Code JSONL sessions of at least ``fewest`` turns."""
     lines = [line.strip() for line in content.strip().split("\n") if line.strip()]
     messages = []
+    queued = False  # whether the last message is a prompt that waited
     left_out = Counter()
     reader = ClaudeCodeReader(left_out, subagent=subagent)
 
@@ -607,10 +609,11 @@ def _try_claude_code_jsonl(
         role, text, is_tool_only = message
         if role == "user" and not is_tool_only:
             messages.append(("user", text))
+            queued = entry.get("type") == "attachment"
         elif messages and messages[-1][0] == "assistant":
             # Results of tools, and the texts of a multi-turn tool loop, are one reply.
             messages[-1] = ("assistant", messages[-1][1] + "\n" + text)
-        elif role == "assistant" or _messages_only():
+        elif role == "assistant" or queued or _messages_only():
             # What is left of a result with "messages" was asked for, so no reply open to
             # add it to is no reason to lose it: a queued prompt can stand between.
             messages.append(("assistant", text))

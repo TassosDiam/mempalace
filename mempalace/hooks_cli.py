@@ -31,6 +31,7 @@ from mempalace import paths, transcript_cursor
 from mempalace._env import env_float, env_str, parse_bool
 from mempalace._proc import pid_alive as _pid_alive
 from mempalace.capture import (
+    Capture,
     TypedRecords,
     is_subagent_file,
     is_typed_command,
@@ -1073,7 +1074,8 @@ def _extract_recent_messages(transcript_path: str, count: int = _RECENT_MSG_COUN
     """Extract the last N user messages from a JSONL transcript.
 
     With ``convo.capture`` at "messages" a record of Claude Code is first
-    reduced to what the user typed, as in a mine. Not every record in the role
+    reduced to what the user typed, as in a mine, but without what a subagent was
+    told, whatever ``convo.keep_tool_output`` says. Not every record in the role
     of the user is one of theirs: a copy of what was sent to the model has it
     too, with the reminders of the harness. Harness-injected messages are
     skipped (see :data:`_HARNESS_BOILERPLATE_MARKERS`) so the checkpoint
@@ -1082,16 +1084,19 @@ def _extract_recent_messages(transcript_path: str, count: int = _RECENT_MSG_COUN
     path = Path(transcript_path).expanduser()
     if not path.is_file():
         return []
-    capture, typed = MempalaceConfig().convo_capture, None
-    if capture.messages_only:
-        typed = TypedRecords(capture, Counter(), subagent=is_subagent_file(path))
+    capture = MempalaceConfig().convo_capture
+    typed = TypedRecords(
+        Capture() if capture.messages_only else capture,
+        Counter(),
+        subagent=is_subagent_file(path),
+    )
     messages = []
     try:
         with open(path, "rb") as f:
             for raw_line in f:
                 try:
                     entry = json.loads(decode_source(raw_line)[0])
-                    if typed is not None and entry.get("type", _CODEX_EVENT) != _CODEX_EVENT:
+                    if entry.get("type", _CODEX_EVENT) != _CODEX_EVENT:
                         entry = typed.take(entry)
                         if entry is None:
                             continue

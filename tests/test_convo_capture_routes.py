@@ -106,6 +106,24 @@ SAME = {
 }
 
 
+@pytest.mark.parametrize("name", [*ONCE, *TWICE])
+def test_with_all_a_sweep_takes_a_queued_prompt_too(tmp_path, name):
+    records = [QUESTION, *(ONCE | TWICE)[name], ANSWER]
+    messages = list(parse_claude_jsonl(str(_write(tmp_path, _numbered(records)))))
+    mined, _run = _read(tmp_path, records, ALL)
+    typed = [_lines(m["content"]) for m in messages if m["role"] == "user"]
+    said = [line[2:] for line in mined.splitlines() if line.startswith("> ")]
+    assert [line for lines in typed for line in lines if OUTPUT not in line] == said
+    assert len({m["uuid"] for m in messages}) == len(messages)
+
+
+@pytest.mark.parametrize("prompt", [None, "", [], 7])
+def test_but_not_one_with_no_prompt(tmp_path, prompt):
+    records = _numbered([QUESTION, _queued(prompt), ANSWER])
+    messages = parse_claude_jsonl(str(_write(tmp_path, records)))
+    assert [m["content"] for m in messages] == [ASKED, ANSWERED]
+
+
 @pytest.mark.parametrize("name", SAME)
 def test_a_sweep_stores_the_text_a_mine_stores(tmp_path, name):
     records = [QUESTION, *SAME[name], ANSWER]
@@ -252,8 +270,8 @@ def test_with_all_a_sweep_stores_what_it_did(tmp_path, settings):
     )
     assert f'ASSISTANT: [tool_use: mcp__x__y input={{"query": "{ARGUMENT}"}}]' in texts
     assert f'USER: [tool_result: "{OUTPUT}"]' in texts and f"USER: {INJECTED}" in texts
-    assert not any("camellia" in text for text in texts)
-    assert result["left_out"] == {} and result["drawers_added"] == 8
+    assert "USER: Try the camellia host first." in texts
+    assert result["left_out"] == {} and result["drawers_added"] == 9
     assert not any("transforms" in metadata for _document, metadata in stored.values())
 
 
@@ -555,12 +573,15 @@ def test_a_record_of_another_type_is_no_message_of_the_user(tmp_path, settings, 
 
 def test_the_file_of_a_subagent_has_no_entry(tmp_path, projects, settings):
     path = projects / "s1" / "subagents" / "session.jsonl"
+    """Also when what subagents say is stored: the entry names what the user typed."""
     assert hooks_cli._extract_recent_messages(str(path)) == []
     settings({"keep_tool_output": ["Agent"]})
-    assert hooks_cli._extract_recent_messages(str(path)) == ["Weigh the hyacinth."]
+    assert hooks_cli._extract_recent_messages(str(path)) == []
+    sidechain = _user("Weigh the hyacinth.", isSidechain=True)
+    assert _recent(tmp_path, [QUESTION, sidechain, ANSWER]) == [ASKED]
 
 
-def test_with_all_the_entry_is_as_it_was(tmp_path, settings):
+def test_with_all_the_entry_has_every_record_of_the_user(tmp_path, settings):
     settings({"capture": "all"})
     records = [
         QUESTION,
@@ -574,7 +595,15 @@ def test_with_all_the_entry_is_as_it_was(tmp_path, settings):
         f"<bash-stdout>{OUTPUT}</bash-stdout>",
         INJECTED,
         SECOND,
+        QUEUED,
     ]
+
+
+@pytest.mark.parametrize("name", ONCE)
+def test_and_a_queued_prompt_once(tmp_path, settings, name):
+    settings({"capture": "all"})
+    said = _recent(tmp_path, [QUESTION, *ONCE[name], ANSWER])
+    assert said == [ASKED, QUEUED, *[SECOND] * ("both" in name)]
 
 
 def test_the_checkpoint_holds_what_was_typed(tmp_path, monkeypatch):

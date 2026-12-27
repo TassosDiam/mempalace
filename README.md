@@ -353,7 +353,9 @@ wire the hooks, back up existing JSONL transcripts, and backfill them with
 
 For per-message recall on top of the file-level chunks the hooks produce,
 run `mempalace sweep <transcript-dir>` periodically — it stores one
-verbatim drawer per user/assistant message, idempotent and resume-safe.
+drawer per user/assistant message, with its exact words and without the
+[output of tools](https://mempalaceofficial.com/guide/mining.html#what-is-stored),
+idempotent and resume-safe.
 
 ---
 

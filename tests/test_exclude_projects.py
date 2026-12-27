@@ -56,9 +56,10 @@ def home(tmp_path, monkeypatch):
 def exclude(home, tmp_path):
     """Writes ``exclude_projects`` in the config every route reads."""
 
-    def write(*folders, raw=None):
+    def write(*folders, raw=None, **others):
         value = [str(f) for f in folders] if raw is None else raw
-        (tmp_path / "config/config.json").write_text(json.dumps({"exclude_projects": value}))
+        config = {"exclude_projects": value, **others}
+        (tmp_path / "config/config.json").write_text(json.dumps(config))
 
     return write
 
@@ -822,7 +823,7 @@ def sessions(home):
 
 @pytest.mark.parametrize("extract", ["exchange", "general"])
 def test_a_mine_of_sessions(exclude, sessions, palace, capsys, extract):
-    exclude("~/work/infra")
+    exclude("~/work/infra", convo={"keep_tool_output": ["Agent"]})
     mine_convos(str(sessions), palace, include_subagents=True, extract_mode=extract)
     said = capsys.readouterr().out
     assert "Files of excluded projects, not stored: 3" in said
