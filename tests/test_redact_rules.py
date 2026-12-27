@@ -1476,6 +1476,77 @@ def test_a_url_default_with_no_password_stays(text):
     assert redact(text) == text
 
 
+# A changed line of a diff has its mark right before the text, so a URL that opens it touches the
+# mark. A merge has two, a word diff brackets, and a diff in colour an escape code that ends in "m".
+@pytest.mark.parametrize(
+    "mark",
+    ["+", "-", "++", "--", "{+", "[-", "\x1b[32m+\x1b[m\x1b[32m", "\\u001b[31m-", "2.", "...", "7"],
+)
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgres://app:{v}@db.internal:5432/shop",
+        "redis://:{v}@cache:6379/0",
+        "git+https://deploy:{v}@git.internal/shop.git",
+        "mongodb+srv://o'connor:{v}/x@{v}@db.internal",
+        "s3://backup:{v}@bucket/shop",
+    ],
+    ids=["user", "no-user", "git", "at-in-the-password", "digit"],
+)
+def test_a_url_password_goes_whatever_stands_before_its_scheme(url, mark):
+    out = _settled(mark + url.replace("{v}", "hunter22"), skip_shapes=True)
+    kept = url.replace("{v}/x@{v}", "{v}").replace("{v}", "[redacted assignment]")
+    assert out == mark + kept
+
+
+@pytest.mark.parametrize("newline", ["\n", "\\n"], ids=["text", "raw-jsonl"])
+def test_a_patch_loses_the_url_passwords_of_both_its_sides(newline):
+    patch = newline.join(
+        [
+            "--- a/requirements.txt",
+            "+++ b/requirements.txt",
+            "@@ -1,2 +1,2 @@",
+            " flask==3.1.0",
+            "-git+https://deploy:{old}@git.internal/shop.git@v1.2",
+            "+git+https://deploy:{new}@git.internal/shop.git@v1.3",
+        ]
+    )
+    out = _settled(patch.format(old="hunter22", new="sunflower42"))
+    # Read to the last "@" of the run, so the host and the path go with the password.
+    a = "[redacted assignment]"
+    assert out == patch.replace("{old}@git.internal/shop.git", a).replace(
+        "{new}@git.internal/shop.git", a
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "+https://docs.example.org:8443/setup",
+        "-git+https://git.example.org/acme/shop.git@v1.2",
+        "+postgres://app@db:5432/shop",
+        "+postgres://app:${PGPASS}@db:5432/shop",
+        "-postgres://app:[redacted assignment]@db:5432/shop",
+        "--- https://a.example/x and me@b.example",
+        # The scheme is a reference: code that builds a URL, not a URL.
+        'f"{scheme}://{user}:{password}@{host}"',
+        "+${SCHEME}://$DB_USER:$db_pass@$DB_HOST",
+        # Nor is it one in a pattern that finds such URLs, or left out: none ends in "+" or ".".
+        "write it as ...://user:pass@host",
+        "sed -E 's#=([a-z+]+://)?([^:@/]*:[^@/]*)@#=\\1***@#'",
+        'URL = re.compile(r"^[a-z]+://[^:/]+:[^@/]+@")',
+        "grep -E '^.+://.+:.+@' .env.example",
+    ],
+)
+def test_a_line_with_no_url_password_stays(text):
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize("part", ["+a://b:", "+a://b:c@", "a+", "://", "+://:", "a://b"])
+def test_schemes_and_marks_scan_in_linear_time(part):
+    _scales_linearly(lambda n: part * n + "+a://u:x@h", 6_000)
+
+
 @pytest.mark.parametrize(
     "text",
     [

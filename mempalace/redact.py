@@ -2792,22 +2792,20 @@ _BARE_LOOSE = re.compile(r"(?P<v>[^\s\"'\\,;)}\]\[<>(]+)(?P<after>[(\[]?)")
 # YAML block scalar: "password: |" then lines indented deeper than the key.
 _BLOCK = re.compile(r"[|>][-+]?[ \t]*(?=\n|$)")
 
-# The start of scheme://user: , where the password follows. The scheme is bounded and may not start
-# mid-word, but it may follow the "-" that opens a reference's default, as a compose file writes one
-# ("${DB_URL:-postgres://app:…@db}"). The user may hold "@" and "'" (smtp://jp@example.org:…), or be
-# empty, as a password-only Redis or AMQP URL has it (redis://:…@host; 2026-12-18 review). The
-# password itself runs to the LAST "@" in its whitespace-delimited run, so one holding "@" or "/" is
-# replaced whole. A path or query holding "@" is replaced with it: over-redaction, never a leak (see
-# _redact_url_passwords).
+# The start of scheme://user: , where the password follows. Of the scheme only the last character is
+# read, a letter or a digit: what the scheme touches says nothing about the password, and it may be
+# the mark of a diff's line ("+postgres://app:…@db"), the "m" that ends a colour code or the "-" that
+# opens a reference's default ("${DB_URL:-postgres://app:…@db}"). A scheme that is a reference or a
+# pattern is code ("{scheme}://{user}:{password}@{host}", "[a-z]+://[^:]+:[^@]+@"). The user may hold
+# "@" and "'" (smtp://jp@example.org:…), or be empty, as a password-only Redis or AMQP URL has it
+# (redis://:…@host; 2026-12-18 review). The password itself runs to the LAST "@" in its
+# whitespace-delimited run, so one holding "@" or "/" is replaced whole. A path or query holding "@"
+# is replaced with it: over-redaction, never a leak (see _redact_url_passwords).
 # A backslash is part of the user and the run, as in _BARE_TIGHT ("pa\ss", "DOMAIN\user", "\\" in a
 # raw JSONL line), unless it starts a raw JSONL escape. The two backslash forms are disjoint, so a
 # long run of them cannot backtrack exponentially.
 _URL_BACKSLASH = r"\\\\|\\(?![nrt\"\\])"
-_URL_HEAD = re.compile(
-    r"(?:(?<![a-z0-9+.\-])|\$\{(?:[a-z_]\w{0,80}|\d{1,3}):?-)[a-z][a-z0-9+.\-]{0,30}://"
-    r"(?:[^\s:/\"\\]|" + _URL_BACKSLASH + r")*:",
-    re.I,
-)
+_URL_HEAD = re.compile(r"(?<=[A-Za-z0-9])://(?:[^\s:/\"\\]|" + _URL_BACKSLASH + r")*:")
 _URL_RUN = re.compile(r"(?:[^\s\"\\]|" + _URL_BACKSLASH + r")*")
 # A URL password kept as written: a reference or a placeholder, never a word.
 _URL_REFERENCE = re.compile(
