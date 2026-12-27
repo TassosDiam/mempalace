@@ -1025,18 +1025,16 @@ _CURSOR_TIME = re.compile(r"\A\s*<timestamp>[^<>\n]*</timestamp>\s*")
 _CURSOR_THINKING = "[REDACTED]"
 # How the message our own stop hook sends to the agent begins (hooks/cursor).
 _CURSOR_CHECKPOINT = "MemPalace save checkpoint. Call mempalace_checkpoint ONCE with: "
-# The tools of Cursor that Claude Code has too: its name for each, and for the fields it shows. The
-# other names of a tool, and of a field, are those of the database of Cursor, old and new.
-_FILE = dict.fromkeys(("path", "target_file", "targetFile", "relativeWorkspacePath"), "file_path")
-_PATTERN = dict.fromkeys(("glob_pattern", "globPattern"), "pattern")
+# The tools of Cursor that Claude Code has too: its name for each, and for the fields it shows.
+_FILE = {"path": "file_path"}
 _CURSOR_TOOLS = {
-    **dict.fromkeys(("Shell", "run_terminal_cmd", "run_terminal_command_v2"), ("Bash", {})),
-    **dict.fromkeys(("Read", "read_file", "read_file_v2"), ("Read", _FILE)),
-    **dict.fromkeys(("Write", "write"), ("Write", _FILE)),
-    **dict.fromkeys(("StrReplace", "search_replace", "edit_file_v2"), ("Edit", _FILE)),
-    **dict.fromkeys(("Delete", "delete_file"), ("Delete", _FILE)),
-    **dict.fromkeys(("Grep", "grep", "ripgrep_raw_search"), ("Grep", {})),
-    **dict.fromkeys(("Glob", "glob_file_search"), ("Glob", _PATTERN)),
+    "Shell": ("Bash", {}),
+    "Read": ("Read", _FILE),
+    "Write": ("Write", _FILE),
+    "StrReplace": ("Edit", _FILE),
+    "Delete": ("Delete", _FILE),
+    "Grep": ("Grep", {}),
+    "Glob": ("Glob", {"glob_pattern": "pattern"}),
 }
 
 
@@ -1109,15 +1107,12 @@ def _cursor_block(block: dict) -> dict:
     return {**block, "name": name, "input": given}
 
 
-def cursor_conversation(
-    records: list, *, subagent: bool = False, only_typed: bool = False
-) -> Optional[str]:
+def cursor_conversation(records: list, *, subagent: bool = False) -> Optional[str]:
     """The conversation in the records of a session of Cursor, or None when nothing was said.
 
     From the first message with a ``<user_query>`` on, one without it is of the editor. An older
     transcript has no such tags, and there the message is all the user's. ``subagent`` says that
-    the session is one of a subagent, and ``only_typed`` that a message of the user's holds what
-    they typed and nothing else, so a tag in it is theirs.
+    the session is one of a subagent.
     """
     run, capture = _NORMALIZE_RUN.get(), _messages_only()
     left_out = run.left_out if run is not None else Counter()
@@ -1129,8 +1124,7 @@ def cursor_conversation(
     for record in records:
         role, blocks = record["role"], record["message"]["content"]
         if role == "user":
-            asked = [b["text"] for b in blocks if b["type"] == "text"]
-            asked = [(None, text) if only_typed else _cursor_request(text) for text in asked]
+            asked = [_cursor_request(b["text"]) for b in blocks if b["type"] == "text"]
             typed = [text for text, _rest in asked if text is not None]
             tagged = tagged or bool(typed)
             if tagged and any(rest.strip() for _text, rest in asked):

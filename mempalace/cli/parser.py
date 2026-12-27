@@ -270,27 +270,6 @@ def main():
         ),
     )
 
-    p_cursor = sub.add_parser(
-        "import-cursor",
-        help="File the old conversations Cursor kept in its database (its transcripts are for "
-        "`mine --mode convos`)",
-    )
-    p_cursor.add_argument(
-        "database",
-        nargs="?",
-        default=None,
-        help="Cursor's state.vscdb, which is only read (default: where Cursor keeps it)",
-    )
-    p_cursor.add_argument("--wing", default=None, help="Wing to file them in (default: wing_api)")
-    p_cursor.add_argument(
-        "--agent",
-        default="mempalace",
-        help="Your name — recorded on every drawer (default: mempalace)",
-    )
-    p_cursor.add_argument(
-        "--dry-run", action="store_true", help="Show what would be filed without filing"
-    )
-
     # sweep
     p_sweep = sub.add_parser(
         "sweep",
@@ -1294,7 +1273,6 @@ def main():
         "mine": cmd_mine,
         "split": cmd_split,
         "search": cmd_search,
-        "import-cursor": cmd_import_cursor,
         "sweep": cmd_sweep,
         "sync": cmd_sync,
         "mcp": cmd_mcp,

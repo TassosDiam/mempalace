@@ -56,20 +56,7 @@ Supports five chat formats automatically:
 
 A session of Claude Code, Codex, Antigravity, Cursor or Pi is never stored as the JSON it is written in, which holds every tool output whole. Only its conversation is, also when that is a single message; a session without one stores nothing. Neither does a Codex session of a sub-agent. A Codex session in a form this version cannot read is reported and tried again at the next run.
 
-Cursor writes the transcripts of its editor in `~/.cursor/projects/<name>/agent-transcripts/` and those of its Agents Window in `~/.grok/agent-host-daemon/projects/<name>/agent-transcripts/`; mine each of the two. It documents their form nowhere, so the reader knows the one of version 3.36 and what others have described. It guesses nothing: a file with one line of another form counts as one of unknown format, and none of it is stored.
-
-### Old Conversations of Cursor
-
-Older versions of Cursor wrote no transcript: a conversation is only in their database. One command files them, and no hook runs it:
-
-```bash
-mempalace import-cursor --dry-run   # what it would file
-mempalace import-cursor
-```
-
-It reads `state.vscdb` where Cursor keeps it, or the one you name, and changes nothing there. Of what is in it only the conversations, their messages and the order of these are read, never your login. What is stored of them is what is stored of a transcript, the projects in `exclude_projects` are left out (with it set, also a conversation that names no folder), and a second run adds only what is new. The summary also counts the conversations whose messages the database does not have.
-
-Newer versions keep a conversation in both places, so mining the transcripts and importing the database stores it twice. Use one of the two.
+Cursor writes the transcripts of its editor in `~/.cursor/projects/<name>/agent-transcripts/` and those of its Agents Window in `~/.grok/agent-host-daemon/projects/<name>/agent-transcripts/`; mine each of the two. It documents their form nowhere, so the reader knows the one of version 3.36 and what others have described. It guesses nothing: a file with one line of another form counts as one of unknown format, and none of it is stored. Older versions wrote no transcript: their conversations are only in Cursor's database, which MemPalace does not read.
 
 ### What Is Stored
 

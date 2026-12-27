@@ -15,7 +15,6 @@ mempalace/
 │   ├── dialect.py             ← AAAK compression
 │   ├── miner.py               ← project file ingest
 │   ├── convo_miner.py         ← conversation ingest
-│   ├── cursor_import.py       ← old conversations of Cursor, from its database
 │   ├── searcher/              ← hybrid BM25 + vector search package
 │   ├── palace/                ← collection access, closets, mine locks
 │   ├── layers.py              ← 4-layer memory stack
@@ -88,10 +87,6 @@ Scans project directories for code and doc files. Respects `.gitignore`. Files c
 ### `convo_miner.py` — Conversation Ingest
 
 Imports conversation exports (Claude, ChatGPT, Slack, Markdown, plaintext). Chunks by exchange pair. Supports `exchange` and `general` extraction modes.
-
-### `cursor_import.py` — Old Conversations of Cursor
-
-Files the conversations older versions of Cursor kept only in their database (`state.vscdb`), for `mempalace import-cursor`. Opens it for reading only, asks for the conversations, their messages and the order of these and nothing else, and gives them to the reader of Cursor's transcripts.
 
 ### `normalize.py` — Format Converter
 
