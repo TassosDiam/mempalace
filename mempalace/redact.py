@@ -1158,7 +1158,8 @@ def unhinted_runs(text: str) -> List[Tuple[int, int]]:
 # shape goes, unless it reads as a name or is a public id, and so does a random run of letters of
 # one case with digits, which no shape takes below 32 hex digits. Measured 2026-12-26 on 54,263
 # commands of local transcripts: 108 have more hidden than by the rules for text, and none of it is
-# a path or a name with a date.
+# a path or a name with a date. "0x" and 64 hex digits goes too, also beside a word for a hash: a
+# private key looks the same.
 _COMMAND = "command"  # a value of ``anywhere``
 # Ids that say what they are, alone or in a longer run ("pod-<uuid>"): a UUID, a git commit, an
 # address and an id of the Claude API.
@@ -1169,11 +1170,10 @@ _PUBLIC_ID = re.compile(
 _ONE_CASE = re.compile(
     # The ends of the token shape, whose alphabet it has, and what the hex shape leaves.
     rf"{_PLACEHOLDER}|(?:(?<![A-Za-z0-9_\\%-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{{2}}))"
-    r"(?!0[xX][0-9a-fA-F]{64}(?![A-Za-z0-9_-]))"  # a key or a hash: ``_redact_hex_keys`` tells
     + _LABELLED_DIGEST
     + r"(?:[a-z0-9_-]{20,}|[A-Z0-9_-]{20,})(?![A-Za-z0-9_-])"
 )
-_HEX_RUN = re.compile(r"(?:0[xX])?[0-9a-fA-F]+")
+_ONLY_HEX = re.compile(r"(?:0[xX])?[0-9a-fA-F]+")
 _RANDOM_LEAST = 16  # characters left once names and public ids are out
 _RANDOM_LEAST_SHAPED = 10  # and in a run that has a shape
 _RANDOM_LETTERS = 3  # "2026-12-25t13-21-02z" has two
@@ -1206,15 +1206,13 @@ def _is_random(run: str, least: int = _RANDOM_LEAST) -> bool:
 def _has_random_part(run: str) -> bool:
     """Whether a run that has a shape has it from something random, not from a public id, a date
     or the short names of many folders: each part between slashes is judged alone."""
-    if _HEX_KEY.fullmatch(run):
-        return False
     return any(_is_random(part, _RANDOM_LEAST_SHAPED) for part in run.split("/"))
 
 
 def _redact_one_case(text: str, off: FrozenSet[str]) -> str:
     def replace(m: re.Match) -> str:
         run = m.group(0)
-        kind = "hex" if _HEX_RUN.fullmatch(run) else "token"
+        kind = "hex" if _ONLY_HEX.fullmatch(run) else "token"
         if run[0] == "[" or kind in off or not _is_random(run):
             return run
         return _placeholder(kind, run)
@@ -2901,7 +2899,8 @@ def _mixed(value: str) -> bool:
 # after each first letter, those that fewer than 1 word in 500 holds next to it, counted in 65,269
 # English words and 12,996 names in Python source. A value goes when it has two such pairs and one
 # in every six. Of invented values that takes 92% of 8 letters, 98.8% of 12 and 99.2% of 16; of the
-# words of 8 letters and more 0.7%, of two words written together 2.9%.
+# words of 8 letters and more 0.7%, of two words written together 2.9%. No word has 24 letters, so
+# as many in one piece go however they read ("correcthorsebatterystaple").
 _RARE_PAIRS = frozenset(
     group[0] + letter
     for group in (
@@ -2916,13 +2915,17 @@ _RARE_PAIRS = frozenset(
 )
 _LOWER_CASE = re.compile(r"[a-z]+(?:[_.\-]+[a-z]+)*\.*")
 _LOWER_CASE_MIN = 8  # letters, as many as _mixed asks for
+_LONGER_THAN_A_WORD = re.compile(r"[a-z]{24,}\.*")
 
 
 def _random_letters(value: str) -> bool:
     """Whether a value of lower-case letters, whole or in groups ("wqzr-kfjx-bvnp-tkdc"), holds
-    more pairs of letters than words do that words almost never hold (see _RARE_PAIRS)."""
+    more pairs of letters than words do that words almost never hold (see _RARE_PAIRS), or is
+    longer than a word."""
     if len(value) < _LOWER_CASE_MIN or not _LOWER_CASE.fullmatch(value):
         return False
+    if _LONGER_THAN_A_WORD.fullmatch(value):
+        return True
     pairs = [a + b for a, b in itertools.pairwise(value) if a.isalpha() and b.isalpha()]
     letters = sum(map(str.isalpha, value))
     rare = sum(pair in _RARE_PAIRS for pair in pairs)

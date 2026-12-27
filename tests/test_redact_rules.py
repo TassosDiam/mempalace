@@ -1858,6 +1858,19 @@ def test_words_and_letters_elsewhere_are_kept_inside_a_line(text):
     assert _settled(text) == text
 
 
+@pytest.mark.parametrize(
+    "line", ["we set the password: {v} yesterday", "- **Password:** {v}. Ask me"]
+)
+def test_no_word_has_24_letters(line):
+    """So a value of words written together goes too, but not a name of words in groups."""
+    phrase = "correcthorsebatterystaple"
+    assert phrase[:24] not in _settled(line.format(v=phrase))
+    assert phrase[:24] not in _settled(line.format(v=phrase[:24]))
+    assert phrase[:23] in _settled(line.format(v=phrase[:23]))
+    grouped = "correct-horse-battery-staple"
+    assert grouped in _settled(line.format(v=grouped))
+
+
 @pytest.mark.parametrize("size, share", [(8, 0.85), (12, 0.95), (16, 0.98), (32, 0.99)])
 def test_most_random_letters_are_told_from_words(size, share):
     rng = random.Random(size)

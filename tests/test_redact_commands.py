@@ -59,6 +59,9 @@ VALUES = {
     "groups": "-".join(_rand(5, UPPER + DIGITS) for _ in range(5)),
     "a short prefix": "acme_live_" + _rand(16, LOWER + DIGITS),
     "0x and 32": "0x" + _rand(32, HEX),
+    "0x and 64": "0x" + _rand(64, HEX),
+    "0x and 64 in capitals": "0x" + _rand(64, HEX).upper(),
+    "0x and 64 of both": "0x" + _rand(64, HEX + "ABCDEF"),
 }
 LINES = [
     "./deploy.sh {} --force",
@@ -154,6 +157,28 @@ def test_most_keys_written_in_groups_go():
         assert sum(v not in redact_command(f"./activate {v}") for v in groups) >= 800
 
 
+HASH = "0x" + _rand(64, HEX)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"cast tx {HASH} # tx hash",
+        f"cast tx {HASH.upper().replace('X', 'x')} # tx hash",
+        f"node scripts/send-tx.js {HASH}",
+        f"""curl -d '{{"id":"{HASH}"}}' https://rpc.example""",
+        f"open https://explorer.example/tx/{HASH}",
+        f"printf 'hash:\\t{HASH}\\n' > f",
+    ],
+)
+def test_so_does_a_hash_which_nobody_can_tell_from_a_key(command):
+    """Also beside a word that says it is a hash. An address and a commit are shorter, and stay."""
+    out = redact_command(command)
+    assert len(MARK.findall(out)) == 1
+    assert HASH[2:10] not in out.lower()
+    _stable(command, out)
+
+
 def test_a_quoted_value_of_17_goes():
     value = _rand(17, ANY)
     assert value not in redact_command(f'./run "{value}"')
@@ -194,8 +219,6 @@ STAYS = {
     "an id of the Claude API": f"grep toolu_01{_rand(22, B58)} log.jsonl",
     "a digest with its label": f"docker pull postgres@sha256:{_rand(64, HEX)}",
     "a digest with its label, sha512": f"echo sha512:{_rand(128, HEX)}",
-    "a hash named on its line": f"cast tx 0x{_rand(64, HEX)} # tx hash",
-    "a hash in capitals": f"cast tx 0x{_rand(64, HEX).upper()} # tx hash",
     "a name with an id of the Claude API": f"cat toolu_01{_rand(22, B58)}_output-v2.json",
     "a word nobody can say and a time": "ls srvhkgdb2-20261225132102.tar",
     "a name in code": "grep -rn parse_http2_request_headers_v2 src",
