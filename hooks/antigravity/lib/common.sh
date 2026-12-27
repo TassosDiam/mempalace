@@ -273,20 +273,22 @@ except Exception:
 # Nothing is saved of a project in `exclude_projects` in config.json. The
 # folders of a session are compared in Python, so this hands the hook's
 # stdin ($1) to `mempalace hook excluded`. That costs a start of Python,
-# so it runs only when the config names the setting.
+# so it runs only when the config names the setting. With --folders as $4
+# it goes by the folders in stdin only. Without it the transcript is read
+# too, which can take long: do that when a save is due.
 #
 # Returns 0 (true in shell) when nothing is to be saved, and says so in
 # the log without the path. Only the answer "allowed" saves: a program
 # that does not run, a setting that cannot be read or any other answer
 # does not.
 mempal_in_excluded_project() {
-    local input="${1:-}" event="${2:-?}" conv="${3:-unknown}" cfg answer
+    local input="${1:-}" event="${2:-?}" conv="${3:-unknown}" how="${4:-}" cfg answer
     cfg="$(mempal_config_dir)/config.json"
     [ -f "$cfg" ] || return 1
     # 1 is "not in there"; anything else is a match or a file grep cannot read.
     grep -q 'exclude_projects' "$cfg" 2>/dev/null
     [ $? -ne 1 ] || return 1
-    answer="$(printf '%s' "$input" | mempal_run_mempalace hook excluded 2>/dev/null)"
+    answer="$(printf '%s' "$input" | mempal_run_mempalace hook excluded ${how:+"$how"} 2>/dev/null)"
     case "$answer" in
         allowed) return 1 ;;
         excluded) mempal_log "$event" "$conv" "excluded project; nothing saved" ;;

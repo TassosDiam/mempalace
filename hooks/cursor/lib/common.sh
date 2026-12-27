@@ -180,11 +180,14 @@ mempal_is_disabled() {
 # so it runs only when a config names the setting: which config is the
 # one in use is for Python to say, so any of them is enough to ask.
 #
+# With --folders as $3 it goes by the folders in stdin only. Without it the
+# transcript is read too, which can take long: do that before a save.
+#
 # Returns 0 (true in shell) when nothing is to be saved, and says so in
 # the log without the path. Only the answer "allowed" saves: a missing
 # program, a setting that cannot be read or any other answer does not.
 mempal_in_excluded_project() {
-    local input="${1:-}" event="${2:-?}" cfg named="" answer=""
+    local input="${1:-}" event="${2:-?}" how="${3:-}" cfg named="" answer=""
     for cfg in "${MEMPALACE_CONFIG_DIR:-}/config.json" \
         "$HOME/.mempalace/config.json" \
         "${XDG_CONFIG_HOME:-$HOME/.config}/mempalace/config.json" \
@@ -196,7 +199,7 @@ mempal_in_excluded_project() {
         [ $? -eq 1 ] || named="1"
     done
     [ -n "$named" ] || return 1
-    answer="$(printf '%s' "$input" | mempalace hook excluded 2>/dev/null)"
+    answer="$(printf '%s' "$input" | mempalace hook excluded ${how:+"$how"} 2>/dev/null)"
     case "$answer" in
         allowed) return 1 ;;
         excluded)

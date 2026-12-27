@@ -312,6 +312,7 @@ mempalace hook run --hook stop --harness claude-code
 mempalace hook run --hook precompact --harness claude-code
 mempalace hook run --hook session-start --harness codex
 mempalace hook excluded      # reads the hook's JSON from stdin, prints excluded or allowed
+mempalace hook excluded --folders      # the same by the folders alone, without reading the transcript
 ```
 
 | Option | Values | Description |

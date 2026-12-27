@@ -1798,7 +1798,7 @@ def hook_stop(data: dict, harness: str):
         _output({})
         return
 
-    if _skip_excluded_project(data, parsed):
+    if _skip_excluded_project(data, parsed, read=False):
         return
 
     # If already in a block-mode save cycle, let through (infinite-loop prevention).
@@ -1836,6 +1836,14 @@ def hook_stop(data: dict, harness: str):
     _log(f"Session {session_id}: {exchange_count} exchanges, {since_last} since last save")
 
     if since_last >= SAVE_INTERVAL and exchange_count > 0:
+        if _skip_excluded_project(data, parsed):
+            # Or every stop from here on would read the transcript.
+            try:
+                last_save_file.write_text(str(exchange_count), encoding="utf-8")
+            except OSError:
+                pass
+            return
+
         with _hook_write_routing_context() as routing:
             if routing.blocked:
                 _log_hook_write_blocked(routing, "stop-hook checkpoint")
@@ -2105,7 +2113,8 @@ def _in_excluded_project(data: dict, transcript_path: str) -> bool:
     """Whether the session is of a project in ``exclude_projects``, so nothing of it is saved.
 
     What the harness says of the folder counts, and every folder in the transcript: a session
-    can go on in another one. A transcript that cannot be read is not saved either.
+    can go on in another one. A transcript that cannot be read is not saved either. Without a
+    ``transcript_path`` only the folders count.
     """
     excluded = MempalaceConfig().exclude_projects
     if not excluded:
@@ -2123,21 +2132,23 @@ def _in_excluded_project(data: dict, transcript_path: str) -> bool:
         return True
 
 
-def _skip_excluded_project(data: dict, parsed: dict) -> bool:
-    """Answer the harness and say so in the log, without the path, for such a session."""
-    if not _in_excluded_project(data, parsed["transcript_path"]):
+def _skip_excluded_project(data: dict, parsed: dict, *, read: bool = True) -> bool:
+    """Answer the harness and say so in the log, without the path, for such a session. ``read``
+    off leaves the transcript for the time a save is due: with its subagents it can be large."""
+    if not _in_excluded_project(data, parsed["transcript_path"] if read else ""):
         return False
     _log(f"Session {parsed['session_id']}: excluded project, nothing saved")
     _output({})
     return True
 
 
-def run_excluded() -> None:
+def run_excluded(only_folders: bool = False) -> None:
     """``mempalace hook excluded``: say whether a session is of an excluded project.
 
     For the hooks of Cursor and Antigravity, which are not in Python. Reads what the harness gave
     the hook from stdin and prints ``excluded`` or ``allowed``. When it cannot tell it prints
-    neither and exits with 1, and the hook saves nothing.
+    neither and exits with 1, and the hook saves nothing. With ``only_folders`` the transcript is
+    not read, for a stop at which no save is due.
     """
     from .exclusion import ExcludeProjectsInvalid
 
@@ -2155,7 +2166,7 @@ def run_excluded() -> None:
             data["cwd"] = os.getcwd()
         transcripts = [data.get("transcript_path"), data.get("transcriptPath")]
         transcripts.append(os.environ.get("CURSOR_TRANSCRIPT_PATH"))
-        paths = [t for t in transcripts if isinstance(t, str) and t] or [""]
+        paths = [t for t in transcripts if isinstance(t, str) and t and not only_folders] or [""]
         print("excluded" if any(_in_excluded_project(data, t) for t in paths) else "allowed")
     except ExcludeProjectsInvalid as exc:
         print(f"mempalace: {exc}", file=sys.stderr)

@@ -123,8 +123,9 @@ if [ "$MEMPAL_PARSE_OK" != "1" ]; then
     exit 0
 fi
 
-# Before anything is logged of the workspace, counted or mined.
-if mempal_in_excluded_project "$INPUT" "stop"; then
+# Before anything is logged of the workspace, counted or mined. The
+# transcript is read below, where it can be mined.
+if mempal_in_excluded_project "$INPUT" "stop" --folders; then
     mempal_emit '{}'
     exit 0
 fi
@@ -206,6 +207,11 @@ mempal_log "stop" "$MEMPAL_CONV_ID" "TRIGGERING SAVE at counter=$NEXT"
 # Before the mine below starts: it takes the marker of the last one away.
 ASK=""
 if [ -n "$ASK_NOW" ] && mempal_should_ask; then
+    # Not of a session that went into an excluded project.
+    if mempal_in_excluded_project "$INPUT" "stop"; then
+        mempal_emit '{}'
+        exit 0
+    fi
     ASK="1"
 fi
 
@@ -218,7 +224,12 @@ fi
 # One after the other, because the palace refuses a second writer. The
 # whole subshell is cut off from the hook's stdin, stdout and stderr:
 # Cursor reads the answer until the last process that holds it is gone.
+# The transcript is searched for excluded projects here, where nobody
+# waits for it, unless that was done above.
 (
+    if [ -z "$ASK" ] && mempal_in_excluded_project "$INPUT" "stop"; then
+        exit 0
+    fi
     mempal_save_transcript "$NEXT" "$MINE_INTERVAL"
     if [ -n "$ASK_NOW" ] && [ -n "$MEMPAL_DIR" ] && [ -d "$MEMPAL_DIR" ] \
         && command -v mempalace >/dev/null 2>&1; then

@@ -30,6 +30,7 @@ from test_exclude_projects import (  # noqa: F401
 )
 
 from mempalace import hooks_cli
+from mempalace.exclusion import ExcludedProjects
 
 ROOT = Path(__file__).resolve().parents[1]
 CURSOR = ROOT / "hooks/cursor"
@@ -114,6 +115,55 @@ def test_any_folder_of_the_session_is_enough(hook, exclude, home, monkeypatch, n
     path = _session(home, app, records)
     done, said, _log = hook(name, path, cwd=str(infra if where == "cwd" else app))
     assert done == [] and said == [{}]
+
+
+@pytest.fixture
+def read(monkeypatch):
+    """The transcripts a hook looked for folders in."""
+    paths, leaves_out = [], ExcludedProjects.leaves_out
+
+    def note(self, path):
+        paths.append(str(path))
+        return leaves_out(self, path)
+
+    monkeypatch.setattr(ExcludedProjects, "leaves_out", note)
+    return paths
+
+
+def test_a_stop_reads_the_transcript_only_when_a_save_is_due(hook, exclude, home, read):
+    """A session can be large, and most stops save nothing."""
+    exclude("~/work/infra")
+    app = home / "work/app"
+    path = _session(home, app, _talk(app))
+    done, said, _log = hook("stop", path, cwd=str(app))
+    assert done == [] and said == [{}] and read == []
+    _session(home, app, _long(app))
+    done, _said, _log = hook("stop", path, cwd=str(app))
+    assert "mine" in [kind for kind, _ in done] and read == [str(path)]
+
+
+def test_an_excluded_session_is_read_once_for_each_save_it_would_have_had(
+    hook, exclude, home, read
+):
+    exclude("~/work/infra")
+    app = home / "work/app"
+    records = [*_long(app), _tool("Read", app, file_path=str(home / "work/infra/main.tf"))]
+    path = _session(home, app, records)
+    for _ in range(3):
+        done, said, _log = hook("stop", path, cwd=str(app))
+        assert done == [] and said == [{}]
+    assert read == [str(path)]
+    _session(home, app, records + _long(app))
+    done, said, _log = hook("stop", path, cwd=str(app))
+    assert done == [] and said == [{}] and len(read) == 2
+
+
+def test_in_the_folder_itself_nothing_is_read_or_counted(hook, exclude, home, read):
+    exclude("~/work/infra")
+    infra = home / "work/infra"
+    _done, said, _log = hook("stop", _session(home, infra, _long(infra)), cwd=str(infra))
+    assert said == [{}] and read == []
+    assert not list(hooks_cli.STATE_DIR.glob(f"{SESSION}*"))
 
 
 def test_the_agent_is_not_asked_to_save(hook, exclude, home, tmp_path):
@@ -206,11 +256,11 @@ def test_the_check_fits_the_time_of_a_hook(hook, exclude, home):
 def ask(home, tmp_path):
     """Runs ``mempalace hook excluded`` in a process of its own."""
 
-    def run(payload, cwd=tmp_path, **env):
+    def run(payload, *options, cwd=tmp_path, **env):
         text = payload if isinstance(payload, str) else json.dumps(payload)
         code = "from mempalace.cli import main; main()"
         return subprocess.run(
-            [sys.executable, "-c", code, "hook", "excluded"],
+            [sys.executable, "-c", code, "hook", "excluded", *options],
             input=text,
             capture_output=True,
             text=True,
@@ -258,6 +308,15 @@ def test_it_reads_the_transcript(ask, exclude, home, field):
     assert ask({field: str(fine)}, CURSOR_TRANSCRIPT_PATH=str(path)).stdout == "excluded\n"
 
 
+def test_or_only_the_folders(ask, exclude, home):
+    exclude("~/work/infra")
+    path = _write(home / "chats/x.jsonl", [_tool("Shell", command="cat ~/work/infra/.env")])
+    payload = {"transcript_path": str(path), "cwd": str(home / "work/app")}
+    assert ask(payload).stdout == "excluded\n"
+    assert ask(payload, "--folders").stdout == "allowed\n"
+    assert ask({**payload, "cwd": str(home / "work/infra")}, "--folders").stdout == "excluded\n"
+
+
 def test_a_harness_that_names_no_folder_runs_it_there(ask, exclude, home):
     exclude("~/work/infra")
     assert ask({"workspace_roots": []}, cwd=home / "work/infra").stdout == "excluded\n"
@@ -292,6 +351,16 @@ def test_nor_is_anything_with_a_broken_setting(ask, exclude):
 # ── the hooks of Cursor and Antigravity ─────────────────────────────────
 
 
+def _at_work(group):
+    """Whether a process that a hook started is left. The mine of the Node hook is in a group of
+    its own, and has a marker."""
+    try:
+        os.killpg(group, 0)
+    except OSError:
+        return False
+    return True
+
+
 @pytest.fixture
 def script(home, tmp_path, monkeypatch):
     """Runs a hook with a stand-in for ``mempalace``. Mines are noted, all else is real."""
@@ -300,14 +369,18 @@ def script(home, tmp_path, monkeypatch):
     monkeypatch.delenv("MEMPALACE_CONFIG_DIR")
     settings, state = home / ".mempalace", tmp_path / "state"
     settings.mkdir()
-    mined = tmp_path / "mined.txt"
+    mined, asked = tmp_path / "mined.txt", tmp_path / "asked.txt"
     folder = tmp_path / "bin"
     folder.mkdir()
     code = (
         f"import sys, os\nsys.path.insert(0, {str(ROOT)!r})\n"
         f"if 'mine' in sys.argv: open({str(mined)!r}, 'a').write(' '.join(sys.argv) + '\\n')\n"
         "elif '--version' in sys.argv: print('test')\n"
-        "else:\n    from mempalace.cli import main; main()\n"
+        "else:\n"
+        f"    open({str(asked)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+        "    if '--folders' not in sys.argv:\n"
+        "        import time; time.sleep(float(os.environ.get('READING_TAKES', 0)))\n"
+        "    from mempalace.cli import main; main()\n"
     )
     (folder / "standin.py").write_text(code)
     program = folder / "mempalace"
@@ -336,27 +409,29 @@ def script(home, tmp_path, monkeypatch):
         }
         for name in without:
             (folder / name).unlink()
-        done = subprocess.run(
+        start = time.monotonic()
+        hook = subprocess.Popen(
             [str(c) for c in command],
-            input=json.dumps(payload),
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             env=variables,
             cwd=tmp_path,
-            timeout=60,
+            start_new_session=True,
         )
-        assert done.returncode == 0, done.stderr
-        deadline = time.monotonic() + 5
-        # A mine runs in the background. The marker is gone when it is over.
-        while time.monotonic() < deadline:
-            time.sleep(0.1)
-            if mined.is_file() or not list(state.glob("antigravity_pending_*")):
-                break
-        time.sleep(0.3)
+        out, err = hook.communicate(json.dumps(payload), timeout=60)
+        run.answered_in = time.monotonic() - start
+        assert hook.returncode == 0, err
+        deadline = time.monotonic() + 20
+        while _at_work(hook.pid) or list(state.glob("antigravity_pending_*")):
+            assert time.monotonic() < deadline, "what the hook left in the background goes on"
+            time.sleep(0.05)
         logs = "".join(p.read_text("utf-8") for p in state.glob("*.log"))
-        return done.stdout.strip(), mined.read_text() if mined.is_file() else "", logs
+        return out.strip(), mined.read_text() if mined.is_file() else "", logs
 
     run.state = state
+    run.asked = lambda: asked.read_text().splitlines() if asked.is_file() else []
     return run
 
 
@@ -421,6 +496,40 @@ def test_nor_a_session_that_went_in(script, home, command, kind):
     path = _write(home / "brain/c1/one.jsonl", [_tool("Shell", command="ls ~/work/infra")])
     out, mined, _log = script(command, _payload(kind, path, home / "work/app"), SETTING)
     assert mined == "" and json.loads(out) == {}
+
+
+READS, FOLDERS = "hook excluded", "hook excluded --folders"
+
+
+@pytest.mark.parametrize("command, kind", list(_harnesses())[2:])
+def test_antigravity_reads_the_transcript_when_a_save_is_due(
+    script, transcript, home, command, kind
+):
+    payload = _payload(kind, transcript, home / "work/app")
+    for asked, saved in (([FOLDERS], 0), ([FOLDERS, READS], 1), ([FOLDERS, READS, FOLDERS], 1)):
+        _out, mined, _log = script(command, payload, SETTING, MEMPAL_SAVE_INTERVAL="2")
+        assert script.asked() == asked and mined.count("--mode convos") == saved
+
+
+def test_cursor_reads_it_after_it_has_answered(script, transcript, home):
+    """It saves at every stop, so the reading belongs to the save, in the background."""
+    payload = _payload("cursor", transcript, home / "work/app")
+    slow = {"READING_TAKES": "2", "MEMPAL_SAVE_INTERVAL": ""}
+    _out, mined, _log = script(_cursor("save"), payload, SETTING, **slow)
+    assert "--mode convos" in mined
+    assert script.asked() == [FOLDERS, READS]
+    assert script.answered_in < 2
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_and_before_it_asks_the_agent(script, home, inside):
+    folder = "infra" if inside else "app"
+    path = _write(home / "brain/c1/one.jsonl", [_tool("Shell", command=f"ls ~/work/{folder}")])
+    payload = _payload("cursor", path, home / "work/app")
+    out, mined, _log = script(_cursor("save"), payload, SETTING, MEMPAL_CURSOR_SILENT="0")
+    assert list(json.loads(out)) == ([] if inside else ["followup_message"])
+    assert ("--mode convos" in mined) is not inside
+    assert script.asked() == [FOLDERS, READS]
 
 
 @pytest.mark.parametrize("command, kind", _harnesses())

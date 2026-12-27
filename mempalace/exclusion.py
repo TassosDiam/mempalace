@@ -9,17 +9,18 @@ with is one of them or lies in one:
   the same file, so all of its records are read, not the first;
 - the folders of the session a subagent belongs to, and of the subagents of a session;
 - what the session touched: a tool that was given a path in the folder, a command that
-  writes that path or goes up to it from a folder of the session (``../infra``). A command
-  like ``cd ~/work/infra && cat .env`` leaves the working directory of the session as it was;
+  writes that path or goes up to it from a folder of the session (``../infra``), also one the
+  user typed with "!". A command like ``cd ~/work/infra && cat .env`` leaves the working
+  directory of the session as it was;
 - for a file that names no folder, the project that the name of its folder under
-  ``~/.claude/projects/`` stands for. A transcript of Cursor never says where it was
-  written, so the name of its folder under ``~/.cursor/projects/`` always counts.
+  ``~/.claude/projects/``, or in a copy of it, stands for. A transcript of Cursor never says
+  where it was written, so the name of its folder under ``~/.cursor/projects/`` always counts.
 
 Folders are compared by their parts, both as written, since one may be gone, and with
 their links followed. A linked worktree counts as its project. In doubt the file stays out.
 
 What the user or the assistant only says about a project does not count, nor what a tool
-answered.
+answered, nor a record that a page of text quotes.
 
 Public:
     ExcludedProjects(folders)
@@ -54,6 +55,7 @@ from .capture import (
     SUBAGENT_TOOLS,
     claude_project_name,
     cursor_project_name,
+    is_typed_command,
 )
 from .fsio import open_source_file
 from .git_worktree import in_main_checkout
@@ -198,11 +200,19 @@ _PROSE = frozenset(
     "last_agent_message aggregated_output formatted_output tooluseresult old_string new_string "
     "oldstring newstring originalfile new_source description title question".split()
 )
+# Fields that hold what a tool was called with, and those of them that are prose there: a tool can
+# take a path under any other name (``output``).
+_INPUTS = frozenset("input arguments args".split())
+_WRITTEN = frozenset("content old_string new_string oldstring newstring new_source prompt".split())
 
-_HOME = r"(?:(?<![\w~])~|\$HOME|\$\{HOME\}|%USERPROFILE%|\$env:USERPROFILE|\$\{env:USERPROFILE\})"
+# A path starts here: it is not the rest of a longer one (``src/app`` for ``/app``). It can follow
+# an option of one letter (``-I/w/app``), or a line that ends with an escaped one.
+_START = r"(?:(?<![\w.~}*\-])|(?<=(?<![\w-])-\w)|(?<=\\[nt]))"
+_HOME = r"(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|\$env:USERPROFILE|\$\{env:USERPROFILE\})"
 _SEPARATOR = r"[\"']*[\\/]+(?:\.[\\/]+)*[\"']*"
-# The name ends here: it does not go on, not even with an ending (``infra.bak``).
-_END = r"(?![\w@%+~-]|\.\w)"
+# The name ends here: it does not go on, not even with an ending (``infra.bak``) or an escaped blank
+# (``infra\ old``).
+_END = r"(?![\w@%+~-]|\.\w|\\ )"
 
 
 def _as_typed(name: str) -> str:
@@ -217,7 +227,7 @@ def _command_pattern(folder: str) -> Optional[re.Pattern]:
     parts = [_as_typed(part) for part in folder.split("/") if part]
     if not parts:
         return None
-    first = r"[\\/]+"
+    first = r"(?<![\\/])[\\/]+"
     if _DRIVE.match(folder):
         drive = parts.pop(0)[0]
         # As Git Bash and WSL write it too.
@@ -229,7 +239,7 @@ def _command_pattern(folder: str) -> Optional[re.Pattern]:
         ways.append(_SEPARATOR.join([_HOME, *inside]))
     elif home.startswith(key):
         ways.append(_HOME)
-    return re.compile(rf"(?:{'|'.join(ways)}){_END}", flags)
+    return re.compile(rf"{_START}(?:{'|'.join(ways)}){_END}", flags)
 
 
 # A word of a command: quoted parts, escaped characters and plain ones. What is not here ends it.
@@ -423,17 +433,17 @@ class ExcludedProjects:
 
     def _is_named(self, path) -> bool:
         """Whether the folder of ``path`` under ``~/.claude/projects/`` is named after one of the
-        folders. The name does not say where it ends: with ``/w/foo`` it takes ``/w/foo-bar`` too."""
+        folders. The name does not say where it ends: with ``/w/foo`` it takes ``/w/foo-bar`` too.
+        Elsewhere, as in a backup with no transcript left in it, any folder of such a name does."""
         name = claude_project_name(path)
-        if name is None:
-            return False
         fold = str.casefold if _ignores_case(str(path)) else str
-        name = fold(name)
+        names = [fold(n) for n in (Path(path).parts if name is None else (name,))]
         return any(
             name.startswith(ours[:_NAME_LENGTH])
             if len(ours) > _NAME_LENGTH
             else name == ours or name.startswith(f"{ours}-")
             for ours in map(fold, self._names)
+            for name in names
         )
 
     def _is_named_by_cursor(self, path) -> bool:
@@ -514,6 +524,11 @@ class ExcludedProjects:
         relative: Set[str] = set()
         seen: Set[Tuple[bool, bytes]] = set()
         unread: List[bytes] = []
+        if not jsonl:
+            first = next(filter(None, (line.strip(b"\xef\xbb\xbf \t\r\n") for line in lines)), b"")
+            if first[:1] not in (b"{", b"["):
+                return False, False
+            lines.seek(0)
         for line in lines:
             for field, raw in _NAMED.findall(line):
                 # The second is what Cursor names it in a command.
@@ -580,18 +595,23 @@ class ExcludedProjects:
     def _touched(self, record, relative: Set[str]) -> bool:
         """Whether a call in ``record`` leads there. ``relative`` receives the paths of its
         commands that depend on where they ran."""
-        rest = [("", record)]
+        rest = [("", record, _PROSE)]
         while rest:
-            field, value = rest.pop()
+            field, value, prose = rest.pop()
             if isinstance(value, dict):
                 name, inputs = value.get("name"), value.get("input")
                 if isinstance(name, str) and name in SUBAGENT_TOOLS and isinstance(inputs, dict):
                     # What a subagent is sent to do is where it goes.
-                    rest.append(("command", inputs.get("prompt")))
-                rest.extend((str(name).lower(), v) for name, v in value.items())
+                    rest.append(("command", inputs.get("prompt"), prose))
+                if field in _INPUTS:
+                    prose = _WRITTEN
+                rest.extend((str(name).lower(), v, prose) for name, v in value.items())
             elif isinstance(value, (list, tuple)):
-                rest.extend((field, v) for v in value)
-            elif isinstance(value, str) and field not in _PROSE:
+                rest.extend((field, v, prose) for v in value)
+            elif isinstance(value, str) and field in prose:
+                if is_typed_command(value) and self._is_in_command(value, relative):
+                    return True
+            elif isinstance(value, str):
                 if _ABSOLUTE.match(value) and self.holds(value):
                     return True
                 if field in _COMMANDS:
@@ -599,7 +619,7 @@ class ExcludedProjects:
                         return True
                     if value[:1] in ("{", "["):
                         try:
-                            rest.append((field, json.loads(value)))
+                            rest.append((field, json.loads(value), prose))
                         except (ValueError, RecursionError):
                             pass
         return False

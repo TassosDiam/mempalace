@@ -431,10 +431,15 @@ def main():
         choices=["claude-code", "codex", "dsh"],
         help="Harness type (determines stdin JSON format)",
     )
-    hook_sub.add_parser(
+    p_hook_excluded = hook_sub.add_parser(
         "excluded",
         help="Say whether a session is of a project in exclude_projects (reads the JSON of the "
         "hook from stdin, prints excluded or allowed)",
+    )
+    p_hook_excluded.add_argument(
+        "--folders",
+        action="store_true",
+        help="Go by the folders in that JSON only, without reading the transcript",
     )
 
     # instructions

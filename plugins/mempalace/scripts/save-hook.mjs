@@ -155,12 +155,6 @@ function main() {
     process.exit(0);
   }
 
-  // Before the workspace is logged.
-  if (inExcludedProject(rawInput, home, stateDir, 'stop', conversationId)) {
-    emitStopPass();
-    process.exit(0);
-  }
-
   const counterFile = path.join(stateDir, `antigravity_save_count_${conversationId}`);
   let count = 0;
   try {
@@ -177,6 +171,14 @@ function main() {
   writeCounterAtomic(counterFile, count);
 
   const interval = resolveSaveInterval();
+  const saveIsDue = count % interval === 0;
+
+  // Before the workspace is logged.
+  if (inExcludedProject(rawInput, home, stateDir, 'stop', conversationId, !saveIsDue)) {
+    emitStopPass();
+    process.exit(0);
+  }
+
   hookLog(
     stateDir,
     'stop',
@@ -184,7 +186,7 @@ function main() {
     `count=${count} interval=${interval} executionNum=${executionNum} workspace=${workspacePath}`
   );
 
-  if (count % interval !== 0) {
+  if (!saveIsDue) {
     emitStopPass();
     process.exit(0);
   }

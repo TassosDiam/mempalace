@@ -119,16 +119,6 @@ if [ "$TERMINATION_REASON" = "error" ]; then
     exit 0
 fi
 
-# ── Excluded project ─────────────────────────────────────────────────
-#
-# Before the workspace is logged. This one runs in the foreground: it
-# starts Python only when the config names `exclude_projects`, and reads
-# no more than the folders of the session.
-if mempal_in_excluded_project "$INPUT" "stop" "$CONVERSATION_ID"; then
-    mempal_emit_stop_pass
-    exit 0
-fi
-
 # ── Increment counter (per conversation) ─────────────────────────────
 #
 # The counter is a single integer, written via mempal_write_counter_atomic
@@ -151,6 +141,19 @@ COUNT=$((COUNT + 1))
 mempal_write_counter_atomic "$COUNTER_FILE" "$COUNT"
 
 INTERVAL=$(mempal_save_interval)
+
+# ── Excluded project ─────────────────────────────────────────────────
+#
+# Before the workspace is logged. This one runs in the foreground: it
+# starts Python only when the config names `exclude_projects`, and reads
+# the transcript only when a save is due.
+FOLDERS_ONLY=""
+[ $((COUNT % INTERVAL)) -eq 0 ] || FOLDERS_ONLY="--folders"
+if mempal_in_excluded_project "$INPUT" "stop" "$CONVERSATION_ID" "$FOLDERS_ONLY"; then
+    mempal_emit_stop_pass
+    exit 0
+fi
+
 mempal_log "stop" "$CONVERSATION_ID" "count=$COUNT interval=$INTERVAL executionNum=$EXECUTION_NUM workspace=$WORKSPACE_PATH"
 
 # ── Modulo gate ──────────────────────────────────────────────────────

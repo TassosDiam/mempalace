@@ -147,7 +147,7 @@ Everything inside a folder of the list goes with it. A folder is absolute or sta
 A conversation is left out whole when any part of it has to do with one of the folders:
 
 - it was held there, or went on there for a while, also in a linked worktree of the project;
-- a tool was given a path in the folder, or a command names it (`cd ~/work/infra && cat .env`) or goes up to it (`cat ../infra/.env`), in a session that was held elsewhere;
+- a tool was given a path in the folder, or a command names it (`cd ~/work/infra && cat .env`) or goes up to it (`cat ../infra/.env`), also one you typed with `!`, in a session that was held elsewhere;
 - a sub-agent of the session did any of that. A session and its sub-agents go together.
 
 Only talking about the project does not count. When MemPalace cannot tell, because a file cannot be read for example, it stores nothing of it.
@@ -168,7 +168,7 @@ Limits:
 - The MCP server knows the folder a session started in, not what the session did. An agent that reads the folder from a session of another project can still store what it read, with a tool that writes. The conversation itself is left out.
 - A client connected straight to the URL of a hub is not checked, since the hub cannot tell which project it works in. Nor is one that starts its server in another folder, or in a container. Connect it with `mempalace-mcp`, started in the folder of the project.
 - What you write yourself from the command line is not checked, with `mempalace kg` for example.
-- A session file that names no folder goes by the name of its folder under `~/.claude/projects/`, where `/w/foo` and `/w/foo-bar` look alike: with the first in the list, such a file of the second is left out too. Gemini CLI names no folder at all, so its sessions are left out only by the paths of its tools.
+- A session file that names no folder goes by the name of its folder under `~/.claude/projects/`, or in a copy of it, where `/w/foo` and `/w/foo-bar` look alike: with the first in the list, such a file of the second is left out too. Gemini CLI names no folder at all, so its sessions are left out only by the paths of its tools.
 
 A list that cannot be read, or an entry that is no such folder, stops everything that stores until it is fixed, and the message says which entry it is.
 

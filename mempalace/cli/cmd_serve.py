@@ -8,7 +8,7 @@ def cmd_hook(args):
     from ..hooks_cli import run_excluded, run_hook
 
     if getattr(args, "hook_action", None) == "excluded":
-        run_excluded()
+        run_excluded(only_folders=args.folders)
         return
     run_hook(hook_name=args.hook, harness=args.harness)
 

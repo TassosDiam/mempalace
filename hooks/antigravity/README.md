@@ -120,7 +120,7 @@ Any one of these disables both hooks (silent passthrough, exit 0):
 
 To save nothing of some projects only, list their folders in `exclude_projects` in
 `~/.mempalace/config.json`: `{"exclude_projects": ["~/work/infra"]}`. The save hook then asks
-`mempalace hook excluded` before it counts or mines, and saves nothing when it cannot ask.
+`mempalace hook excluded` before it mines, and saves nothing when it cannot ask.
 
 ## Workspace-scoped install (advanced)
 

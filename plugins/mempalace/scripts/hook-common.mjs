@@ -172,9 +172,10 @@ const SAFE_MAIN = [
  * The folders are compared in Python: `mempalace hook excluded` gets the hook's stdin. That costs
  * a start of Python, so it runs only when the config names the setting. Only the answer "allowed"
  * saves: a program that does not run, a setting that cannot be read or any other answer does not.
- * The log says so without the path.
+ * The log says so without the path. With `onlyFolders` the transcript is not read, which can take
+ * long: read it when a save is due.
  */
-export function inExcludedProject(rawInput, home, stateDir, event, convId) {
+export function inExcludedProject(rawInput, home, stateDir, event, convId, onlyFolders = false) {
   const cfgFile = path.join(resolveConfigDir(home), 'config.json');
   if (!fs.existsSync(cfgFile)) return false;
   try {
@@ -183,7 +184,8 @@ export function inExcludedProject(rawInput, home, stateDir, event, convId) {
     // A config that cannot be read may name it.
   }
   const pythonBin = resolvePythonBin(home);
-  const result = spawnSync(pythonBin, ['-c', SAFE_MAIN, 'hook', 'excluded'], {
+  const args = ['-c', SAFE_MAIN, 'hook', 'excluded', ...(onlyFolders ? ['--folders'] : [])];
+  const result = spawnSync(pythonBin, args, {
     input: rawInput,
     env: { ...process.env, PYTHONSAFEPATH: '1' },
     encoding: 'utf-8',

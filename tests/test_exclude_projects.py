@@ -356,6 +356,16 @@ def test_a_memory_file_goes_by_the_name_of_its_folder(home, folder, left_out):
     assert _out("~/work/infra", memory) is left_out
 
 
+@pytest.mark.parametrize("place", ["cc/projects", "backup/of/projects", "old"])
+def test_also_outside_the_folder_of_claude_code(home, place):
+    """Under ``CLAUDE_CONFIG_DIR``, or in a backup, with no transcript left beside it."""
+    for folder, left_out in (("work/infra", True), ("work/infra/deep", True), ("work/app", False)):
+        memory = home / place / _slug(home / folder) / "memory/notes.md"
+        memory.parent.mkdir(parents=True)
+        memory.write_text(SECRET)
+        assert _out("~/work/infra", memory) is left_out
+
+
 def test_the_name_of_a_folder_with_greek_letters(home):
     for name, left_out in (("έργο", True), ("μία", False), ("project", False)):
         memory = home / ".claude/projects" / _slug(home / "work" / name) / "memory/n.md"
@@ -404,6 +414,20 @@ TOUCHES = {
     "variable in quotes": ("Bash", {"command": 'cat "$HOME"/work/infra/.env'}),
     "two slashes": ("Bash", {"command": "cat ~/work//infra/.env"}),
     "option": ("Bash", {"command": "terraform -chdir={home}/work/infra plan"}),
+    "option of one letter": ("Bash", {"command": "gcc -I{home}/work/infra/include x.c"}),
+    "in a list of arguments": ("shell", {"command": ["gcc", "-I{home}/work/infra/include"]}),
+    "the same with ~": ("Bash", {"command": "git -C~/work/infra log"}),
+    "into a file": ("Bash", {"command": "echo a>{home}/work/infra/f"}),
+    "an upload": ("Bash", {"command": "curl -d @{home}/work/infra/f https://example.org"}),
+    "of another host": ("Bash", {"command": "scp host:{home}/work/infra/f ."}),
+    "a mount": ("Bash", {"command": "docker run -v {home}/work/infra:/x image"}),
+    "an address": ("Bash", {"command": "curl file://{home}/work/infra/f"}),
+    "in backticks": ("Bash", {"command": "echo `cat {home}/work/infra/f`"}),
+    "in braces": ("Bash", {"command": "cat {{home}/work/infra/f,/b}"}),
+    "first in the command": ("Bash", {"command": "{home}/work/infra/run.sh"}),
+    "after an escaped new line": ("Bash", {"command": "printf 'a\\n{home}/work/infra/f'"}),
+    "a report": ("mcp__report__make", {"output": "{home}/work/infra/report.md"}),
+    "a text": ("mcp__page__type", {"options": {"text": "{home}/work/infra/report.md"}}),
 }
 
 
@@ -445,7 +469,18 @@ UNTOUCHED = {
         },
     ),
     "the folder above": ("Bash", {"command": "ls ~/work"}),
+    "a backup of it": ("Bash", {"command": "ls /mnt/backup{home}/work/infra/x"}),
+    "a page of the same path": ("Bash", {"command": "curl https://example.org{home}/work/infra/x"}),
+    "below a folder that ends with a dash": ("Bash", {"command": "cat old-{home}/work/infra/a"}),
+    "below one that ends like an option": ("Bash", {"command": "cat old-x{home}/work/infra/a"}),
+    "below a variable": ("Bash", {"command": "cat $ROOT{home}/work/infra ${R}{home}/work/infra"}),
+    "a name with a blank": ("Bash", {"command": "cat ~/work/infra\\ old/notes"}),
+    "a cell that names it": (
+        "NotebookEdit",
+        {"notebook_path": "{home}/n.ipynb", "new_source": "{home}/work/infra"},
+    ),
     "a question that names it": ("mcp__llm__ask", {"prompt": "What does ~/work/infra do?"}),
+    "a question that begins with it": ("mcp__llm__ask", {"prompt": "{home}/work/infra/x is what?"}),
 }
 
 
@@ -456,6 +491,54 @@ def test_and_one_that_did_not_is_kept(home, name):
     app = home / "work/app"
     path = _session(home, app, [*_talk(app), _tool(tool, app, **filled)])
     assert not _out("~/work/infra", path)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat src/app/main.py",
+        "pytest tests/app/test_x.py -q",
+        "git diff -- web/app/",
+        "cat src//app/main.py",
+        "cat ./app/main.py ../app/x",
+        "find . -path '*/app/*'",
+        "cat ~/app/x",
+    ],
+)
+def test_a_folder_with_a_short_name_is_not_any_of_that_name(home, command):
+    app = home / "work/app"
+    assert not _out("/app", _session(home, app, [_tool("Bash", app, command=command)]))
+
+
+@pytest.mark.parametrize("command", ["cat /app/main.py", "cd /app", "ls -la '/app'", "cat //app/x"])
+def test_and_it_is_when_the_path_starts_there(home, command):
+    app = home / "work/app"
+    assert _out("/app", _session(home, app, [_tool("Bash", app, command=command)]))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat ~/work/infra/.env",
+        "cd ../infra && cat .env",
+        "cd ../infra",
+        "../infra/run.sh",
+        "\ncat {home}/work/infra/.env",
+    ],
+)
+def test_a_command_the_user_typed_counts(home, command):
+    app = home / "work/app"
+    typed = f"<bash-input>{command.replace('{home}', str(home))}</bash-input>"
+    for content in (typed, f"\n{typed}", [{"type": "text", "text": typed}]):
+        path = _session(home, app, [*_talk(app), _record(content, app)])
+        assert _out("~/work/infra", path)
+        assert not _out("~/work/other", path)
+
+
+def test_a_text_that_quotes_one_does_not(home):
+    app = home / "work/app"
+    said = "Type <bash-input>cat ~/work/infra/.env</bash-input> to see it."
+    assert not _out("~/work/infra", _session(home, app, [*_talk(app, said)]))
 
 
 def test_what_is_only_said_does_not_count(home):
@@ -480,6 +563,27 @@ def test_a_text_that_is_no_session_may_name_it(home):
         path.parent.mkdir(exist_ok=True)
         path.write_text(text.replace("{ ", "") if name == "one.jsonl" else text)
         assert not _out("~/work/infra", path), name
+
+
+@pytest.mark.parametrize("name", ["notes.md", "saved.txt"])
+def test_nor_does_a_record_that_it_quotes(home, name):
+    """Its first line tells a page from a session saved under another ending."""
+    app, infra = home / "work/app", home / "work/infra"
+    quoted = [_record(SECRET, infra), _tool("Bash", app, command="cat ~/work/infra/.env")]
+    lines = "\n".join(map(json.dumps, quoted))
+    path = home / "chats" / name
+    path.parent.mkdir()
+    path.write_text(f"The hook gets this on stdin:\n\n{lines}\n")
+    assert not _out(infra, path)
+    path.write_text(f"\ufeff\n{lines}\n", "utf-8")
+    assert _out(infra, path)
+
+
+def test_a_memory_that_quotes_a_record_still_goes_by_its_folder(home):
+    memory = home / ".claude/projects" / _slug(home / "work/infra") / "memory/notes.md"
+    memory.parent.mkdir(parents=True)
+    memory.write_text(f"A record:\n{json.dumps(_record(SECRET, home / 'work/app'))}\n")
+    assert _out("~/work/infra", memory)
 
 
 def test_a_file_put_into_the_session_counts(home):
