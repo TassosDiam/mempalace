@@ -97,6 +97,8 @@ Rules added after the port, each beside the text that showed the gap (comments b
   password or account, the password of a ``.pgpass`` line, and a URL password with no user
   (``redis://:…@``) (``[redacted assignment]``);
 - an array of exactly 64 integers from 0 to 255, a keypair's bytes (``keypair``);
+- every rule reads a diff and coloured text as they are shown too, without the marks and the
+  colour codes, and leaves both as they are outside a value;
 - twelve or more words of the BIP-39 list in a row, in any case and in list or table form
   (``mnemonic``);
 - ``0x`` and 64 hex digits, unless the words beside it say it is a hash and none says key
@@ -1713,6 +1715,89 @@ def _count_cut(tally: Counter[str], text: str, whole: str, clean: str) -> None:
             tally[rule] -= 1
 
 
+# --- Diffs and coloured text ---------------------------------------------------------------------
+# A changed line of a diff has its mark right before the text ("-mysql -p…", "-MIIE…" in a private
+# key that a commit takes out), and a coloured one an escape code that ends in a letter
+# ("\x1b[32mDB_…"). A rule that reads the start of a line or of a word missed what it finds in the
+# same text without them. So a text that has them is read twice: first as it is shown, with each
+# mark a blank and no colour codes, then as it is written. What the first reading replaces is put
+# into the text itself, where every mark and code outside the values stays.
+#
+# A colour code: any control sequence of a terminal, or one that code or JSON writes ("\033[0;31m",
+# "\e[0m", "\u001b[39m").
+_COLOUR = re.compile(r"\x1b\[[0-9;?]{0,40}[A-Za-z]|\\(?:u001[bB]|x1[bB]|033|e)\[[0-9;]{0,40}[mK]")
+# What may stand before the mark: a line break, raw or JSON-escaped, then the arrow of a mined Bash
+# output, a line number, a tab (a Makefile's "-" is no part of the command either), or the blank of
+# a merge's first column.
+_MARK_LEAD = r"(?P<br>\n|\\n)(?:[ \t]{0,8}(?:\d{1,6}(?:\t|→|\\t)|→)[ \t]?|[ \t])?"
+# One mark, or the two of a merge. The dashes of a key's BEGIN and END lines and of a flag that
+# names a secret ("--password X", see _blank_mark) are not marks. Nor is a "+" that base64 has at
+# the start of a line: the line above it is 40 or more of its characters. In an added key the same
+# "+" is a mark, and there a line reads alike with it.
+_B64_ABOVE = "".join(rf"(?<![A-Za-z0-9+/=]{{40}}{end})" for end in (r"\n", r"\r\n", r"\\n"))
+_MARK = re.compile(
+    rf"{_MARK_LEAD}(?P<mark>"
+    rf"(?:(?=\+{{1,2}}(?![A-Za-z0-9+/]))|{_B64_ABOVE})\+{{1,2}}"
+    r"|-{1,2}(?=-----[^-])|-(?=--[A-Za-z])|(?!-----[^-])-{1,2})"
+)
+# A text with a changed line: a hunk's header, or a mark that is no bullet ("- item") and no rule.
+_CHANGED = re.compile(rf"@@ -\d|{_MARK_LEAD}(?:\+|-(?:[ \t]{{2}}|-{{0,3}}[^\s-]))")
+_SHOWN_ROUNDS = 4
+
+
+def _blank_mark(m: re.Match) -> str:
+    if m["mark"] == "--":
+        flag = _FLAG.match(m.string, m.start("mark"))
+        if flag and _SECRET_NAME.search(flag["name"]):
+            return m[0]
+    return m["br"] + " " * (m.end() - m.end("br"))
+
+
+def _as_shown(text: str) -> Tuple[str, List[Tuple[int, int]]]:
+    """``text`` as a reader sees it, and its colour codes, which are left out. Each mark of a diff
+    is a blank, and so is the arrow or the line number before it."""
+    codes = [m.span() for m in _COLOUR.finditer(text)] if "[" in text else []
+    shown = text
+    if codes:
+        starts, ends = zip(*codes)
+        shown = "".join(text[a:b] for a, b in zip((0, *ends), (*starts, len(text))))
+    lines = "\n" + shown
+    if _CHANGED.search(lines):
+        shown = _MARK.sub(_blank_mark, lines)[1:]
+    return shown, codes
+
+
+def _as_written(text: str, shown: str, clean: str, codes: List[Tuple[int, int]]) -> str:
+    """``clean``, which the rules made of ``shown``, with the marks and the codes that ``text`` has
+    outside the values they replaced."""
+    at, lengths = [], [0]  # each code's place in ``shown``, and the length of all up to it
+    for start, end in codes:
+        at.append(start - lengths[-1])
+        lengths.append(lengths[-1] + end - start)
+    pieces, marks = _KEEP.split(clean), _KEEP.findall(clean)
+    out, pos = [], 0
+    for i, piece in enumerate(pieces):
+        start = shown.find(piece, pos) if i < len(marks) else len(shown) - len(piece)
+        if i == 0 or not piece and i < len(marks):
+            start = pos
+        end = start + len(piece)
+        if start < pos or not shown.startswith(piece, start):
+            out.append(piece)  # a rule rewrote more than a value: its text stands
+        elif piece or i in (0, len(marks)):
+            out.append(
+                text[
+                    start + lengths[bisect.bisect_left(at, start)] : end
+                    + lengths[bisect.bisect_right(at, end)]
+                ]
+            )
+            pos = end
+        if i < len(marks):
+            out.append(marks[i])
+            if shown.startswith(marks[i], pos):  # it was there: what follows is after it
+                pos += len(marks[i])
+    return "".join(out)
+
+
 def _redact(
     text: str,
     skip_hex: bool,
@@ -1723,6 +1808,26 @@ def _redact(
     """``redact``, with what each rule replaced counted in ``tally``. ``anywhere`` takes a run that
     has a shape without a word beside it, whatever ``secret_shapes`` says; ``_COMMAND`` reads
     ``text`` as a shell command."""
+    for _ in range(_SHOWN_ROUNDS):
+        shown, codes = _as_shown(text)
+        before = text
+        if shown != text:
+            clean = _redact_as_it_is(shown, skip_hex, skip_shapes, tally, anywhere)
+            if clean != shown:
+                text = _as_written(text, shown, clean, codes)
+        text = _redact_as_it_is(text, skip_hex, skip_shapes, tally, anywhere)
+        if shown == before or text == before:
+            break  # nothing to read twice, or neither reading finds more
+    return text
+
+
+def _redact_as_it_is(
+    text: str,
+    skip_hex: bool,
+    skip_shapes: bool,
+    tally: Optional[Counter[str]],
+    anywhere: Union[bool, str],
+) -> str:
     passes, settings = _state()
     command = anywhere == _COMMAND
     anywhere = settings.shapes_anywhere or anywhere
