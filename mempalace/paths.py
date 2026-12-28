@@ -25,6 +25,7 @@ Keep this module import-light: hooks import it on their startup budget.
 """
 
 import os
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -62,6 +63,22 @@ def state_str(*parts: str) -> str:
 def display_state_path(*parts: str) -> str:
     """``~/.mempalace/<parts>`` unexpanded, for defaults shown to users."""
     return "/".join(("~", DIRNAME) + parts)
+
+
+def home_as_tilde(text) -> str:
+    """``text``, a path or a message with paths in it, with ``~`` for the home folder.
+
+    Its name is often that of a person, and what an agent reads leaves the machine.
+    """
+    text = str(text or "")
+    home = os.path.expanduser("~")
+    for folder in {home, os.path.realpath(home)}:
+        folder = folder.rstrip("/\\")
+        if len(Path(folder).parts) > 1:  # not the root, where a service account can live
+            # A longer name that begins or ends the same is another folder.
+            whole = rf"(?<![\w.~-]){re.escape(folder)}(?![\w-]|\.\w)"
+            text = re.sub(whole, "~", text, flags=re.IGNORECASE if os.name == "nt" else 0)
+    return text
 
 
 def default_palace_path() -> str:

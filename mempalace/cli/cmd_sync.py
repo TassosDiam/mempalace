@@ -39,7 +39,7 @@ def cmd_sync(args):
 
     from ..backends import detect_backend_for_path
     from ..palace import MineAlreadyRunning, _backend_artifact_label, resolve_backend_name
-    from ..sync import sync_palace
+    from ..sync import shown_report, sync_palace
     from ..wal import _wal_log
 
     if not os.path.isdir(palace_path):
@@ -96,7 +96,7 @@ def cmd_sync(args):
     except Exception as exc:
         print(f"mempalace: sync failed: {_error_text(exc)}", file=sys.stderr)
         sys.exit(1)
-    report = _shown(report)
+    report = _shown(shown_report(report))
 
     removed_suffix = "(would remove)" if args.dry_run else "(removed)"
     print(f"  Scanned:        {report['scanned']}")

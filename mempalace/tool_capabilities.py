@@ -77,6 +77,70 @@ TOOL_CAPABILITIES = {
     "mempalace_patch_submit": ("write", "mutating peer_exempt lock_free integrity_allowed"),
 }
 
+# The arguments of each tool that takes any, as its schema names them. The light
+# proxy has no server loaded, and must know when a hub lacks one of them.
+TOOL_ARGUMENTS = {
+    "mempalace_list_rooms": "wing",
+    "mempalace_kg_query": "entity as_of direction",
+    "mempalace_kg_add": (
+        "subject predicate object valid_from valid_to source_closet source_file source_drawer_id"
+    ),
+    "mempalace_kg_invalidate": "subject predicate object ended",
+    "mempalace_kg_supersede": "subject predicate old_object new_object at",
+    "mempalace_kg_timeline": "entity limit offset",
+    "mempalace_traverse": "start_room max_hops",
+    "mempalace_find_tunnels": "wing_a wing_b",
+    "mempalace_create_tunnel": (
+        "source_wing source_room target_wing target_room label source_drawer_id target_drawer_id"
+    ),
+    "mempalace_list_tunnels": "wing",
+    "mempalace_delete_tunnel": "tunnel_id",
+    "mempalace_list_hallways": "wing limit offset",
+    "mempalace_delete_hallway": "hallway_id",
+    "mempalace_follow_tunnels": "wing room",
+    "mempalace_search": (
+        "query limit wing room source_file source_of_drawer since before max_distance "
+        "candidate_strategy cli_compatible include_media query_task context"
+    ),
+    "mempalace_check_duplicate": "content threshold",
+    "mempalace_add_drawer": "wing room content source_file added_by",
+    "mempalace_checkpoint": "items diary dedup_threshold added_by",
+    "mempalace_delete_drawer": "drawer_id",
+    "mempalace_delete_drawers": "drawer_ids",
+    "mempalace_mine": (
+        "source mode wing agent limit dry_run extract include_ignored include_subagents"
+    ),
+    "mempalace_delete_by_source": "source_file source_of_drawer dry_run confirm",
+    "mempalace_sync": "project_dir wing apply",
+    "mempalace_get_drawer": "drawer_id include_source_bytes",
+    "mempalace_get_drawers": "drawer_ids",
+    "mempalace_list_drawers": "wing room since before limit offset sort include_content",
+    "mempalace_update_drawer": "drawer_id content wing room",
+    "mempalace_diary_write": "agent_name entry topic wing content",
+    "mempalace_diary_read": "agent_name last_n wing",
+    "mempalace_hook_settings": "silent_save desktop_toast",
+    "mempalace_event_append": (
+        "type stream room topic from_agent to_agent correlation_id branch base_commit status "
+        "body metadata artifact_ids"
+    ),
+    "mempalace_task_create": "project from_agent to_agent goal branch base_commit done",
+    "mempalace_event_list": (
+        "stream room topic type to_agent from_agent writer correlation_id status "
+        "since_event_id before_event_id since_created_at limit order preview"
+    ),
+    "mempalace_event_wait": (
+        "stream room topic type to_agent from_agent writer correlation_id status "
+        "since_event_id since_created_at timeout_ms limit"
+    ),
+    "mempalace_event_ack": "event_id from_agent status body topic",
+    "mempalace_artifact_put": "kind content created_by metadata",
+    "mempalace_artifact_get": "artifact_id",
+    "mempalace_patch_submit": (
+        "content from_agent stream room topic to_agent correlation_id branch base_commit body "
+        "metadata"
+    ),
+}
+
 _KNOWN_FLAGS = {
     "mutating",
     "peer_exempt",

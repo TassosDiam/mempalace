@@ -57,6 +57,7 @@ from .stored_text import dumps_client  # noqa: E402
 from .timeutil import recency_key  # noqa: E402
 from .tool_capabilities import (  # noqa: E402
     READ_ONLY_REFUSED_TOOLS,
+    TOOL_ARGUMENTS,
     TOOL_CAPABILITIES,
 )
 from .version import __version__  # noqa: E402
@@ -512,6 +513,13 @@ LIGHT_TOOLS = {
                     "type": "string",
                     "description": "Exact source_file filter (optional)",
                 },
+                "source_of_drawer": {
+                    "type": "string",
+                    "description": (
+                        "Search only the file that this drawer came from: the drawer_id of a "
+                        "result (optional)"
+                    ),
+                },
                 "wing_a": {
                     "type": "string",
                     "description": "First wing for find_tunnels (optional)",
@@ -532,7 +540,8 @@ LIGHT_TOOLS = {
             "IMPORTANT: Use palace_exec ONLY for intentional, authorized mutations. Drafting, proposing, "
             "checking, reading, or explaining must NEVER call palace_exec. "
             "Accepts a concise command DSL string (e.g. 'ADD IN backend/auth \"content\"', "
-            "'DELETE DRAWER drw_123', 'KG ADD Max -> loves -> chess', 'KG SUPERSEDE Max -> grade: 6 => 7', "
+            "'DELETE DRAWER drw_123', 'DELETE SOURCE_OF_DRAWER drw_123' (every drawer of its file; "
+            "a dry run that says how to commit), 'KG ADD Max -> loves -> chess', 'KG SUPERSEDE Max -> grade: 6 => 7', "
             "'MINE /path MODE projects', 'SYNC APPLY', 'RECONNECT') or a structured dict payload."
         ),
         "input_schema": {
@@ -605,6 +614,27 @@ LIGHT_TOOLS = {
                 "source_file": {
                     "type": "string",
                     "description": "Source path for mine/delete_by_source (optional)",
+                },
+                "source_of_drawer": {
+                    "type": "string",
+                    "description": (
+                        "For delete_by_source, in place of source_file: a drawer_id of the file "
+                        "to remove (optional)"
+                    ),
+                },
+                "confirm": {
+                    "type": "string",
+                    "description": (
+                        "For delete_by_source with dry_run=false: the confirm value that the dry "
+                        "run returned (required with source_of_drawer)"
+                    ),
+                },
+                "dry_run": {
+                    "type": "boolean",
+                    "description": (
+                        "For mine and delete_by_source: show what would be done and do nothing "
+                        "(optional)"
+                    ),
                 },
                 "source_wing": {
                     "type": "string",
@@ -1301,6 +1331,24 @@ class _LightHubProxy:
             resp = _annotate_degraded(resp)
         return resp
 
+    def _arguments_for_hub(self, tool_name: str, params: Dict[str, Any]):
+        """``(arguments, missing)``: what the hub's tool takes, and what only ours does.
+
+        A name that no version of the tool has is dropped, as it is with no
+        hub. One that the hub is too old for would change the call if it were
+        dropped: a search would lose its filter, a delete its file.
+        """
+        known = self._param_names_for(tool_name)
+        if known is None:
+            return params, []
+        given = {
+            key: value
+            for key, value in params.items()
+            if value is not None and not (isinstance(value, str) and not value.strip())
+        }
+        ours = _alias_args_for_names(TOOL_ARGUMENTS.get(tool_name, "").split(), given)
+        return _alias_args_for_names(known, params), sorted(set(ours) - known)
+
     def _dispatch_to_hub(
         self,
         request: Dict[str, Any],
@@ -1318,15 +1366,27 @@ class _LightHubProxy:
         if tool_name == "palace_query":
             parsed = _query_arguments(underlying, parsed)
 
-        schema_names = self._param_names_for(underlying)
-        if schema_names is not None:
-            parsed = _alias_args_for_names(schema_names, parsed)
+        listed_before = self._tool_schemas is not None
+        arguments, missing = self._arguments_for_hub(underlying, parsed)
+        if missing and listed_before:
+            # A hub restarted on its port since then may be a newer one.
+            self._tool_schemas = None
+            arguments, missing = self._arguments_for_hub(underlying, parsed)
         forwarded = {
             "jsonrpc": request.get("jsonrpc", "2.0"),
             "id": request.get("id"),
             "method": "tools/call",
-            "params": {"name": underlying, "arguments": parsed},
+            "params": {"name": underlying, "arguments": arguments},
         }
+        if missing:
+            message = (
+                f"The hub at {self.base_url} is older than this server: its {underlying} does "
+                f"not know {', '.join(missing)}. The call was not sent. Update MemPalace where "
+                "the hub runs and restart the hub"
+            )
+            error = {"code": -32602, "message": message}
+            refusal = {"jsonrpc": "2.0", "id": request.get("id"), "error": error}
+            return forwarded, taxonomy_wing, refusal
         resp = self._forward(forwarded)
         return forwarded, taxonomy_wing, resp
 

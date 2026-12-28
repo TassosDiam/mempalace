@@ -876,11 +876,17 @@ class TestNodeProfile:
         assert peer["reachable"] is False
         assert peer["profile"] == peer_profile
 
-    def test_mesh_peers_tool_is_the_endpoint_payload(self, server, palace_path):
+    def test_mesh_peers_tool_is_the_endpoint_payload_without_the_machine(self, server):
         port, mcp = server
         mcp.tool_event_append(type="status.update", stream="s", room="r", from_agent="a", body="x")
         status, endpoint_payload = _http_get(port, "/sync/peers")
         assert status == 200
+        assert endpoint_payload["self"].pop("name")
+        for profile in (
+            endpoint_payload["self"]["profile"],
+            *endpoint_payload["origin_profiles"].values(),
+        ):
+            assert profile.pop("hardware")
         assert mcp.tool_mesh_peers() == endpoint_payload
 
     def test_sync_with_peer_captures_remote_profile(self, server, tmp_dir):

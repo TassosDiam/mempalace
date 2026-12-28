@@ -1025,8 +1025,9 @@ def test_a_search_that_includes_pictures(terminal, monkeypatch):
     from mempalace import searcher
 
     value = _password()
-    hit = {"source_file": "a.png", "source_path": f"/srv/{_token()}/a.png", "similarity": 0.5}
-    hit |= {"media_type": "image/png", "text": f"DB_PASSWORD={value}"}
+    hit = {"source_file": "a.png", "path": f"/srv/{_token()}/a.png", "similarity": 0.5}
+    hit |= {"media_type": "image/png", "result_type": "asset", "available": True}
+    hit |= {"text": f"DB_PASSWORD={value}"}
     monkeypatch.setattr(searcher, "search_memories", lambda *_a, **_k: {"results": [hit]})
     done = terminal("search", "lantern", "--include-media")
     assert done.code == 0 and "a.png" in done.out and "/srv/[redacted github" in done.out

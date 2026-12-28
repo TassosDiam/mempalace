@@ -218,7 +218,7 @@ def _fold_copies_across_sources(hits: list, source_of, ref_of) -> list:
 
 
 def _search_hit_source(hit: dict):
-    return hit.get("_source_file_full") or hit.get("source_path")
+    return hit.get("_source_file_full")
 
 
 def _search_hit_ref(hit: dict) -> dict:
@@ -226,7 +226,6 @@ def _search_hit_ref(hit: dict) -> dict:
     return {
         "drawer_id": hit.get("drawer_id"),
         "source_file": hit.get("source_file"),
-        "source_path": _search_hit_source(hit),
         "wing": hit.get("wing"),
         "room": hit.get("room"),
         "chunk_index": hit.get("_chunk_index"),

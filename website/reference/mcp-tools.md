@@ -70,11 +70,19 @@ Semantic search. Returns verbatim drawer content with similarity scores.
 | `limit` | integer | No | Max results (default: 5) |
 | `wing` | string | No | Filter by wing |
 | `room` | string | No | Filter by room |
+| `source_file` | string | No | Only the file with exactly this stored path. A basename does not match |
+| `source_of_drawer` | string | No | Only the file that this drawer came from: the `drawer_id` of a result. Not together with `source_file` |
 | `since` | string | No | Include drawers filed on or after this ISO date/datetime |
 | `before` | string | No | Include drawers filed strictly before this ISO date/datetime |
 | `max_distance` | number | No | Distance cutoff on the cosine scale (0 = identical, 2 = opposite), applied the same way whatever metric the palace uses. Default: no cutoff |
 
-**Returns:** `{ query, filters, results: [{ text, wing, room, source_file, similarity }] }`
+**Returns:** `{ query, filters, results: [{ text, wing, room, drawer_id, source_file, similarity }] }`
+
+`source_file` is the file's name without its folders, since a result goes to a
+model. To search one file, or to delete what was mined from it, pass a result's
+`drawer_id` as `source_of_drawer`. A drawer filed by hand or a diary entry has no
+file and is refused. An image, video or audio result has its `path`, with `~`
+for the home folder, because nothing else opens it.
 
 When `max_distance` drops results, the response says how many in
 `filtered_by_max_distance`. With `candidate_strategy: "union"`, a lexical-only
@@ -211,15 +219,19 @@ Mine a directory into the palace — the MCP equivalent of `mempalace mine`. `mo
 
 ### `mempalace_delete_by_source`
 
-Bulk-delete every drawer mined from one `source_file` (exact match). Use this to clean up benchmark or test data that was accidentally mined into a user wing — for example ShareGPT dumps or `results_mempal_*.jsonl` eval files drowning out real memories in semantic search. Matching is pushed down to the storage backend via a `where` filter, so it is not subject to the SQLite variable limit no matter how many drawers share the source. Returns a dry-run match count and a small sample by default; pass `dry_run=false` to commit. Irreversible. A commit also removes the earlier revisions recorded for drawers from that source.
+Bulk-delete every drawer mined from one file, named by its stored path (`source_file`, exact match) or by one of its drawers (`source_of_drawer`). Use this to clean up benchmark or test data that was accidentally mined into a user wing — for example ShareGPT dumps or `results_mempal_*.jsonl` eval files drowning out real memories in semantic search. Matching is pushed down to the storage backend via a `where` filter, so it is not subject to the SQLite variable limit no matter how many drawers share the source. Returns a dry-run match count and a small sample by default; pass `dry_run=false` to commit. Irreversible. A commit also removes the earlier revisions recorded for drawers from that source.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `source_file` | string | **Yes** | Exact `source_file` metadata value to remove (e.g. the full path that was mined) |
+| `source_file` | string | One of the two | Exact `source_file` metadata value to remove (e.g. the full path that was mined) |
+| `source_of_drawer` | string | One of the two | The ID of any drawer from the file to remove |
 | `dry_run` | boolean | No | Preview the match count without deleting; default `true`. Pass `false` to actually delete |
+| `confirm` | string | With `source_of_drawer` | The `confirm` value that the dry run returned |
 
-**Returns (dry run):** `{ success, dry_run, source_file, match_count, sample, hint }`
-**Returns (commit):** `{ success, dry_run, source_file, deleted, closets_deleted, revisions_deleted, revisions_error? }`
+**Returns (dry run):** `{ success, dry_run, source_file, source_of_drawer?, match_count, confirm, by_wing, by_class, sample, hint }`
+**Returns (commit):** `{ success, dry_run, source_file, source_of_drawer?, deleted, closets_deleted, revisions_deleted, revisions_error? }`
+
+With `source_of_drawer` the answer and the write-ahead log hold the drawer ID, and `source_file` in the answer is the file's name only. Two files can share a name, so look at the match count and at `by_wing`, the count per wing, before you commit. The commit needs the `confirm` value of that dry run, and is refused if the drawer's file or the number of its drawers has changed since. A drawer filed by hand or a diary entry has no file and is refused: an empty source would match every such drawer in the palace.
 
 ---
 
@@ -233,11 +245,13 @@ Prune drawers whose source files are gitignored, deleted, or moved. Returns a dr
 | `wing` | string | No | Limit to one wing |
 | `apply` | boolean | No | Actually delete drawers; default is dry-run preview |
 
-**Returns:** `{ scanned, kept, gitignored, missing, unresolved, no_source, out_of_scope, removed_drawers, removed_closets, dry_run, by_source, unresolved_by_source }`
+**Returns:** `{ scanned, kept, gitignored, missing, unresolved, no_source, out_of_scope, removed_drawers, removed_closets, dry_run, by_source, unresolved_by_source, unresolved_drawers?, hint? }`
+
+Files are named relative to their project, with the project's folder first when the pass covers more than one. `unresolved_drawers` gives one drawer ID for each file in `unresolved_by_source`.
 
 Only `gitignored` and `missing` are removed. A source file that is not at its path counts as `missing` only while the palace can still see a source file of its own in the same directory, and only while that directory is still the one the missing file was mined from: a deletion leaves its neighbours behind, an unmounted volume takes all of them at once, and a volume or bind mount put in place of that directory has neighbours that never knew the file. Everything else counts as `unresolved`, which is kept and named in `unresolved_by_source` the way removals are named in `by_source`.
 
-Mining records which directory that was by storing its inode on each drawer. A path is only a name: mount something at it and the name resolves to the root of what was mounted, which is a different inode, and unmounting brings the original back. Nothing is written to the source tree for this, so a read-only mount records an identity like any other. Drawers filed before this existed carry none, and are decided by the neighbour rule alone. One volume swapped for another at the same path is not separated, since the root of a filesystem carries a fixed inode for its type. A directory deleted and recreated may come back with a different inode, which keeps the drawers of files that really went. There is no bulk way out of that on purpose, since a drawer stranded that way and a drawer a volume is holding are the same reading: `unresolved_by_source` names the sources, and `mempalace_delete_by_source` removes them one at a time. That tool is blunter than this pass, matching `source_file` exactly and consulting neither the neighbours nor the identity, so read its dry run before applying it.
+Mining records which directory that was by storing its inode on each drawer. A path is only a name: mount something at it and the name resolves to the root of what was mounted, which is a different inode, and unmounting brings the original back. Nothing is written to the source tree for this, so a read-only mount records an identity like any other. Drawers filed before this existed carry none, and are decided by the neighbour rule alone. One volume swapped for another at the same path is not separated, since the root of a filesystem carries a fixed inode for its type. A directory deleted and recreated may come back with a different inode, which keeps the drawers of files that really went. There is no bulk way out of that on purpose, since a drawer stranded that way and a drawer a volume is holding are the same reading: `unresolved_by_source` names the sources, and `mempalace_delete_by_source` removes them one at a time, each by its ID in `unresolved_drawers` as `source_of_drawer`. That tool is blunter than this pass, matching `source_file` exactly and consulting neither the neighbours nor the identity, so read its dry run before applying it.
 
 `removed_closets` counts the closets of the sources this pass left holding no drawer, not of every source a drawer was removed from. Since the verdict is per drawer, a source can lose one and keep another, and purging by source would strand that survivor without the lines that index it. A source whose remaining drawers are in a wing this run did not read keeps its closets for the same reason. The sources it covers are therefore a subset of those named in `by_source`, though the count itself is of closet rows rather than of sources, and a source that kept its closets is not distinguished from one that had none.
 
@@ -740,13 +754,14 @@ Mesh estate snapshot — this hub's view of its logstream peers (see [Shared Bra
 this replica's identity, version vector and self-derived node profile; each
 configured peer's reachability, last sync outcome, remote version vector and
 advertised profile; origins known only transitively; and `origin_profiles`
-keyed by replica id. Exactly the `GET /sync/peers` payload, produced by the
-same function — the committed compat surface for mesh dashboards. Bearer
-tokens are never included.
+keyed by replica id. It is the `GET /sync/peers` payload, produced by the same
+function, without what names a machine: this hub's host name and the `hardware`
+of a profile are left out, and a peer's address is scheme, host and port. A
+dashboard that needs those reads the endpoint. Bearer tokens are never included.
 
 **Parameters:** None
 
-**Returns:** `{ self: { replica_id, name, version_vector, profile }, peers: [ { name, url, replica_id, reachable, last_success_at, last_error, remote_version_vector, profile } ], unnamed_origins, origin_profiles, sync_interval_s }`
+**Returns:** `{ self: { replica_id, version_vector, profile }, peers: [ { name, url, replica_id, reachable, last_success_at, last_error, remote_version_vector, profile } ], unnamed_origins, origin_profiles, sync_interval_s }`
 
 A node `profile` is pure derivation, never configuration: `roles` (subset of
 `replica` / `agents` / `compute`), `accelerator` (`{ provider, embedder }`

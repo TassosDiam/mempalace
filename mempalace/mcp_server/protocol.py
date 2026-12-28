@@ -90,7 +90,7 @@ def _mcp_diverged_index_refusal(req_id, tool_name: str):
             "message": ("Palace vector index is diverged; refusing the write until it is rebuilt"),
             "data": {
                 "tool": tool_name,
-                "palace": _config.palace_path or "",
+                "palace": paths.home_as_tilde(_config.palace_path),
                 "vector_disabled_reason": _vector_disabled_reason,
                 "hint": (
                     "Stop the MemPalace MCP servers, run `mempalace repair rebuild-index`, "

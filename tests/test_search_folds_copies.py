@@ -8,11 +8,11 @@ from mempalace.searcher import _fold_copies_across_sources, search_memories
 
 
 def _source(hit):
-    return hit.get("source_path")
+    return hit.get("_source_file_full")
 
 
 def _ref(hit):
-    return {"drawer_id": hit["drawer_id"], "source_path": hit["source_path"]}
+    return {"drawer_id": hit["drawer_id"], "from": hit["_source_file_full"]}
 
 
 # At least _FOLD_MIN_CHARS long: identical wording this long is a copy, not chance.
@@ -21,25 +21,25 @@ SAME = "same passage copied into several files by backups and autosaves, " * 2
 
 def test_fold_keeps_the_first_copy_and_lists_the_others():
     hits = [
-        {"drawer_id": "a", "source_path": "/orig/chat.md", "text": SAME},
-        {"drawer_id": "b", "source_path": "/backup/chat.md", "text": SAME},
-        {"drawer_id": "c", "source_path": "/other/notes.md", "text": "distinct passage"},
-        {"drawer_id": "d", "source_path": "/autosave/chat.md", "text": SAME},
+        {"drawer_id": "a", "_source_file_full": "/orig/chat.md", "text": SAME},
+        {"drawer_id": "b", "_source_file_full": "/backup/chat.md", "text": SAME},
+        {"drawer_id": "c", "_source_file_full": "/other/notes.md", "text": "distinct passage"},
+        {"drawer_id": "d", "_source_file_full": "/autosave/chat.md", "text": SAME},
     ]
     folded = _fold_copies_across_sources(hits, _source, _ref)
     assert [h["drawer_id"] for h in folded] == ["a", "c"]
     assert folded[0]["also_in"] == [
-        {"drawer_id": "b", "source_path": "/backup/chat.md"},
-        {"drawer_id": "d", "source_path": "/autosave/chat.md"},
+        {"drawer_id": "b", "from": "/backup/chat.md"},
+        {"drawer_id": "d", "from": "/autosave/chat.md"},
     ]
     assert "also_in" not in folded[1]
 
 
 def test_fold_leaves_repeats_within_one_file_as_separate_hits():
     hits = [
-        {"drawer_id": "a", "source_path": "/chat.md", "text": SAME},
-        {"drawer_id": "b", "source_path": "/chat.md", "text": SAME},
-        {"drawer_id": "c", "source_path": None, "text": SAME},
+        {"drawer_id": "a", "_source_file_full": "/chat.md", "text": SAME},
+        {"drawer_id": "b", "_source_file_full": "/chat.md", "text": SAME},
+        {"drawer_id": "c", "_source_file_full": None, "text": SAME},
     ]
     assert _fold_copies_across_sources(hits, _source, _ref) == hits
 
@@ -47,8 +47,8 @@ def test_fold_leaves_repeats_within_one_file_as_separate_hits():
 def test_fold_leaves_short_identical_text_alone():
     """Two unrelated sources both saying "Yes." are not copies of each other."""
     hits = [
-        {"drawer_id": "a", "source_path": "/meeting-a.md", "text": "Yes."},
-        {"drawer_id": "b", "source_path": "/meeting-b.md", "text": "Yes."},
+        {"drawer_id": "a", "_source_file_full": "/meeting-a.md", "text": "Yes."},
+        {"drawer_id": "b", "_source_file_full": "/meeting-b.md", "text": "Yes."},
     ]
     assert _fold_copies_across_sources(hits, _source, _ref) == hits
 
@@ -56,9 +56,9 @@ def test_fold_leaves_short_identical_text_alone():
 def test_fold_keeps_a_files_repeats_whatever_the_ranking_order():
     """A file that holds the passage twice shows it twice, whether its hits
     rank before or after another file's copy."""
-    a = {"drawer_id": "a", "source_path": "/a.md", "text": SAME}
-    b1 = {"drawer_id": "b1", "source_path": "/b.md", "text": SAME}
-    b2 = {"drawer_id": "b2", "source_path": "/b.md", "text": SAME}
+    a = {"drawer_id": "a", "_source_file_full": "/a.md", "text": SAME}
+    b1 = {"drawer_id": "b1", "_source_file_full": "/b.md", "text": SAME}
+    b2 = {"drawer_id": "b2", "_source_file_full": "/b.md", "text": SAME}
     for order in ([a, b1, b2], [b1, a, b2], [b1, b2, a]):
         hits = [dict(h) for h in order]
         folded = _fold_copies_across_sources(hits, _source, _ref)
@@ -93,9 +93,12 @@ def test_search_returns_distinct_passages_and_names_the_copies(palace_path, coll
     assert len(texts) == 3 and len(set(texts)) == 3, texts
     copy_hit = next(hit for hit in out["results"] if hit["text"] == copy_text)
     assert all("chunk_index" in ref for ref in copy_hit["also_in"])
-    assert sorted(ref["source_path"] for ref in copy_hit["also_in"]) == sorted(
-        {"/orig/log.md", "/backup/log.md", "/autosave/log.md"} - {copy_hit["source_path"]}
-    )
+    assert {ref["source_file"] for ref in copy_hit["also_in"]} == {"log.md"}
+    assert {copy_hit["drawer_id"], *(ref["drawer_id"] for ref in copy_hit["also_in"])} == {
+        "orig",
+        "backup",
+        "autosave",
+    }
 
 
 def test_cli_search_prints_the_other_copies(palace_path, collection, capsys):

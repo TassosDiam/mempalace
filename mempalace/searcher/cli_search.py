@@ -100,7 +100,6 @@ def _cli_hit_ref(hit: dict) -> dict:
     source = meta.get("source_file")
     return {
         "source_file": Path(source).name if source else "?",
-        "source_path": source,
         "wing": meta.get("wing"),
         "room": meta.get("room"),
         "chunk_index": meta.get("chunk_index"),
@@ -235,8 +234,8 @@ def search(
         for index, hit in enumerate(map(output_value, result["results"]), 1):
             kind = hit.get("media_type") or "text/code"
             print(f"{index}. [{kind}] {hit['source_file']}  similarity={hit['similarity']:.3f}")
-            print(f"   {hit['source_path']}")
             if hit.get("result_type") == "asset":
+                print(f"   {hit['path']}")
                 if not hit.get("available"):
                     print("   File is missing; the indexed reference is retained.")
                 if hit.get("drawer_id"):

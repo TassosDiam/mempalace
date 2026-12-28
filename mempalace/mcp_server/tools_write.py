@@ -25,8 +25,9 @@ def _response_safe_meta(meta):
     safe_meta = dict(_safe_meta(meta))
     if not safe_meta.get("last_modified") and safe_meta.get("filed_at"):
         safe_meta["last_modified"] = safe_meta["filed_at"]
-    if safe_meta.get("source_file"):
-        safe_meta["source_file"] = Path(safe_meta["source_file"]).name
+    for key in ("source_file", "source_path"):  # a picture has its path under both
+        if safe_meta.get(key):
+            safe_meta[key] = Path(safe_meta[key]).name
     # ``source_dir_ino`` is bookkeeping for ``sync``, which reads the metadata
     # directly. It says nothing a caller can use and it describes the host's
     # filesystem, which is the same reason the path above is cut to its name.
@@ -206,6 +207,35 @@ def _logical_drawer_record(col, drawer_id: str):
     if record is not None:
         return record
     return _collection_logical_drawer_record(col, drawer_id)
+
+
+def _source_of_drawer(drawer_id: str, source_file=None):
+    """``(source, None)`` with the stored source of a drawer, or ``(None, error)``.
+
+    ``source_file`` is what the caller gave beside it: one of the two names a
+    file, not both. A drawer filed by hand has an empty source and a diary
+    entry has none. As a filter that would match every such drawer, in every
+    wing, so it is an error and never a source.
+    """
+    if isinstance(source_file, str) and source_file.strip():
+        return None, {"error": "Give source_file or source_of_drawer, not both"}
+    record = _sqlite_logical_drawer_record(drawer_id)
+    if record is None:
+        # Opening an index that is out of step can crash the process.
+        _refresh_vector_disabled_flag()
+        if not _vector_disabled:
+            col = _get_collection()
+            if not col:
+                return None, _collection_error_or_no_palace()
+            record = _collection_logical_drawer_record(col, drawer_id)
+    if record is None:
+        return None, {"error": f"Drawer not found: {drawer_id}"}
+    source = record["metadata"].get("source_file")
+    if not isinstance(source, str) or not source.strip():
+        return None, {
+            "error": f"Drawer {drawer_id} has no source file: it was filed by hand or as a diary entry"
+        }
+    return source, None
 
 
 def _bulk_drawer_records(col, drawer_ids):
@@ -1078,7 +1108,18 @@ def _return_freed_heap_to_os() -> None:
         pass
 
 
-def tool_delete_by_source(source_file: str, dry_run: bool = True):
+def _delete_sign(source_file: str, match_count: int) -> str:
+    """What a dry run gives and the delete takes back: this file, with this many drawers."""
+    shown = f"{match_count} {source_file}".encode("utf-8", "surrogatepass")
+    return hashlib.sha256(shown).hexdigest()[:16]
+
+
+def tool_delete_by_source(
+    source_file: str = None,
+    dry_run: bool = True,
+    source_of_drawer: str = None,
+    confirm: str = None,
+):
     """Delete every drawer whose ``source_file`` metadata matches exactly.
 
     Bulk cleanup for benchmark/eval files (ShareGPT dumps,
@@ -1100,14 +1141,29 @@ def tool_delete_by_source(source_file: str, dry_run: bool = True):
     and a small sample so the caller can confirm the blast radius before
     anything is removed. Pass ``dry_run=False`` to commit the deletion
     (irreversible).
+
+    ``source_of_drawer`` names the file by one of its drawers, since results
+    show no path. The caller has then not seen which file it is, so the
+    delete also needs the ``confirm`` value of a dry run, and is refused when
+    the drawer's file or the number of its drawers is no longer the same. The
+    answer and the write-ahead log hold the drawer id in place of the path.
     """
     global _metadata_cache
-    if not isinstance(source_file, str) or not source_file.strip():
-        return {"success": False, "error": "source_file must be a non-empty string"}
-    # Mirror the ingestion-side normalization (tool_add_drawer strips lone
-    # surrogates from source_file before storing) so exact matching still hits
-    # rows mined from non-ASCII paths that arrived via a cp1252 stdin.
-    source_file = strip_lone_surrogates(source_file)
+    source_of_drawer = (source_of_drawer or "").strip()
+    if source_of_drawer:
+        source_file, error = _source_of_drawer(source_of_drawer, source_file)
+        if error:
+            return {"success": False, **error}
+        named = {"source_of_drawer": source_of_drawer}
+        shown = {**named, "source_file": Path(source_file).name}
+    else:
+        if not isinstance(source_file, str) or not source_file.strip():
+            return {"success": False, "error": "source_file must be a non-empty string"}
+        # Mirror the ingestion-side normalization (tool_add_drawer strips lone
+        # surrogates from source_file before storing) so exact matching still hits
+        # rows mined from non-ASCII paths that arrived via a cp1252 stdin.
+        source_file = strip_lone_surrogates(source_file)
+        named = shown = {"source_file": source_file}
 
     col = _get_collection()
     if not col:
@@ -1121,14 +1177,33 @@ def tool_delete_by_source(source_file: str, dry_run: bool = True):
         return {"success": False, "error": str(e)}
 
     match_count = len(metas)
+    sign = _delete_sign(source_file, match_count)
+    if not dry_run:
+        confirm = (confirm or "").strip()
+        if not confirm and "source_of_drawer" in named:
+            return {
+                "success": False,
+                "error": "A delete by source_of_drawer needs the confirm value of a dry run",
+                **named,
+            }
+        if confirm and confirm != sign:
+            return {
+                "success": False,
+                "error": "The file, or the number of its drawers, changed since that dry run; "
+                "nothing was deleted. Run it again",
+                **named,
+            }
     # One path can hold a project file's index and conversation, diary or
     # manual memory filed under the same path; say how much of each the
     # delete would take.
     from ..retention import retention_class
 
     by_class = {"preserve": 0, "index_current": 0, "unknown": 0}
+    by_wing: dict = {}
     for meta in metas:
-        by_class[retention_class(_safe_meta(meta)) or "unknown"] += 1
+        meta = _safe_meta(meta)
+        by_class[retention_class(meta) or "unknown"] += 1
+        by_wing[meta.get("wing", "")] = by_wing.get(meta.get("wing", ""), 0) + 1
     # Distinct (wing, room) pairs so the caller sees where the hits live.
     sample = []
     seen = set()
@@ -1151,8 +1226,8 @@ def tool_delete_by_source(source_file: str, dry_run: bool = True):
     if dry_run:
         closet_match_count = purge_source_closets(_config.palace_path, source_file, commit=False)
         hint = (
-            "No drawers were deleted. Re-run with dry_run=false to remove "
-            f"these {match_count} drawer(s) and {closet_match_count} index "
+            f"No drawers were deleted. Re-run with dry_run=false and confirm={sign} to "
+            f"remove these {match_count} drawer(s) and {closet_match_count} index "
             "entr(y/ies)."
             if match_count
             else "No drawers match this source_file."
@@ -1176,8 +1251,10 @@ def tool_delete_by_source(source_file: str, dry_run: bool = True):
         return {
             "success": True,
             "dry_run": True,
-            "source_file": source_file,
+            **shown,
             "match_count": match_count,
+            "confirm": sign,
+            "by_wing": by_wing,
             "by_class": by_class,
             "revision_match_count": revision_match_count,
             "closet_match_count": closet_match_count,
@@ -1193,14 +1270,14 @@ def tool_delete_by_source(source_file: str, dry_run: bool = True):
         return {
             "success": True,
             "dry_run": False,
-            "source_file": source_file,
+            **shown,
             "deleted": 0,
             **purged,
         }
 
     _wal_log(
         "delete_by_source",
-        {"source_file": source_file, "match_count": match_count, "sample": sample},
+        {**named, "match_count": match_count, "sample": sample},
     )
     try:
         col.delete(where=where)
@@ -1216,12 +1293,12 @@ def tool_delete_by_source(source_file: str, dry_run: bool = True):
             "Deleted %d drawer(s) and %d closet(s) from source: %s",
             match_count,
             closets_deleted,
-            source_file,
+            *named.values(),
         )
         return {
             "success": True,
             "dry_run": False,
-            "source_file": source_file,
+            **shown,
             "deleted": match_count,
             "by_class": by_class,
             "closets_deleted": closets_deleted,
@@ -1236,7 +1313,7 @@ def tool_sync(project_dir: str = None, wing: str = None, apply: bool = False):
     global _metadata_cache
     from ..daemon import LOCK_REFUSAL_ERROR_CLASS
     from ..palace import MineAlreadyRunning
-    from ..sync import sync_palace
+    from ..sync import shown_report, sync_palace
 
     if not _config.palace_path:
         np = _no_palace()
@@ -1251,20 +1328,27 @@ def tool_sync(project_dir: str = None, wing: str = None, apply: bool = False):
                 dry_run=not apply,
                 wal_log=_wal_log,
             )
-            return {"success": True, **report}
+            report = {"success": True, **shown_report(report)}
+            if report.get("unresolved_drawers"):
+                report["hint"] = (
+                    "An unresolved file may be on a volume that is away, so its drawers are "
+                    "kept. If it is gone for good, pass its drawer in unresolved_drawers to "
+                    "mempalace_delete_by_source as source_of_drawer."
+                )
+            return report
         # Order matters: typed handlers must precede the bare Exception
         # below, otherwise MineAlreadyRunning and ValueError fall into the
         # generic "sync failed" branch and break the structured-error tests.
         except MineAlreadyRunning as exc:
             return {
                 "success": False,
-                "error": f"another mine is in progress: {exc}",
+                "error": f"another mine is in progress: {_error_text(exc)}",
                 "error_class": LOCK_REFUSAL_ERROR_CLASS,
             }
         except ValueError as exc:
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": _error_text(exc)}
         except Exception as exc:
-            return {"success": False, "error": f"sync failed: {exc}"}
+            return {"success": False, "error": f"sync failed: {_error_text(exc)}"}
     finally:
         if apply:
             _invalidate_overview_caches()

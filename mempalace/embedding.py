@@ -995,14 +995,15 @@ _EF_API_TIMEOUT = 120
 
 def _warn_if_external_embedding(url: str) -> None:
     """Warn once when an embedding URL would send document text off-machine."""
-    from mempalace.llm_client import endpoint_is_local, redact_secrets
+    from mempalace._net import url_origin
+    from mempalace.llm_client import endpoint_is_local
 
     if not url or endpoint_is_local(url) or not first_time("embedding", "external-endpoint"):
         return
     logger.warning(
         "Embedding endpoint %s is outside the local network. "
         "Document text sent there leaves this machine.",
-        redact_secrets(url),
+        url_origin(url),
     )
 
 
@@ -1012,13 +1013,15 @@ class EmbeddingAPIError(RuntimeError):
     Module-specific subclass mirroring ``llm_client.LLMError`` so callers can
     distinguish embedding-endpoint failures; subclasses ``RuntimeError`` so
     existing ``except RuntimeError`` paths still catch it. Like ``LLMError``,
-    its message is masked: the endpoint URL or its reply may carry a key.
+    its message is masked: the endpoint's reply may carry a key. An address in
+    it is cut to scheme, host and port, since a tool result repeats it.
     """
 
     def __init__(self, message: str):
+        from mempalace._net import url_origins
         from mempalace.llm_client import redact_secrets
 
-        super().__init__(redact_secrets(message))
+        super().__init__(url_origins(redact_secrets(message)))
 
 
 class OpenAICompatEmbeddingFunction:
@@ -1564,6 +1567,7 @@ def get_embedding_function(device: Optional[str] = None, model: Optional[str] = 
     # OpenAI-compatible embedding API: bypasses local ONNX entirely. Checked
     # before device→provider resolution since it needs no hardware accelerator.
     if model == "openai-compat":
+        from ._net import url_origin
         from .config import MempalaceConfig
 
         cfg = MempalaceConfig()
@@ -1594,7 +1598,9 @@ def get_embedding_function(device: Optional[str] = None, model: Optional[str] = 
         ef = OpenAICompatEmbeddingFunction(base_url=url, model=api_model, api_key=api_key)
         _EF_CACHE[cache_key] = ef
         logger.info(
-            "Embedding function initialized (openai-compat url=%s model=%s)", url, api_model
+            "Embedding function initialized (openai-compat url=%s model=%s)",
+            url_origin(url),
+            api_model,
         )
         return ef
 
@@ -1636,7 +1642,8 @@ def describe_device(device: Optional[str] = None, model: Optional[str] = None) -
     Before inference, report model-compatible provider selection without
     loading a model. Once a session exists, report its enabled providers so
     a runtime CPU fallback is visible. An enabled accelerator may still run
-    unsupported graph nodes on CPU. HTTP embeddings report the endpoint.
+    unsupported graph nodes on CPU. HTTP embeddings report the scheme, host
+    and port of the endpoint.
     """
     from .config import MempalaceConfig
 
@@ -1647,7 +1654,11 @@ def describe_device(device: Optional[str] = None, model: Optional[str] = None) -
     model = _resolve_embedding_model(model)
     if model == "openai-compat":
         url = (cfg or MempalaceConfig()).embedding_api_url
-        return f"openai-compat ({url})" if url else "openai-compat"
+        if not url:
+            return "openai-compat"
+        from ._net import url_origin
+
+        return f"openai-compat ({url_origin(url)})"
     if device is None:
         device = (cfg or MempalaceConfig()).embedding_device
     if model == "embeddinggemma2":

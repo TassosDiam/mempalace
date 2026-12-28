@@ -709,6 +709,8 @@ class TestSyncPalace:
             "unresolved_by_source",
             "preserved",
             "preserved_by_source",
+            "unresolved_drawers",
+            "project_roots",
         }
         assert set(report.keys()) == expected
 

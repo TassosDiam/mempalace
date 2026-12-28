@@ -460,7 +460,7 @@ def _tool_reconnect_locked():
             closed_backend_names.add(backend.name)
     except Exception as exc:
         logger.debug("Failed to close shared palace backend during reconnect", exc_info=True)
-        close_errors.append(f"backend close_palace failed: {exc}")
+        close_errors.append(f"backend close_palace failed: {_error_text(exc)}")
     if cached_backend_name and cached_backend_name not in closed_backend_names:
         try:
             from ..backends import get_backend
@@ -473,7 +473,9 @@ def _tool_reconnect_locked():
                 cached_backend_name,
                 exc_info=True,
             )
-            close_errors.append(f"cached {cached_backend_name} close_palace failed: {exc}")
+            close_errors.append(
+                f"cached {cached_backend_name} close_palace failed: {_error_text(exc)}"
+            )
     if _client_cache is not None:
         try:
             close = getattr(_client_cache, "close", None)
@@ -481,7 +483,7 @@ def _tool_reconnect_locked():
                 close()
         except Exception as exc:
             logger.debug("Failed to close MCP-local Chroma client during reconnect", exc_info=True)
-            close_errors.append(f"local Chroma client close failed: {exc}")
+            close_errors.append(f"local Chroma client close failed: {_error_text(exc)}")
     if _is_chroma_backend() and not _clear_chroma_system_cache():
         logger.debug("Failed to clear Chroma shared system cache during reconnect")
         close_errors.append("shared Chroma cache clear failed")

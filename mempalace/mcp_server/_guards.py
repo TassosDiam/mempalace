@@ -555,8 +555,8 @@ def _mcp_peer_writer_refusal(req_id, tool_name: str):
 
     data = {
         "tool": tool_name,
-        "palace": _config.palace_path,
-        "reason": reason,
+        "palace": paths.home_as_tilde(_config.palace_path),
+        "reason": paths.home_as_tilde(reason),
         "failure_kind": ("initialization_failed" if _MCP_WRITER_LOCK_FAILED else "peer_contention"),
     }
     if _MCP_WRITER_READ_ONLY and _MCP_WRITER_LOCK_HOLDER_PID is not None:
@@ -606,7 +606,7 @@ def _forward_peer_refused_write(req_id, tool_name: str, tool_args: dict, refusal
             _config.palace_path, req_id, tool_name, tool_args, data.get("holder_pid")
         )
     except NotForwarded as exc:
-        data["daemon_forward"] = str(exc)
+        data["daemon_forward"] = _error_text(exc)
         return None
 
 
@@ -811,9 +811,17 @@ def _sqlite_integrity_view():
     return checked, errors, check_error or "", reason or ""
 
 
+def _shown_palace_paths() -> dict:
+    """The palace and its database as an answer names them: ``~`` for the home folder."""
+    palace = _config.palace_path or ""
+    database = os.path.join(palace, "chroma.sqlite3") if palace else ""
+    return {"palace": paths.home_as_tilde(palace), "sqlite_path": paths.home_as_tilde(database)}
+
+
 def _sqlite_integrity_payload() -> dict:
     _ensure_sqlite_integrity_status()
     checked, errors, check_error, reason = _sqlite_integrity_view()
+    errors = tuple(map(paths.home_as_tilde, errors))
 
     # The integrity gate only knows how to check chroma.sqlite3, and
     # _refresh_sqlite_integrity_status short-circuits for non-chroma backends,
@@ -837,7 +845,7 @@ def _sqlite_integrity_payload() -> dict:
                 # A property of this process, not of the backend, and every
                 # payload shape is deliberately kept parallel on it.
                 "sqlite_version": sqlite3.sqlite_version,
-                "palace": _config.palace_path or "",
+                **_shown_palace_paths(),
                 "sqlite_path": "",
                 "error_count": 0,
                 "errors": [],
@@ -863,13 +871,10 @@ def _sqlite_integrity_payload() -> dict:
                 "checked": False,
                 "ok": None,
                 "sqlite_version": sqlite3.sqlite_version,
-                "palace": _config.palace_path or "",
-                "sqlite_path": os.path.join(_config.palace_path, "chroma.sqlite3")
-                if _config.palace_path
-                else "",
+                **_shown_palace_paths(),
                 "error_count": 0,
                 "errors": [],
-                "reason": reason,
+                "reason": paths.home_as_tilde(reason),
             }
 
     payload = {
@@ -879,10 +884,7 @@ def _sqlite_integrity_payload() -> dict:
         # detect a given FTS5 fault is not the same claim as an "ok" from one
         # that can, and the two are otherwise indistinguishable here.
         "sqlite_version": sqlite3.sqlite_version,
-        "palace": _config.palace_path,
-        "sqlite_path": os.path.join(_config.palace_path, "chroma.sqlite3")
-        if _config.palace_path
-        else "",
+        **_shown_palace_paths(),
         "error_count": len(errors),
         "errors": list(errors[:10]),
     }
@@ -891,7 +893,7 @@ def _sqlite_integrity_payload() -> dict:
         payload["truncated"] = len(errors) - 10
 
     if check_error:
-        payload["check_error"] = check_error
+        payload["check_error"] = paths.home_as_tilde(check_error)
 
     return payload
 
@@ -917,13 +919,8 @@ def _mcp_sqlite_integrity_refusal(req_id, tool_name: str):
             ),
             "data": {
                 "tool": tool_name,
-                "palace": _config.palace_path or "",
-                "sqlite_path": (
-                    os.path.join(_config.palace_path, "chroma.sqlite3")
-                    if _config.palace_path
-                    else ""
-                ),
-                "errors": list(errors[:10]),
+                **_shown_palace_paths(),
+                "errors": [paths.home_as_tilde(error) for error in errors[:10]],
                 "error_count": len(errors),
                 # This is the payload an operator is most likely to paste into
                 # a report, so it carries the build behind the verdict too.
@@ -1263,7 +1260,8 @@ def _refresh_vector_disabled_flag() -> None:
                 info.get("message", "unknown"),
             )
         _vector_disabled = True
-        _vector_disabled_reason = info.get("message", "")
+        # It names the folder where the old index is kept.
+        _vector_disabled_reason = paths.home_as_tilde(info.get("message", ""))
     else:
         if _vector_disabled:
             logger.info(

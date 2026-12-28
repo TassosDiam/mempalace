@@ -419,7 +419,7 @@ def tool_status():
             result["total_drawers"] = _tally_wings_rooms(_get_cached_metadata(col), wings, rooms)
     except Exception as e:
         logger.exception("tool_status metadata fetch failed")
-        result["error"] = str(e)
+        result["error"] = _error_text(e)
         result["partial"] = True
     return result
 
@@ -493,7 +493,7 @@ def tool_list_wings():
             _tally_wings_rooms(_get_cached_metadata(col), wings=wings)
     except Exception as e:
         logger.exception("tool_list_wings metadata fetch failed")
-        result["error"] = str(e)
+        result["error"] = _error_text(e)
         result["partial"] = True
     return result
 
@@ -548,7 +548,7 @@ def tool_list_rooms(wing: str = None):
             _tally_wings_rooms(_fetch_all_metadata(col, where=where), rooms=rooms)
     except Exception as e:
         logger.exception("tool_list_rooms metadata fetch failed")
-        result["error"] = str(e)
+        result["error"] = _error_text(e)
         result["partial"] = True
     return result
 
@@ -596,7 +596,7 @@ def tool_get_taxonomy():
             _tally_wings_rooms(_get_cached_metadata(col), taxonomy=taxonomy)
     except Exception as e:
         logger.exception("tool_get_taxonomy metadata fetch failed")
-        result["error"] = str(e)
+        result["error"] = _error_text(e)
         result["partial"] = True
     return result
 
@@ -621,6 +621,7 @@ def tool_search(
     cli_compatible: bool = False,
     include_media: bool = False,
     query_task: str = "search",
+    source_of_drawer: str = None,
 ):
     limit = max(1, min(limit, _MAX_RESULTS))
     try:
@@ -629,6 +630,7 @@ def tool_search(
         source_file = _sanitize_optional_source_file(source_file)
     except ValueError as e:
         return {"error": str(e)}
+    source_of_drawer = (source_of_drawer or "").strip()
     # since/before are validated inside search_memories (shared
     # parse_window), which returns the same {"error": ...} shape. Argument
     # types and enums are checked against the schema at dispatch.
@@ -648,17 +650,18 @@ def tool_search(
         import contextlib
         import io
 
-        if source_file is not None:
-            return {"error": "cli-compatible search does not support source_file"}
-        unsupported_controls = []
-        if candidate_strategy != "vector":
-            unsupported_controls.append("candidate_strategy")
-        if min_similarity is not None:
-            unsupported_controls.append("min_similarity")
-        if max_distance is not None:
-            unsupported_controls.append("max_distance")
-        if context is not None:
-            unsupported_controls.append("context")
+        unsupported_controls = [
+            name
+            for name, given in (
+                ("source_file", source_file is not None),
+                ("source_of_drawer", bool(source_of_drawer)),
+                ("candidate_strategy", candidate_strategy != "vector"),
+                ("min_similarity", min_similarity is not None),
+                ("max_distance", max_distance is not None),
+                ("context", context is not None),
+            )
+            if given
+        ]
         if unsupported_controls:
             return {
                 "error": "cli-compatible search does not support " + ", ".join(unsupported_controls)
@@ -717,6 +720,11 @@ def tool_search(
     else:
         dist = max_distance
 
+    if source_of_drawer:
+        source_file, error = _source_of_drawer(source_of_drawer, source_file)
+        if error:
+            return error
+
     # Ensure the vector-disabled probe has been run via the safe
     # sqlite/pickle path before we touch chromadb. Calling _get_client()
     # here would defeat the fallback — it constructs a PersistentClient
@@ -761,6 +769,10 @@ def tool_search(
         )
         if not _is_transient_index_error(result):
             result["index_recovered"] = True
+    if source_of_drawer and isinstance(result.get("filters"), dict):
+        # As it was asked: the path that it stands for is not shown.
+        result["filters"].pop("source_file", None)
+        result["filters"]["source_of_drawer"] = source_of_drawer
     if _vector_disabled:
         result["vector_disabled"] = True
         result["vector_disabled_reason"] = _vector_disabled_reason
@@ -887,11 +899,33 @@ def tool_graph_stats():
 
 
 def tool_mesh_peers():
-    """Mesh estate snapshot — the committed compat surface for PalaceMind's
-    mesh view: exactly the GET /sync/peers payload, produced by the same
-    function so the tool and the endpoint can never drift. Read-only;
-    peers.json tokens are never included."""
-    return _mesh_peers_payload()
+    """Mesh estate snapshot: the GET /sync/peers payload, produced by the same
+    function so the tool and the endpoint can never drift, less what only the
+    peers need. What a tool answers goes to a model, so it holds no host name,
+    no system build, and of a peer's address only scheme, host and port.
+    Read-only; peers.json tokens are never included."""
+    from .._net import url_origin, url_origins
+
+    def profile(known):
+        if not isinstance(known, dict):
+            return known
+        return {key: value for key, value in known.items() if key != "hardware"}
+
+    payload = _mesh_peers_payload()
+    this = {key: value for key, value in payload["self"].items() if key != "name"}
+    payload["self"] = {**this, "profile": profile(this["profile"])}
+    for peer in payload["peers"]:
+        # A peer that peers.json gives no name goes by its address.
+        peer["name"] = url_origins(str(peer["name"]))
+        peer["url"] = url_origin(peer["url"])
+        if peer.get("last_error"):
+            peer["last_error"] = url_origins(str(peer["last_error"]))
+        if "profile" in peer:
+            peer["profile"] = profile(peer["profile"])
+    payload["origin_profiles"] = {
+        origin: profile(known) for origin, known in payload["origin_profiles"].items()
+    }
+    return payload
 
 
 def tool_create_tunnel(

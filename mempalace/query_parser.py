@@ -56,6 +56,7 @@ _SEARCH_KEYWORDS = frozenset(
         "MAX_DISTANCE",
         "STRATEGY",
         "SOURCE",
+        "SOURCE_OF_DRAWER",
         "CONTEXT",
     }
 )
@@ -133,9 +134,12 @@ _PQL_KEYS = frozenset(
         "DEPTH",
     }
 )
-# Free-text fields that are stored or matched against stored text. Filter
-# values (limit, flags, dates) still go through ``_parse_val``.
-_OPAQUE_TEXT_KEYS = frozenset({"content", "document", "text", "entry", "diff"})
+# Free-text fields that are stored or matched against stored text, and ids that
+# may be all digits. Filter values (limit, flags, dates) still go through
+# ``_parse_val``.
+_OPAQUE_TEXT_KEYS = frozenset(
+    {"content", "document", "text", "entry", "diff", "source_of_drawer", "confirm"}
+)
 _KG_ADD_FLAGS = frozenset({"FROM", "TO", "VALID_FROM", "VALID_TO", "CLOSET", "DRAWER"})
 _KG_INVALIDATE_FLAGS = frozenset({"ENDED", "AT", "DATE"})
 _KG_SUPERSEDE_FLAGS = frozenset({"AT", "DATE"})
@@ -792,6 +796,9 @@ def parse_query_input(input_data: Any) -> Tuple[str, Dict[str, Any]]:  # noqa: C
         elif keyword == "SOURCE" and i + 1 < n:
             params["source_file"] = tokens[i + 1]
             i += 2
+        elif keyword == "SOURCE_OF_DRAWER" and i + 1 < n:
+            params["source_of_drawer"] = tokens[i + 1]
+            i += 2
         elif keyword == "CONTEXT" and i + 1 < n:
             params["context"] = tokens[i + 1]
             i += 2
@@ -1042,20 +1049,26 @@ def parse_exec_input(input_data: Any) -> Tuple[str, Dict[str, Any]]:  # noqa: C9
 
     if first_tok == "DELETE":
         if len(tokens) < 2:
-            raise QueryParseError("DELETE requires DRAWER, SOURCE, TUNNEL, or HALLWAY")
+            raise QueryParseError(
+                "DELETE requires DRAWER, SOURCE, SOURCE_OF_DRAWER, TUNNEL, or HALLWAY"
+            )
         sub_cmd = tokens[1].upper()
         if sub_cmd == "DRAWER":
             if len(tokens) < 3:
                 raise QueryParseError("DELETE DRAWER requires drawer_id")
             return "delete_drawer", {"drawer_id": tokens[2]}
-        if sub_cmd == "SOURCE":
+        if sub_cmd in ("SOURCE", "SOURCE_OF_DRAWER"):
+            # DELETE SOURCE path | SOURCE_OF_DRAWER drawer_id [COMMIT [confirm]]
+            by_path = sub_cmd == "SOURCE"
             if len(tokens) < 3:
-                raise QueryParseError("DELETE SOURCE requires source_file path")
-            source_file = tokens[2]
-            dry_run = True
+                needs = "source_file path" if by_path else "drawer_id"
+                raise QueryParseError(f"DELETE {sub_cmd} requires {needs}")
+            params = {"source_file" if by_path else "source_of_drawer": tokens[2], "dry_run": True}
             if len(tokens) > 3 and tokens[3].upper() in ("COMMIT", "APPLY"):
-                dry_run = False
-            return "delete_by_source", {"source_file": source_file, "dry_run": dry_run}
+                params["dry_run"] = False
+                if len(tokens) > 4:
+                    params["confirm"] = tokens[4]
+            return "delete_by_source", params
         if sub_cmd == "TUNNEL":
             if len(tokens) < 3:
                 raise QueryParseError("DELETE TUNNEL requires tunnel_id")

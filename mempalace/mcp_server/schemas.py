@@ -196,7 +196,7 @@ TOOLS = {
         "handler": tool_graph_stats,
     },
     "mempalace_mesh_peers": {
-        "description": "Mesh estate snapshot (RFC 004): this replica's identity, version vector and node profile; each configured peer's reachability, last sync outcome, remote version vector and advertised profile; origins known only transitively; origin_profiles keyed by replica_id; and estate_source saying whether the peer status was observed in this process or published by the palace's hub (with published_at and whether that hub is still alive). Exactly the GET /sync/peers payload — tokens are never included.",
+        "description": "Mesh estate snapshot (RFC 004): this replica's identity, version vector and node profile; each configured peer's reachability, last sync outcome, remote version vector and advertised profile; origins known only transitively; origin_profiles keyed by replica_id; and estate_source saying whether the peer status was observed in this process or published by the palace's hub (with published_at and whether that hub is still alive). The GET /sync/peers payload without host names, system builds and tokens; a peer's address is scheme, host and port.",
         "input_schema": {"type": "object", "properties": {}},
         "handler": tool_mesh_peers,
     },
@@ -321,8 +321,17 @@ TOOLS = {
                     "description": (
                         "Filter to one exact source_file (optional). Matches the full "
                         "stored path exactly (leading/trailing whitespace trimmed); no "
-                        "glob or basename matching. Pass the value from a result's "
-                        "'source_path' field; the displayed 'source_file' is only a basename."
+                        "glob or basename matching. The 'source_file' of a result is only a "
+                        "basename: to search the file of a result, pass its 'drawer_id' as "
+                        "source_of_drawer instead."
+                    ),
+                },
+                "source_of_drawer": {
+                    "type": "string",
+                    "description": (
+                        "Search only the file that this drawer came from (optional): the "
+                        "'drawer_id' of a result. Not together with source_file. A drawer "
+                        "filed by hand or a diary entry has no file and is refused."
                     ),
                 },
                 "since": {
@@ -362,7 +371,7 @@ TOOLS = {
                 "include_media": {
                     "type": "boolean",
                     "x-mempalace-strict": True,
-                    "description": "Opt in to local image/audio/video assets and text in the shared EmbeddingGemma 2 space. Returns media paths and metadata with cosine ranking.",
+                    "description": "Opt in to local image/audio/video assets and text in the shared EmbeddingGemma 2 space. Returns media paths ('~' is the home folder) and metadata with cosine ranking.",
                 },
                 "query_task": {
                     "type": "string",
@@ -578,7 +587,7 @@ TOOLS = {
         "handler": tool_mine,
     },
     "mempalace_delete_by_source": {
-        "description": "Bulk-delete every drawer mined from one source_file (exact match). Use to clean up benchmark/test data accidentally mined into a user wing. Returns a dry-run match count and sample by default; pass dry_run=false to commit. Irreversible; a commit also removes those drawers' earlier revisions.",
+        "description": "Bulk-delete every drawer mined from one file, given as source_file (exact match) or as source_of_drawer. Use to clean up benchmark/test data accidentally mined into a user wing. Returns a dry-run match count, a count per wing and a sample by default; pass dry_run=false to commit, with the dry run's confirm value when the file is given by a drawer. Irreversible; a commit also removes those drawers' earlier revisions.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -586,12 +595,19 @@ TOOLS = {
                     "type": "string",
                     "description": "Exact source_file metadata value to remove (e.g. the full path that was mined)",
                 },
+                "source_of_drawer": {
+                    "type": "string",
+                    "description": "Drawer ID of any drawer from the file to remove, in place of source_file. A drawer filed by hand or a diary entry has no file and is refused.",
+                },
                 "dry_run": {
                     "type": "boolean",
                     "description": "Preview the match count without deleting; default true. Pass false to actually delete.",
                 },
+                "confirm": {
+                    "type": "string",
+                    "description": "The confirm value that the dry run returned. Required to delete by source_of_drawer; the delete is refused if the file or its drawer count changed since.",
+                },
             },
-            "required": ["source_file"],
         },
         "handler": tool_delete_by_source,
     },

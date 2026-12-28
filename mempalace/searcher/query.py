@@ -254,7 +254,6 @@ def _lexical_only_search(
                 "room": meta.get("room", "general"),
                 "hall": meta.get("hall", ""),
                 "source_file": Path(full_source).name if full_source else "?",
-                "source_path": full_source,
                 **_result_date_fields(meta),
                 "bm25_score": round(float(getattr(hit, "score", 0.0) or 0.0), 3),
                 "similarity": None,
@@ -534,10 +533,9 @@ def search_memories(
             "text": doc,
             "wing": meta.get("wing", "unknown"),
             "room": meta.get("room", "unknown"),
-            # source_file is the basename (display); source_path is the full
-            # stored value, the round-trippable key for the source_file filter.
+            # The name only: a result goes to a model, and the folders name the
+            # user and their projects. ``source_of_drawer`` finds the file again.
             "source_file": Path(source).name if source else "?",
-            "source_path": source,
             **_result_date_fields(meta),
             # Similarity is the raw vector score. Closet boost ranks via
             # effective_distance but must not inflate the advertised score.

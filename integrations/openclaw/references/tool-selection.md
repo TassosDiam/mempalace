@@ -19,8 +19,9 @@ Not every full-tool field is a light top-level field. Consult the relevant
 
 ## Interpretation and temporal writes
 
-- Exact-source search uses the full stored `source_path` as `source_file`, not
-  a basename/glob. Search/list date filters measure filing time, not event time.
+- A result shows only a file's name. To search that file, pass the result's
+  `drawer_id` as `source_of_drawer`; `source_file` takes the full stored path,
+  not a basename/glob. Search/list date filters measure filing time, not event time.
   Recent diary rows may be chunks, not complete sessions.
 - Confirm entity, predicate, evidence, and effective time before changing facts.
   Backfill already-ended facts with known `valid_from`/`valid_to`, not a fictional

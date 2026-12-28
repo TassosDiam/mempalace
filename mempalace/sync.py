@@ -27,6 +27,7 @@ from .palace import (
     get_collection,
     mine_palace_lock,
 )
+from .paths import home_as_tilde
 from .retention import is_preserved
 from .source_identity import directory_identity
 
@@ -49,6 +50,44 @@ class SyncReport(TypedDict):
     by_source: dict[str, int]
     unresolved_by_source: dict[str, int]
     preserved_by_source: dict[str, int]
+    # A drawer of each unresolved source, by which it can be named to a tool.
+    unresolved_drawers: dict[str, str]
+    project_roots: list[str]
+
+
+def shown_report(report: dict) -> dict:
+    """A copy of ``report`` as a tool or the terminal shows it: each source as its project names it.
+
+    With several projects the name of the project's folder comes first, and
+    where two of them share it, their paths do. A source in none of them keeps
+    its path. ``~`` stands for the home folder.
+    """
+    shown = dict(report)
+    roots = [Path(root) for root in shown.pop("project_roots", None) or []]
+    names = [root.name for root in roots]
+
+    def name(source: str) -> str:
+        for path in (Path(source), Path(source).resolve(strict=False)):
+            inside = [root for root in roots if path.is_relative_to(root)]
+            if inside:
+                root = max(inside, key=lambda r: len(r.parts))
+                relative = path.relative_to(root)
+                if len(roots) == 1:
+                    return str(relative)
+                folder = root.name if names.count(root.name) == 1 else home_as_tilde(root)
+                return os.path.join(folder, relative)
+        return home_as_tilde(source)
+
+    for field in ("by_source", "unresolved_by_source", "preserved_by_source"):
+        if field in shown:
+            counts: dict = defaultdict(int)
+            for source, count in shown[field].items():
+                counts[name(source)] += count
+            shown[field] = dict(counts)
+    drawers = shown.pop("unresolved_drawers", None)
+    if drawers:
+        shown["unresolved_drawers"] = {name(source): drawer for source, drawer in drawers.items()}
+    return shown
 
 
 def _resolve_project_root(source_file: Path, project_roots: list) -> Optional[Path]:
@@ -754,7 +793,7 @@ def sync_palace(
     drawers carry, which reads exactly like a volume swapped in: the drawers
     of files that really went are then kept and reported as ``unresolved``
     for good, since the files they name are gone and cannot be mined again.
-    ``mempalace_delete_by_source`` removes them once the report names them,
+    ``mempalace_delete_by_source`` removes them by a drawer the report names,
     and ``mempalace_delete_drawer`` takes one at a time; there is no bulk way
     out of that state on purpose, since a stranded drawer and a drawer a
     volume is holding are the same reading, and nothing here can prune one
@@ -814,6 +853,7 @@ def sync_palace(
     by_source: dict = defaultdict(int)
     preserved_by_source: dict = defaultdict(int)
     unresolved_by_source: dict = defaultdict(int)
+    unresolved_drawers: dict = {}
     removable_ids: list = []
     removable_sources: set = set()
 
@@ -895,6 +935,7 @@ def sync_palace(
                 # Reachable only through a source_file that is a non-empty
                 # absolute path, like the removal below.
                 unresolved_by_source[source_file] += 1
+                unresolved_drawers.setdefault(source_file, drawer_id)
             if bucket == "gitignored":
                 removable_ids.append(drawer_id)
                 if source_file:
@@ -972,6 +1013,7 @@ def sync_palace(
                 by_source[source_file] += 1
             else:
                 unresolved_by_source[source_file] += 1
+                unresolved_drawers.setdefault(source_file, drawer_id)
 
         report: SyncReport = {
             **counts,
@@ -981,6 +1023,8 @@ def sync_palace(
             "by_source": dict(by_source),
             "unresolved_by_source": dict(unresolved_by_source),
             "preserved_by_source": dict(preserved_by_source),
+            "unresolved_drawers": unresolved_drawers,
+            "project_roots": [str(root) for root in roots],
         }
 
         if dry_run or not removable_ids:
@@ -1005,5 +1049,6 @@ def sync_palace(
 __all__ = [
     "MineAlreadyRunning",
     "SyncReport",
+    "shown_report",
     "sync_palace",
 ]

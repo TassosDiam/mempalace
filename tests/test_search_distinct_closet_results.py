@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -21,35 +22,35 @@ def test_rendered_dedup_keeps_distinct_drawers_and_plain_repeats():
         {
             "drawer_id": "closet-first",
             "source_file": "same.md",
-            "source_path": "/one/same.md",
+            "_source_file_full": "/one/same.md",
             "text": "same rendered passage",
             "matched_via": "drawer+closet",
         },
         {
             "drawer_id": "closet-later",
             "source_file": "same.md",
-            "source_path": "/one/same.md",
+            "_source_file_full": "/one/same.md",
             "text": "same rendered passage",
             "matched_via": "drawer+closet",
         },
         {
             "drawer_id": "other-path",
             "source_file": "same.md",
-            "source_path": "/two/same.md",
+            "_source_file_full": "/two/same.md",
             "text": "same rendered passage",
             "matched_via": "drawer+closet",
         },
         {
             "drawer_id": "plain-repeat-1",
             "source_file": "repeat.md",
-            "source_path": "/one/repeat.md",
+            "_source_file_full": "/one/repeat.md",
             "text": ("legitimate repeated source text"),
             "matched_via": "drawer",
         },
         {
             "drawer_id": "plain-repeat-2",
             "source_file": "repeat.md",
-            "source_path": "/one/repeat.md",
+            "_source_file_full": "/one/repeat.md",
             "text": ("legitimate repeated source text"),
             "matched_via": "drawer",
         },
@@ -254,7 +255,7 @@ def test_search_promotes_distinct_results_from_wider_pool_and_fetches_source_onc
     hits = result["results"]
     rendered_keys = {
         (
-            hit["source_path"],
+            hit["source_file"],
             hit["text"],
         )
         for hit in hits
@@ -266,7 +267,7 @@ def test_search_promotes_distinct_results_from_wider_pool_and_fetches_source_onc
     assert [hit["text"] for hit in hits] == repeated_documents
     assert drawers_col.query.call_args.kwargs["n_results"] == 20
     assert drawers_col.get.call_count == 1
-    assert sum(hit["source_path"] == repeated_source for hit in hits) == 5
+    assert {hit["source_file"] for hit in hits} == {Path(repeated_source).name}
 
 
 def test_process_file_preserves_legitimate_exact_repeats_at_different_positions(
@@ -395,7 +396,7 @@ def test_real_chromadb_source_scoped_search_returns_no_duplicate_rendered_passag
     assert len(hits) == len(
         {
             (
-                hit["source_path"],
+                hit["source_file"],
                 hit["text"],
             )
             for hit in hits

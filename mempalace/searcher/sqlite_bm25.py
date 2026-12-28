@@ -268,7 +268,6 @@ def _bm25_only_via_sqlite(
                 "wing": meta.get("wing", "unknown"),
                 "room": meta.get("room", "unknown"),
                 "source_file": Path(full_source).name if full_source else "?",
-                "source_path": full_source,
                 **_result_date_fields(meta),
                 # No vector distance available in BM25-only mode.
                 "similarity": None,
@@ -410,7 +409,6 @@ def _merge_bm25_union_candidates(
             "wing": meta.get("wing", "unknown"),
             "room": meta.get("room", "unknown"),
             "source_file": Path(full_source).name if full_source else "?",
-            "source_path": full_source,
             **_result_date_fields(meta),
             "similarity": (
                 None if distance is None else round(_distance_to_similarity(distance, metric), 3)

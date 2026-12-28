@@ -17,15 +17,17 @@ question an external one needs, so it must be where the request goes: with
 host the proxy runs. Any other endpoint keeps the proxy the user set.
 
 Also the bind step the HTTP servers share, which skips the reverse DNS lookup
-``http.server`` would do on the bind address.
+``http.server`` would do on the bind address, and what may be shown of an address.
 """
 
 from __future__ import annotations
 
+import re
 import socket
 import socketserver
 import urllib.request
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 
 
 class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -81,6 +83,31 @@ def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
     endpoint judged local is reached without a proxy.
     """
     return _no_redirect_opener(direct=_is_local_endpoint(url)).open(url, data, timeout)
+
+
+def url_origin(url) -> str:
+    """``scheme://host:port`` of ``url``, the part of an address that a log line or an answer shows.
+
+    Its login, path and query can hold a key. An address that does not parse
+    is not repeated either, since no part of it is known to be the host.
+    """
+    try:
+        parts = urlsplit(url or "")
+        host, port = parts.hostname, parts.port
+    except (TypeError, ValueError):
+        host = None
+    if not host or not parts.scheme or "\\" in parts.netloc:
+        return "(an address that cannot be read)"
+    host = f"[{host}]" if ":" in host else host
+    return f"{parts.scheme}://{host}" + ("" if port is None else f":{port}")
+
+
+_ADDRESS = re.compile(r"\bhttps?://[^\s'\"<>]*[^\s'\"<>:;,.)\]]", re.IGNORECASE)
+
+
+def url_origins(text: str) -> str:
+    """``text`` with each web address in it cut to its :func:`url_origin`."""
+    return _ADDRESS.sub(lambda found: url_origin(found.group()), text)
 
 
 def bind_without_reverse_dns(server: socketserver.TCPServer) -> None:

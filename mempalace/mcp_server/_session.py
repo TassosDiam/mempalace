@@ -536,10 +536,13 @@ _unknown_embedding_model_error = _model_mismatch_error
 
 def _error_text(exc) -> str:
     """``str(exc)`` for a reply. An error of the secret detector is named by its cause only: a
-    config error quotes the pattern it could not compile, which may be a password."""
+    config error quotes the pattern it could not compile, which may be a password. The home
+    folder is ``~``, as in every path that an answer shows."""
     from ..redact import SecretPatternsUnavailable, why_unavailable
 
-    return why_unavailable(exc) if isinstance(exc, SecretPatternsUnavailable) else str(exc)
+    if isinstance(exc, SecretPatternsUnavailable):
+        return why_unavailable(exc)
+    return paths.home_as_tilde(str(exc))
 
 
 def _embed_failure(exc, **fields) -> dict:
@@ -567,7 +570,10 @@ def _no_palace():
 def _collection_error_or_no_palace():
     if not _collection_open_error:
         return _no_palace()
-    result = dict(_collection_open_error)
+    result = {
+        key: paths.home_as_tilde(value) if isinstance(value, str) else value
+        for key, value in _collection_open_error.items()
+    }
     try:
         result["backend"] = _selected_backend_name()
     except Exception:

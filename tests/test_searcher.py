@@ -7,6 +7,7 @@ plus mock-based tests for error paths.
 
 import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -110,13 +111,12 @@ class TestSearchMemories:
         result = search_memories("authentication", palace_path, source_file="auth.py")
         assert result["filters"]["source_file"] == "auth.py"
 
-    def test_result_exposes_full_source_path(self, palace_path, seeded_collection):
-        # The displayed source_file is a basename; source_path carries the full
-        # stored value so a caller can round-trip it back into a source_file filter.
+    def test_result_names_the_file_without_its_folders(self, palace_path, seeded_collection):
+        # A result goes to a model. The drawer_id leads back to the file.
         result = search_memories("authentication module", palace_path)
         hit = result["results"][0]
-        assert hit["source_file"] == "auth.py"
-        assert hit["source_path"] == "auth.py"
+        assert hit["source_file"] == "auth.py" and hit["drawer_id"]
+        assert "source_path" not in hit
 
     def test_source_file_filter_matches_full_path_not_basename(self, palace_path):
         from mempalace.palace import get_collection
@@ -127,11 +127,11 @@ class TestSearchMemories:
             documents=["The deploy script restarts the gunicorn workers nightly."],
             metadatas=[{"wing": "ops", "room": "deploy", "source_file": "/srv/app/deploy.sh"}],
         )
-        # The full stored path matches and round-trips via source_path.
+        # The full stored path matches.
         hit = search_memories(
             "deploy gunicorn workers", palace_path, source_file="/srv/app/deploy.sh"
         )
-        assert [h["source_path"] for h in hit["results"]] == ["/srv/app/deploy.sh"]
+        assert [h["drawer_id"] for h in hit["results"]] == ["fp1"]
         assert [h["source_file"] for h in hit["results"]] == ["deploy.sh"]
         # The basename does NOT match — exact full-path semantics only (issue v1).
         miss = search_memories("deploy gunicorn workers", palace_path, source_file="deploy.sh")
@@ -390,7 +390,7 @@ class TestSearchMemories:
             result = search_memories("query term", "/fake/path", n_results=3)
 
         hits = result["results"]
-        assert [hit["source_path"] for hit in hits] == [jsonl, jsonl, jsonl]
+        assert [hit["source_file"] for hit in hits] == [Path(jsonl).name] * 3
         assert [hit["drawer_id"] for hit in hits] == ["d0", "d1", "d2"]
         assert [hit["text"] for hit in hits] == ["j0", "j1", "j2"]
         assert get_sources.count(jsonl) == 1, get_sources

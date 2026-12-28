@@ -564,7 +564,8 @@ Two steps per machine:
 
 `GET /sync/peers` on any hub shows the estate: which peers were reachable
 last round, their version vectors, and any replicas known only through
-gossip. The same payload is the `mempalace_mesh_peers` MCP tool.
+gossip. The `mempalace_mesh_peers` MCP tool gives the same payload without
+host names and system builds, since a model reads its answer.
 
 ::: warning This syncs coordination, not memory
 Peer sync covers the **logstream** — events and artifacts. Each machine's

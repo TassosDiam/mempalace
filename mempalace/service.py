@@ -456,7 +456,7 @@ def run_sync(payload: dict[str, Any]) -> dict[str, Any]:
     print(f"{'-' * 55}\n")
 
     try:
-        from .sync import sync_palace
+        from .sync import shown_report, sync_palace
         from .wal import _wal_log
 
         report = sync_palace(
@@ -477,6 +477,7 @@ def run_sync(payload: dict[str, Any]) -> dict[str, Any]:
         return {"success": False, "error": str(exc), "exit_code": 2}
     except Exception as exc:
         return {"success": False, "error": f"sync failed: {exc}", "exit_code": 1}
+    report = shown_report(report)
 
     removed_suffix = "(would remove)" if dry_run else "(removed)"
     print(f"  Scanned:        {report['scanned']}")

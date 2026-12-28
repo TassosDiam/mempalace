@@ -10,6 +10,7 @@ from ..backends.base import CollectionNotInitializedError, PalaceNotFoundError
 from ..config import MempalaceConfig
 from ..date_window import filed_at_in_window, parse_window
 from ..palace import get_collection, resolve_backend_name
+from ..paths import home_as_tilde
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +126,6 @@ def search_with_media(
                     "text": text or "",
                     "wing": metadata.get("wing", "unknown"),
                     "room": metadata.get("room", "unknown"),
-                    "source_path": path,
                     "source_file": Path(path).name if path else "?",
                     "similarity": round(_distance_to_similarity(distance, "cosine"), 3),
                     "distance": round(distance, 4),
@@ -137,7 +137,8 @@ def search_with_media(
                         asset_id=record_id,
                         media_type=metadata.get("media_type"),
                         mime_type=metadata.get("mime_type"),
-                        path=path,
+                        # All that there is to open of a picture, so it stays.
+                        path=home_as_tilde(path),
                         title=metadata.get("title", Path(path).name),
                         project=metadata.get("project"),
                         drawer_id=metadata.get("related_drawer_id") or None,

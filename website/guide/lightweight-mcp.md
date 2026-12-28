@@ -58,7 +58,7 @@ Both string DSL format (for fast natural-language generation) and structured JSO
 ### 1. `palace_query`
 
 #### Search & Recall
-- `FIND <query> [IN <wing>[/<room>]] [LIMIT <n>] [SINCE <date>] [BEFORE <date>] [MAX_DIST <f>] [STRATEGY <vector|union>] [SOURCE <path>]`
+- `FIND <query> [IN <wing>[/<room>]] [LIMIT <n>] [SINCE <date>] [BEFORE <date>] [MAX_DIST <f>] [STRATEGY <vector|union>] [SOURCE <path>] [SOURCE_OF_DRAWER <drawer_id>]`
 - `SEARCH <query> ...`
 - Clause keywords are the upper-case tokens themselves: a lower-case word such as
   `in`, `limit`, `source` or `strategy` inside `<query>` stays search text.
@@ -101,7 +101,8 @@ Both string DSL format (for fast natural-language generation) and structured JSO
 - `ADD [IN <wing>/<room>] <verbatim_content> [SOURCE <file>] [ADDED_BY <agent>]`
 - `UPDATE <drawer_id> [CONTENT <new_content>] [WING <wing>] [ROOM <room>]`
 - `DELETE DRAWER <drawer_id>`
-- `DELETE SOURCE <source_path> [COMMIT]` (defaults to dry run unless COMMIT is passed)
+- `DELETE SOURCE_OF_DRAWER <drawer_id> [COMMIT <confirm>]` — Every drawer of the file that this drawer came from. Without COMMIT it is a dry run, which returns the `confirm` value.
+- `DELETE SOURCE <path> [COMMIT]` — The same by the exact path that was mined (defaults to dry run unless COMMIT is passed)
 - `MINE <directory> [MODE projects|convos|extract] [WING <wing>] [LIMIT <n>] [DRY_RUN]`
 - `SYNC [PROJECT <dir>] [WING <wing>] [APPLY]`
 - `CHECKPOINT <json_payload>` — Batch items + diary write in a single call.
