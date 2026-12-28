@@ -62,6 +62,7 @@ Both string DSL format (for fast natural-language generation) and structured JSO
 - `SEARCH <query> ...`
 - Clause keywords are the upper-case tokens themselves: a lower-case word such as
   `in`, `limit`, `source` or `strategy` inside `<query>` stays search text.
+- With no `IN` it searches the wings of the project the session is in, and `IN *` searches every wing. The same goes for `ROOMS`, `DRAWERS`, `TUNNELS`, `HALLWAYS` and `DIARY`. See [Where a Search Looks](/guide/searching#where-a-search-looks).
 - Example: `FIND "jwt auth tokens" IN backend/auth LIMIT 5 SINCE 2026-01-01`
 - Example: `FIND "database migrations" IN wing_core`
 

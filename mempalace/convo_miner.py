@@ -968,6 +968,13 @@ def _resolve_wing(convo_path: Path, wing: Optional[str]) -> str:
     return normalize_wing_name(convo_path.name)
 
 
+def _print_who_looks_in(wing: str, given: Optional[str], config) -> None:
+    """``wing_api`` is where the conversations of every project go when no wing is given."""
+    if wing == "wing_api" and not given and config.search_scope == "project":
+        print("  Every project shares this wing. A search that names no wing does not find them:")
+        print("  search with --wing wing_api, or mine them into the wing of a project with --wing.")
+
+
 def mine_convos(
     convo_dir: str,
     palace_path: str,
@@ -1199,7 +1206,7 @@ def _mine_convos_impl(
     cfg_min_chunk_size = explicit_min if explicit_min is not None else MIN_CHUNK_SIZE
 
     convo_path = Path(convo_dir).expanduser().resolve()
-    wing = _resolve_wing(convo_path, wing)
+    given, wing = wing, _resolve_wing(convo_path, wing)
 
     found = scan_convos(convo_dir, include_subagents=include_subagents)
     files = found if capture.keeps_subagents else _without_subagents(found)
@@ -1208,6 +1215,7 @@ def _mine_convos_impl(
     print("  MemPalace Mine -- Conversations")
     print(f"{'=' * 55}")
     print(f"  Wing:    {wing}")
+    _print_who_looks_in(wing, given, palace_config)
     print(f"  Source:  {convo_path}")
     limit_suffix = f" (limit: {limit} new)" if limit > 0 else ""
     print(f"  Files:   {len(files)}{limit_suffix}")

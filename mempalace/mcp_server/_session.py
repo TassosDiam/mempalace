@@ -759,6 +759,16 @@ def _sanitize_optional_name(value: str = None, field_name: str = "name") -> str:
     return sanitize_name(value, field_name)
 
 
+def _sanitize_wing_filter(value: str = None, field_name: str = "wing") -> str:
+    """Validate an optional wing filter. ``*`` is every wing, as no wing is, and a leading ``=``
+    leaves out the wing all projects share (see ``wing_aliases``)."""
+    value = (value or "").strip()
+    if value in ("", "*"):
+        return None
+    exact = "=" if value.startswith("=") else ""
+    return exact + sanitize_name(value[len(exact) :], field_name)
+
+
 # Bounds the whole stored source_file string (often an absolute path), so it is
 # Linux PATH_MAX rather than the 128-char wing/room NAME limit.
 _MAX_SOURCE_FILE_LENGTH = 4096

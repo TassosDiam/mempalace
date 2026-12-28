@@ -338,7 +338,12 @@ def _run_command():
         default=None,
         help="Storage backend to use for this search (default: config/env/detected/chroma)",
     )
-    p_search.add_argument("--wing", default=None, help="Limit to one project")
+    p_search.add_argument(
+        "--wing",
+        default=None,
+        help="Limit to one project (default: all; when Claude Code runs it, the project of the "
+        "folder, and '*' for all)",
+    )
     p_search.add_argument("--room", default=None, help="Limit to one room")
     p_search.add_argument("--results", type=int, default=5, help="Number of results")
     p_search.add_argument(
@@ -381,7 +386,11 @@ def _run_command():
 
     # wake-up
     p_wakeup = sub.add_parser("wake-up", help="Show L0 + L1 wake-up context (~600-900 tokens)")
-    p_wakeup.add_argument("--wing", default=None, help="Wake-up for a specific project/wing")
+    p_wakeup.add_argument(
+        "--wing",
+        default=None,
+        help="Wake-up for a specific project/wing (default: the project of the folder; '*' for all)",
+    )
 
     # split
     p_split = sub.add_parser(
@@ -703,7 +712,7 @@ def _run_command():
     p_migrate_wings.add_argument("--yes", action="store_true", help="Skip the confirmation prompt")
 
     p_hallways = sub.add_parser("hallways", help="List entity hallways (associative graph)")
-    p_hallways.add_argument("--wing", default=None, help="Filter to one wing")
+    p_hallways.add_argument("--wing", default=None, help="Filter to one wing ('*' for all)")
     p_hallways.add_argument("--limit", type=int, default=50, help="Max hallways to show")
     p_hallways.add_argument(
         "--prune-spellings",

@@ -21,6 +21,25 @@ mempalace search "pricing" --wing driftwood --room costs
 mempalace search "deploy process" --results 10
 ```
 
+## Where a Search Looks
+
+One palace holds all your projects. You search all of them at a terminal, unless you give `--wing`. An agent searches the project it works in:
+
+- **The MCP tools over stdio.** `mempalace_search`, `mempalace_list_drawers`, `mempalace_list_rooms`, `mempalace_list_hallways`, `mempalace_list_tunnels`, `mempalace_find_tunnels` and `mempalace_diary_read` look in the wings of the session's project when they are given no wing, or a blank one. `wing="*"` is every wing. The answer names the wings that were searched.
+- **Commands that Claude Code runs**, also those you type there with `!`: `mempalace search` and `mempalace hallways` do the same, and `--wing '*'` is every wing.
+- **`mempalace wake-up`**, whoever runs it, since its text goes into a prompt.
+
+A project can have more than one wing: that of the hooks (the folder of the main checkout, also from a worktree), that of the folder which is open, and the `wing:` of a `mempalace.yaml`. All of them are searched, and the results are ranked together. A diary entry with no wing goes to the first.
+
+- In a folder that is no project, such as one of downloads, a tool asks for a wing and lists those there are. The diary there is the agent's own, `wing_<agent>`.
+- `wing_api`, `wing_general` and the wings of the agents, such as `wing_claude`, are shared by all projects. A project in a folder named `api` does not read `wing_api`. An agent that asks for `api` gets both, as before.
+- `mempalace_check_duplicate` still compares with every wing. A match in another project comes without its text.
+- The knowledge graph and the events have no wings, so they are not divided by project.
+- An agent can still ask for another wing, or for all. This keeps projects from being mixed by accident; it is not an access control.
+- A client that connects to the URL of a shared server has no session there, so its calls search everything unless they name a wing.
+
+To search every wing by default, as older versions do, set `"search_scope": "all"` in `config.json`, or `MEMPALACE_SEARCH_SCOPE=all`.
+
 ## How Search Works
 
 1. Your query is embedded using the vector store's default model (`all-MiniLM-L6-v2` with the default ChromaDB backend).
@@ -106,7 +125,7 @@ For recent continuity, read a few diary rows directly using the name of the agen
 }
 ```
 
-Omitting the diary's `wing` reads across that agent's wings. `last_n` bounds stored rows, so a long diary entry may span multiple results.
+With no `wing` it reads the diary of the current project, and with `wing="*"` that of every project. `last_n` bounds stored rows, so a long diary entry may span multiple results.
 
 Expand retrieval only if the first result leaves the question unanswered. Search returns stored text; quote relevant passages verbatim, never summarize or paraphrase them. See the [Recall Protocol](https://github.com/MemPalace/mempalace/blob/develop/integrations/shared/recall-protocol.md#retrieve-only-the-context-you-need) for the shared workflow.
 
@@ -117,11 +136,12 @@ See [MCP Integration](/guide/mcp-integration) for setup.
 Instead of searching, you can load a compact context of your world:
 
 ```bash
-# Load identity + top memories (~600-900 tokens in typical use)
+# Load identity + top memories of this folder's project (~600-900 tokens in typical use)
 mempalace wake-up
 
-# Project-specific context
+# Of another project, or of all
 mempalace wake-up --wing driftwood
+mempalace wake-up --wing '*'
 ```
 
 This loads Layer 0 (identity) and Layer 1 (essential story) as bounded startup context before the first retrieval call.

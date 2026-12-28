@@ -65,7 +65,7 @@ def _print_search_results_bm25_only(
     print(f"{'=' * 60}")
     print(f'  Results for: "{query}"')
     if wing:
-        print(f"  Wing: {wing}")
+        print(f"  Wing: {wing.removeprefix('=')}")
     if room:
         print(f"  Room: {room}")
     print(f"{'=' * 60}\n")
@@ -333,7 +333,7 @@ def search(
     print(f"\n{'=' * 60}")
     print(f'  Results for: "{query}"')
     if wing:
-        print(f"  Wing: {wing}")
+        print(f"  Wing: {wing.removeprefix('=')}")
     if room:
         print(f"  Room: {room}")
     if since:

@@ -38,7 +38,10 @@ from .search_util import (
     _metric_for_collection,
     build_where_filter,
 )
+from .session_wings import SessionWings, wing_here
 from .timeutil import recency_key
+
+_ALL_WINGS = "--wing '*' shows those of every wing."
 
 
 def _get_collection(*args, **kwargs):
@@ -518,8 +521,16 @@ class Layer1:
         found = {i: (m or {}, d or "") for i, d, m in zip(full.ids, full.documents, full.metadatas)}
         return [found[i] for i in chosen if i in found]
 
+    def _where(self) -> str:
+        """The wings that were looked in, when the folder chose them."""
+        if not isinstance(self.wing, SessionWings):
+            return ""
+        return f" In the wings of this folder: {', '.join(self.wing.names)}. {_ALL_WINGS}"
+
     def generate(self) -> str:
         """Pull top drawers from the palace and format as compact L1 text."""
+        if self.wing == SessionWings() and os.path.isdir(self.palace_path):
+            return f"## L1 — This folder is in no project, so no memories are shown. {_ALL_WINGS}"
         # Both opens run on this thread, outside the read budget, so a broken
         # install (an ImportError while loading the backend) fails wake-up
         # here whatever the timing.
@@ -554,7 +565,7 @@ class Layer1:
             top = [(metas[i] or {}, docs[i] or "") for i in _top_moments(metas, self.MAX_DRAWERS)]
 
         if not top:
-            return "## L1 — No memories yet."
+            return f"## L1 — No memories yet.{self._where()}"
 
         # Group by room for readability
         by_room = defaultdict(list)
@@ -788,7 +799,8 @@ class MemoryStack:
         Typically ~600-900 tokens. Inject into system prompt or first message.
 
         Args:
-            wing: Optional wing filter for L1 (project-specific wake-up).
+            wing: Optional wing filter for L1 (project-specific wake-up), or the
+                ``SessionWings`` of a folder. None is every wing.
         """
         try:
             return self._wake_up(wing)
@@ -868,8 +880,10 @@ if __name__ == "__main__":
         print("layers.py -- 4-Layer Memory Stack")
         print()
         print("Usage:")
-        print("  python layers.py wake-up              Show L0 + L1")
-        print("  python layers.py wake-up --wing=NAME  Wake-up for a specific project")
+        print("  python layers.py wake-up              Show L0 + L1 of this folder's project")
+        print(
+            "  python layers.py wake-up --wing=NAME  Wake-up for a specific project, or '*' for all"
+        )
         print("  python layers.py recall --wing=NAME   On-demand L2 retrieval")
         print("  python layers.py search <query>       Deep L3 search")
         print("  python layers.py status               Show layer status")
@@ -895,7 +909,7 @@ if __name__ == "__main__":
 
     if cmd in ("wake-up", "wakeup"):
         wing = flags.get("wing")
-        text = stack.wake_up(wing=wing)
+        text = stack.wake_up(wing=wing_here(wing))
         tokens = len(text) // 4
         print(f"Wake-up text (~{tokens} tokens):")
         print("=" * 50)

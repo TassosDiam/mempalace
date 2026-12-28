@@ -82,11 +82,12 @@ The point of the stack is bounded startup context, not a fixed universal token c
 ### CLI
 
 ```bash
-# Wake-up context (L0 + L1)
+# Wake-up context (L0 + L1) of this folder's project
 mempalace wake-up
 
-# Project-specific wake-up
+# Of another project, or of all
 mempalace wake-up --wing driftwood
+mempalace wake-up --wing '*'
 ```
 
 ### Python API

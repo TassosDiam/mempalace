@@ -2215,13 +2215,14 @@ def _project_wing(raw, project_path: Path) -> str:
     build a small value whose text form is exponentially large.
     """
     from .config import normalize_wing_name, sanitize_name
+    from .project_config import wing_named
 
     try:
         return sanitize_name(raw, "wing")
     except ValueError:
         pass
     text = str(raw) if isinstance(raw, (str, int, float)) else ""
-    wing = normalize_wing_name(text) or normalize_wing_name(project_path.name) or "project"
+    wing = wing_named(raw) or normalize_wing_name(project_path.name) or "project"
     shown = ascii(text[:80]) if text else f"of type {type(raw).__name__}"
     print(f"  Invalid wing {shown} in project config: using {ascii(wing)}.", file=sys.stderr)
     return wing

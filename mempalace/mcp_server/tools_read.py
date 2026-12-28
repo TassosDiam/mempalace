@@ -430,7 +430,7 @@ def tool_status():
 
 PALACE_PROTOCOL = """IMPORTANT — MemPalace Memory Protocol:
 1. ON WAKE-UP: Call mempalace_status to load palace overview + AAAK spec.
-2. BEFORE RESPONDING about any person, project, or past event: verify with the tool that fits the question — mempalace_kg_query for known relationships or time-bound facts, mempalace_search for source text, or mempalace_diary_read for recent agent continuity. Use small search/diary limits and relevant known scopes. Stop when answered; search stored text or widen filters if recall is insufficient. Never guess.
+2. BEFORE RESPONDING about any person, project, or past event: verify with the tool that fits the question — mempalace_kg_query for known relationships or time-bound facts, mempalace_search for source text, or mempalace_diary_read for recent agent continuity. Use small search/diary limits and relevant known scopes. Stop when answered; search stored text or widen filters if recall is insufficient. An answer that names the wings it searched looked in no other: wing="*" searches every wing. Never guess.
 3. IF UNSURE about a fact (name, gender, age, relationship): say "let me check" and query the palace. Wrong is worse than slow.
 4. AFTER EACH SESSION: call mempalace_diary_write to record what happened, what you learned, what matters.
 5. WHEN A SINGLE-VALUED FACT CHANGES (model, employer, address): call mempalace_kg_supersede(subject, predicate, old, new) to replace it atomically at one boundary — do NOT hand-roll invalidate + add, which leaves the old and new values overlapping at the boundary. Use mempalace_kg_invalidate for a fact that simply ended, and mempalace_kg_add to add an independent (possibly concurrent) fact.
@@ -459,6 +459,13 @@ When WRITING AAAK: use entity codes, mark emotions, keep structure tight."""
 
 
 def tool_list_wings():
+    result = _list_wings()
+    if "unknown" in (result.get("wings") or {}):
+        result["note"] = 'unknown: drawers with no wing. Only a search with wing="*" finds them.'
+    return result
+
+
+def _list_wings():
     fast = _sqlite_taxonomy()
     if fast is not None:
         _total, wing_rooms = fast
@@ -500,7 +507,7 @@ def tool_list_wings():
 
 def tool_list_rooms(wing: str = None):
     try:
-        wing = _sanitize_optional_name(wing, "wing")
+        wing = _sanitize_wing_filter(wing)
     except ValueError as e:
         return {"error": str(e)}
     # A wing lists the rooms of every spelling its project was filed under.
@@ -625,7 +632,7 @@ def tool_search(
 ):
     limit = max(1, min(limit, _MAX_RESULTS))
     try:
-        wing = _sanitize_optional_name(wing, "wing")
+        wing = _sanitize_wing_filter(wing)
         room = _sanitize_optional_name(room, "room")
         source_file = _sanitize_optional_source_file(source_file)
     except ValueError as e:
@@ -869,8 +876,8 @@ def tool_traverse_graph(start_room: str, max_hops: int = 2):
 def tool_find_tunnels(wing_a: str = None, wing_b: str = None):
     """Find rooms that bridge two wings — the hallways connecting domains."""
     try:
-        wing_a = _sanitize_optional_name(wing_a, "wing_a")
-        wing_b = _sanitize_optional_name(wing_b, "wing_b")
+        wing_a = _sanitize_wing_filter(wing_a, "wing_a")
+        wing_b = _sanitize_wing_filter(wing_b, "wing_b")
     except ValueError as e:
         return {"error": str(e)}
     if _graph_sqlite_reader() is None:
@@ -969,7 +976,7 @@ def tool_create_tunnel(
 def tool_list_tunnels(wing: str = None):
     """List all explicit cross-wing tunnels, optionally filtered by wing."""
     try:
-        wing = _sanitize_optional_name(wing, "wing")
+        wing = _sanitize_wing_filter(wing)
     except ValueError as e:
         return {"error": str(e)}
     return list_tunnels(wing)
@@ -991,9 +998,11 @@ def tool_list_hallways(wing: str = None, limit: int = 100, offset: int = 0):
     that page is read from the store.
     """
     try:
-        wing = _sanitize_optional_name(wing, "wing")
+        wing = _sanitize_wing_filter(wing)
     except ValueError as e:
         return {"error": str(e)}
+    # Hallways match the name alone, so there is nothing for a leading "=" to leave out.
+    wing = wing and wing.removeprefix("=")
     page, total = list_hallways_page(wing, limit=limit, offset=offset)
     return {
         "hallways": page,

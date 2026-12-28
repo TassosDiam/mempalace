@@ -55,6 +55,7 @@ serves the cached text on every model step; there is no further I/O.
 - **Wing.** The wing `mempalace mine` files the project under: `wing:` from the
   workspace's `mempalace.yaml` (or `mempal.yaml`), else the directory name,
   lowercased with spaces and hyphens turned into underscores. Set `wing` to pin one.
+  In a folder that gives no wing, only `identity.txt` is shown.
 - **First model call.** DSH builds the prompt before the first step can wait on
   anything else, so the row holds that one assembly until the memory arrives,
   for at most `firstAssemblyBudgetMs` (default 10000 ms). A cold `wake-up`

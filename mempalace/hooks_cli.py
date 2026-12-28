@@ -41,6 +41,7 @@ from mempalace.config import MempalaceConfig, normalize_wing_name
 from mempalace.fsio import decode_source
 from mempalace.normalize import codex_response_message
 from mempalace.privacy import PRIVATE_MARKER, redact_private_text
+from mempalace.session_wings import is_home, project_folder, workstation_wing as _workstation_wing
 from mempalace.timeutil import utc_now_iso
 from mempalace.write_routing import (
     ResolvedWriteRoutingPolicy,
@@ -1596,26 +1597,14 @@ _ENCODED_PARENT_PREFIXES = (
     "Documents-",
 )
 
-# Git worktree parents that belong to the enclosing project, not to the
-# ephemeral worktree: Claude Code's own ``.claude/worktrees/`` plus the common
-# hand-rolled ``<project>/.worktrees/`` layout. Encoded forms are how the same
-# paths look once Claude Code flattens ``/`` and ``.`` to ``-``.
-_WORKTREE_CWD_MARKERS = ("/.claude/worktrees/", "/.worktrees/")
+# How the worktree folders of ``session_wings`` look once Claude Code flattens
+# ``/`` and ``.`` to ``-``.
 _WORKTREE_ENCODED_MARKERS = ("-claude-worktrees-", "--worktrees-")
 
 
 def _wing_slug(name: str) -> str:
     """The project wing for a directory name; ``sessions`` when nothing is left."""
     return normalize_wing_name(name) or "sessions"
-
-
-def _linked_worktree_project(cwd_norm: str) -> Optional[str]:
-    """The main checkout's directory when ``cwd_norm`` is in a linked git worktree,
-    else ``None`` (keep today's derivation)."""
-    from .git_worktree import linked_worktree
-
-    found = linked_worktree(cwd_norm)
-    return found and found[1]
 
 
 def _cwd_from_jsonl(transcript_path: str) -> Optional[str]:
@@ -1656,22 +1645,7 @@ def _cwd_from_jsonl(transcript_path: str) -> Optional[str]:
                 cwd_norm = cwd.replace("\\", "/").rstrip("/")
                 if not cwd_norm:
                     continue
-                # A cwd inside a linked git worktree belongs to the main
-                # checkout's project, wherever the worktree lives (T3 Code,
-                # Herdr, Conductor, `git worktree add ../repo-branch`), not
-                # to the ephemeral worktree directory -- otherwise every
-                # worktree spawns its own wing.
-                main_project = _linked_worktree_project(cwd_norm)
-                if main_project:
-                    return main_project
-                # Once the worktree folder is gone, fall back to collapsing
-                # "<project>/.claude/worktrees/<wt>" and
-                # "<project>/.worktrees/<wt>" by name.
-                for _wt_marker in _WORKTREE_CWD_MARKERS:
-                    if _wt_marker in cwd_norm:
-                        cwd_norm = cwd_norm.split(_wt_marker, 1)[0]
-                        break
-                return cwd_norm
+                return project_folder(cwd_norm)
     except OSError:
         pass
     return None
@@ -1688,15 +1662,6 @@ def _wing_from_jsonl_cwd(transcript_path: str) -> Optional[str]:
     return None
 
 
-def _workstation_wing() -> str:
-    """Wing for sessions started in the home directory, per machine."""
-    if sys.platform == "darwin":
-        return "mac_workstation"
-    if sys.platform.startswith("win"):
-        return "windows_workstation"
-    return "linux_workstation"
-
-
 def _project_wing(transcript_path: str) -> str:
     """The one wing a session files into: its diary and its transcript both.
 
@@ -1708,10 +1673,8 @@ def _project_wing(transcript_path: str) -> str:
     workstation wing.
     """
     cwd_norm = _cwd_from_jsonl(transcript_path)
-    if cwd_norm:
-        home = str(Path.home()).replace("\\", "/").rstrip("/")
-        if cwd_norm.lower() == home.lower():
-            return _workstation_wing()
+    if cwd_norm and is_home(cwd_norm):
+        return _workstation_wing()
     return _wing_from_transcript_path(transcript_path)
 
 
@@ -1917,7 +1880,10 @@ def hook_stop(data: dict, harness: str):
                 if transcript_path:
                     _ingest_transcript(transcript_path)
                 _maybe_auto_ingest()
-                reason = STOP_BLOCK_REASON + f" Write diary entry to wing={project_wing}."
+                reason = (
+                    f"{STOP_BLOCK_REASON} Write the diary entry and the drawers to "
+                    f"wing={project_wing}."
+                )
                 _output({"decision": "block", "reason": reason})
     else:
         _output({})

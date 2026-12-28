@@ -64,16 +64,20 @@ const MAX_READ_ATTEMPTS = 3
 
 /** What `Layer0.render` prints when ~/.mempalace/identity.txt does not exist. */
 const L0_PLACEHOLDER = '## L0 — IDENTITY\nNo identity configured. Create ~/.mempalace/identity.txt'
-/** Blocks `mempalace wake-up` prints in place of L1 when the palace cannot be read. */
-const L1_UNAVAILABLE = [/^## L1 — No palace found\b/, /^## Palace is busy\b/]
+/** Blocks `mempalace wake-up` prints in place of L1 when there is nothing to read. */
+const L1_UNAVAILABLE = [
+  /^## L1 — No palace found\b/,
+  /^## L1 — This folder is in no project\b/,
+  /^## Palace is busy\b/,
+]
 /** The line that opens a fence of stored words in `mempalace wake-up` output. */
 const FENCE_OPEN = /^<(stored-memory-[0-9a-f]{16})>$/
 
 /**
  * The memory in `mempalace wake-up` output, verbatim, or '' when there is none.
  *
- * Drops the CLI banner, the L0 placeholder, and an L1 block that only says the
- * palace could not be read. Those are CLI hints, and a section re-sent on every
+ * Drops the CLI banner, the L0 placeholder, and an L1 block that only says why
+ * there is no memory. Those are CLI hints, and a section re-sent on every
  * model step is the wrong place for them. Everything else is kept exactly.
  */
 export function parseWakeup(stdout) {
@@ -127,16 +131,17 @@ export function renderMemory(memory, wing, searchTool) {
  * How to reach the rest of the palace with the configured tool. The light
  * server's `palace_query` takes a PQL string, so it gets an exact query to copy;
  * the terms stay quoted because PQL reads an unquoted `key:value` as a filter.
+ * Every wing has to be asked for: without one a search looks in the project's.
  */
 export function searchInstruction(searchTool, wing) {
   if (/(^|__)palace_query$/.test(searchTool)) {
     const thisWing = wing === undefined ? '' : ` (or \`FIND "terms" IN ${wing} LIMIT 5\` for this wing only)`
     return (
       `search the full palace with \`${searchTool}\`, passing a PQL \`query\` such as ` +
-      `\`FIND "terms" LIMIT 5\` to search every wing${thisWing}`
+      `\`FIND "terms" IN * LIMIT 5\` to search every wing${thisWing}`
     )
   }
-  return `search the full palace with \`${searchTool}\` (leave out its \`wing\` argument to search every wing)`
+  return `search the full palace with \`${searchTool}\` (with \`wing: "*"\` to search every wing)`
 }
 
 /**

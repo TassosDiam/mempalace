@@ -61,6 +61,8 @@ _NOT_SEARCH_SETTINGS = {
     "MEMPALACE_PALACE",
     "MEMPALACE_PALACE_PATH",
     "MEMPAL_PALACE_PATH",
+    # The wings of a search with none: the server of the session adds them, with any hub.
+    "MEMPALACE_SEARCH_SCOPE",
     # Mining, graph building and backups only.
     "MEMPALACE_CONVO_CAPTURE",
     "MEMPALACE_CONVO_SPELLCHECK",

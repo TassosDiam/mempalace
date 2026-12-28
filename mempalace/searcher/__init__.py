@@ -62,6 +62,7 @@ from ..search_util import (
     _metric_scale_distance,
     build_where_filter,
     chroma_known_wings,
+    hybrid_rank as _hybrid_rank,
     palace_wing_aliases,
 )
 from ..stored_text import decode_record, encode_filter

@@ -105,9 +105,10 @@ does not impose a fixed token budget.
 
 - **Empty results.** An empty KG query or filtered search does not prove
   the palace has nothing on this. Try the appropriate text search or
-  check and widen the scope. If recall still finds nothing, state what
-  was checked; do not invent an answer to fill the gap. Offer to file
-  the new information.
+  check and widen the scope: an answer that names the wings it searched
+  looked only there, and `IN *` (or `wing: "*"`) searches every wing. If
+  recall still finds nothing, state what was checked; do not invent an
+  answer to fill the gap. Offer to file the new information.
 - **MCP unavailable / tool error.** Surface the error plainly and suggest
   the user verify the server (`mempalace status`, or re-run install).
   Do not silently fall back to guessing from model memory.

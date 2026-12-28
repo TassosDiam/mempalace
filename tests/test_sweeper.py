@@ -564,3 +564,31 @@ class TestSweptDrawersCarryTheirDirectory:
         sweep(str(transcript), str(tmp_path / "palace"))
 
         assert sorted(p.name for p in transcripts.iterdir()) == before
+
+
+class TestSweptWing:
+    """A drawer with no wing is found by a search of every wing alone."""
+
+    @pytest.mark.parametrize(
+        "cwd, wing", [("/srv/shop-site", "shop_site"), ("/srv/a/.worktrees/b", "a")]
+    )
+    def test_a_swept_drawer_is_where_the_hook_files(self, tmp_path, cwd, wing):
+        import chromadb
+
+        from mempalace.hooks_cli import _project_wing
+        from mempalace.sweeper import sweep
+
+        path, palace = tmp_path / "s.jsonl", str(tmp_path / "palace")
+        record = {
+            "type": "user",
+            "timestamp": "2026-04-18T10:00:05Z",
+            "sessionId": "abc",
+            "uuid": "u-1",
+            "cwd": cwd,
+            "message": {"role": "user", "content": "Where is the harbour lantern?"},
+        }
+        path.write_text(json.dumps(record) + "\n")
+        assert sweep(str(path), palace)["drawers_added"] == 1
+        client = chromadb.PersistentClient(path=palace)
+        (meta,) = client.get_collection("mempalace_drawers").get(include=["metadatas"])["metadatas"]
+        assert meta["wing"] == wing == _project_wing(str(path))

@@ -899,6 +899,7 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
             result = search_memories(
                 query,
                 palace_path=self._palace_path,
+                wing=self._own_wings(),
                 n_results=n,
             )
             hits = result.get("results", []) if isinstance(result, dict) else []
@@ -1332,6 +1333,9 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
                 except Exception:
                     identity = ""
             wing = str(self._config.get("wing") or "")
+            if not wing and MempalaceConfig().search_scope == "project":
+                self._wake_up_cache = identity
+                return
             with self._collection_lock:
                 col = self._collection
                 if col is None:
@@ -1351,6 +1355,15 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
             self._wake_up_cache = ""
         finally:
             self._wake_up_done.set()
+
+    def _own_wings(self):
+        """The wings a search that nobody asked for looks in: the configured one, else all that turns
+        are filed into. A turn goes by the words of its question and its answer together, so a
+        question alone does not tell which. None is every wing, also those of other agents."""
+        forced = self._config.get("wing")
+        if MempalaceConfig().search_scope != "project":
+            return None
+        return str(forced) if forced else [*self._wing_config, "wing_general"]
 
     def _classify_wing(self, text: str) -> str:
         # If the user pinned a default wing in config, honor it without running

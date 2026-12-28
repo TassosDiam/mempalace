@@ -42,6 +42,9 @@ test('parseWakeup drops CLI hints, never stored words that mention them', () => 
   const busy = 'Wake-up text (~9 tokens):\n=====\n## L0 — IDENTITY\nI am Atlas.\n\n## Palace is busy — another MemPalace process holds the write lock.\n'
   assert.equal(recall.parseWakeup(busy), '## L0 — IDENTITY\nI am Atlas.')
 
+  const nowhere = `${busy.split('## Palace')[0]}## L1 — This folder is in no project, so no memories are shown. --wing '*' shows those of every wing.\n`
+  assert.equal(recall.parseWakeup(nowhere), '## L0 — IDENTITY\nI am Atlas.')
+
   const quoted = WAKEUP.replace('chose the append-only', 'fixed "No palace found" being shown for a locked palace; chose the append-only')
   assert.match(recall.parseWakeup(quoted), /fixed "No palace found" being shown/)
 })
@@ -110,7 +113,7 @@ test('the first model call of a session waits for its memory and gets it', async
 
   assert.match(prompt, /^## MemPalace memory\n\nYour stored memory for wing `my_project`/)
   assert.match(prompt, /I am Atlas, working with Igor\./)
-  assert.match(prompt, /`mcp__mempalace__palace_query`, passing a PQL `query` such as `FIND "terms" LIMIT 5` to search every wing/)
+  assert.match(prompt, /`mcp__mempalace__palace_query`, passing a PQL `query` such as `FIND "terms" IN \* LIMIT 5` to search every wing/)
   assert.match(prompt, /`FIND "terms" IN my_project LIMIT 5` for this wing only/)
   assert.deepEqual(host.spawns[0].argv, ['/usr/local/bin/mempalace', 'wake-up', '--wing', 'my_project'])
 })
@@ -122,7 +125,7 @@ test('pointed at the full server, the memory section gives plain wing guidance i
   host.emit('agent/session-start', { agent, source: 'startup' })
 
   const prompt = render(await assemble())
-  assert.match(prompt, /`mcp__mempalace__mempalace_search` \(leave out its `wing` argument to search every wing\)/)
+  assert.match(prompt, /`mcp__mempalace__mempalace_search` \(with `wing: "\*"` to search every wing\)/)
   assert.doesNotMatch(prompt, /FIND/)
 })
 

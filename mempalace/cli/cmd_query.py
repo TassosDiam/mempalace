@@ -26,6 +26,62 @@ def cmd_search(args):
             f"{report['clean_length']} chars; searching for: {args.query}",
             file=sys.stderr,
         )
+    for wing in _wings_to_look_in(args, palace_path, "searched"):
+        args.wing = wing
+        _search_one_wing(args, palace_path)
+
+
+def _run_by_an_agent() -> bool:
+    """Claude Code sets CLAUDECODE for the commands it runs. Other agents say nothing."""
+    from .._env import env_str
+
+    return env_str("CLAUDECODE") is not None
+
+
+def _wings_to_look_in(args, palace_path, done: str, exact: bool = False) -> list:
+    """The wing filters of a command that takes ``--wing``, one after the other; None is every wing.
+
+    A command that an agent runs and that names no wing looks in those of the project of its folder,
+    and says so in its first line. ``exact``: the plain names, for what matches a wing by its name.
+    """
+    from ..session_wings import SessionWings, of_the_nearest_folder, wing_here
+
+    wings = wing_here(args.wing, scoped=_run_by_an_agent())
+    if not isinstance(wings, SessionWings):
+        return [wings]
+    stored = _stored_wings(args, palace_path)
+    if stored:
+        folder = ", ".join(wings.names)
+        wings = of_the_nearest_folder(stored)
+    if not wings.names:
+        names = [_shown_as("wing", name) for name in sorted(stored)]
+        more = f" and {len(names) - 50} more" if len(names) > 50 else ""
+        why = f"has nothing stored ({folder})" if stored and folder else "is in no project"
+        print(
+            f"mempalace: this folder {why}, so nothing was {done}. Name a wing with --wing, or "
+            f"--wing '*' for every wing. Wings: {', '.join(names[:50]) or 'none'}{more}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    shown = ", ".join(_shown_as("wing", name) for name in wings.names)
+    print(f"  Wings of this folder's project: {shown}. --wing '*' searches every wing.", flush=True)
+    return list(wings.names if exact else wings.filters())
+
+
+def _stored_wings(args, palace_path) -> frozenset:
+    """The names of the palace's wings, or none when they cannot be read."""
+    from ..palace import get_collection, resolve_backend_name
+    from ..search_util import chroma_known_wings, known_wings
+
+    try:
+        if resolve_backend_name(palace_path, explicit=_backend_arg(args)) == "chroma":
+            return chroma_known_wings(palace_path)
+        return known_wings(get_collection(palace_path, create=False, read_only=True))
+    except Exception:
+        return frozenset()
+
+
+def _search_one_wing(args, palace_path):
     if _search_args_forwardable(args) and _forward_search_to_hub(args, palace_path):
         return
 
@@ -54,11 +110,12 @@ def cmd_search(args):
 def cmd_wakeup(args):
     """Show L0 (identity) + L1 (essential story) — the wake-up context."""
     from ..layers import MemoryStack
+    from ..session_wings import wing_here
 
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
     stack = MemoryStack(palace_path=palace_path)
 
-    text = stack.wake_up(wing=args.wing)
+    text = stack.wake_up(wing=wing_here(args.wing))
     tokens = len(text) // 4
     print(f"Wake-up text (~{tokens} tokens):")
     print("=" * 50)
@@ -136,7 +193,7 @@ def cmd_hallways(args):
 
         col = get_collection(palace_path, create=False, read_only=True)
         wing_filter = getattr(args, "wing", None)
-        if wing_filter:
+        if wing_filter and wing_filter.strip() != "*":
             wings = [wing_filter]
         else:
             reader = sqlite_grouped_counts_reader(config)
@@ -179,7 +236,8 @@ def cmd_hallways(args):
             print("  Dry run. Re-run with --yes to remove them.")
         return
 
-    rows = list_hallways(getattr(args, "wing", None), config=config)
+    wings = _wings_to_look_in(args, palace_path, "listed", exact=True)
+    rows = [row for wing in wings for row in list_hallways(wing, config=config)]
     if not rows:
         print("No hallways yet -- they are built from drawer entities when you mine.")
         return
@@ -217,7 +275,6 @@ def _print_what_is_left_out(config) -> None:
     """``convo.capture``, and for each entry of ``exclude_projects`` how many files of sessions on
     this machine it keeps out. An entry is needed as long as there are any: without it the next
     mine stores them."""
-    from .._env import env_str
     from ..exclusion import ExcludeProjectsInvalid, files_by_folder
 
     print(f"\n  {config.convo_capture.line}")
@@ -232,8 +289,8 @@ def _print_what_is_left_out(config) -> None:
     files = _session_files()
     # A process takes longer to start than a few files to read.
     jobs = max(1, (os.cpu_count() or 2) // 2) if len(files) > 50 else 1
-    # What an agent reads goes to its provider, so it gets no name. Claude Code sets CLAUDECODE.
-    agent = env_str("CLAUDECODE") is not None
+    # What an agent reads goes to its provider, so it gets no name.
+    agent = _run_by_an_agent()
     names = [f"entry {n}" if agent else folder for n, folder in enumerate(folders, 1)]
     width = max(map(len, names))
     for name, count in zip(names, files_by_folder(folders, files, jobs)):

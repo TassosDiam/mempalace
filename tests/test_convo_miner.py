@@ -1830,3 +1830,25 @@ def test_mine_convos_classifies_each_exchange_chunk_independently(tmp_path, caps
         room == "logs" and "Deploying Metadata..." in doc and "drwxr-xr-x" in doc
         for _, room, doc in drawers
     )
+
+
+@pytest.mark.parametrize(
+    "folder, wing, scope, said",
+    [
+        (".claude/projects", None, "project", True),
+        (".claude/projects", "shop", "project", False),
+        (".claude/projects", "wing_api", "project", False),
+        (".claude/projects", None, "all", False),
+        ("talks", None, "project", False),
+    ],
+)
+def test_a_mine_of_every_project_says_where_a_search_does_not_look(
+    tmp_path, monkeypatch, capsys, folder, wing, scope, said
+):
+    monkeypatch.setenv("MEMPALACE_SEARCH_SCOPE", scope)
+    folder = tmp_path / folder
+    folder.mkdir(parents=True)
+    mine_convos(str(folder), str(tmp_path / "palace"), wing=wing, dry_run=True)
+    out = capsys.readouterr().out
+    assert ("A search that names no wing does not find them" in out) is said
+    assert ("--wing wing_api" in out) is said

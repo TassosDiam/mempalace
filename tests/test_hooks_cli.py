@@ -644,6 +644,22 @@ def test_stop_hook_diary_files_into_the_same_wing_as_the_transcript(tmp_path, mo
     assert diary_wing == hooks_cli._project_wing(str(transcript)) == hooks_cli._workstation_wing()
 
 
+def test_stop_hook_that_asks_the_agent_names_the_wing_for_the_drawers_too(tmp_path):
+    """Else it files them where a search of the project does not look."""
+    transcript = tmp_path / "t.jsonl"
+    lines = [{"message": {"role": "user", "content": f"msg {i}"}} for i in range(SAVE_INTERVAL)]
+    _write_transcript(transcript, [{"cwd": "/srv/shop-site", **line} for line in lines])
+    data = {"session_id": "test", "stop_hook_active": False, "transcript_path": str(transcript)}
+    with (
+        patch("mempalace.hooks_cli._ingest_transcript"),
+        patch("mempalace.hooks_cli._maybe_auto_ingest"),
+        patch("mempalace.config.MempalaceConfig.hook_silent_save", False),
+    ):
+        result = _capture_hook_output(hook_stop, data, state_dir=tmp_path)
+    assert result["decision"] == "block"
+    assert "the diary entry and the drawers to wing=shop_site." in result["reason"]
+
+
 def test_stop_hook_tracks_save_point(tmp_path):
     transcript = tmp_path / "t.jsonl"
     _write_transcript(

@@ -401,6 +401,10 @@ def sweep(
     # ``sync`` looks the drawer up by that path, so an identity read from any
     # other directory would answer for something the drawer never names.
     source_dir_ino = source_directory_identity(source_file)
+    # Where the hooks file this session, so a search of its project finds both.
+    from .hooks_cli import _project_wing
+
+    wing = _project_wing(jsonl_path)
 
     for rec in records:
         sid = rec["session_id"]
@@ -427,6 +431,7 @@ def sweep(
             "timestamp": rec["timestamp"],
             "message_uuid": rec["uuid"],
             "role": rec["role"],
+            "wing": wing,
             "source_file": source_file,
             "filed_at": utc_now_iso(),
             "ingest_mode": "sweep",

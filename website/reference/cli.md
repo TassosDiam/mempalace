@@ -88,7 +88,7 @@ mempalace search "query" --results 10
 | Option | Default | Description |
 |--------|---------|-------------|
 | `"query"` | — | What to search for |
-| `--wing` | all | Filter by wing |
+| `--wing` | all | Filter by wing. When Claude Code runs the command, the default is the project of the folder and `'*'` is every wing, see [Where a Search Looks](/guide/searching#where-a-search-looks) |
 | `--room` | all | Filter by room |
 | `--results` | `5` | Number of results |
 
@@ -117,11 +117,12 @@ Show L0 + L1 wake-up context (~600–900 tokens).
 ```bash
 mempalace wake-up
 mempalace wake-up --wing driftwood
+mempalace wake-up --wing '*'
 ```
 
 | Option | Description |
 |--------|-------------|
-| `--wing` | Project-specific wake-up |
+| `--wing` | Wake up on this wing. The default is the project of the folder, and `'*'` is every wing. In no project it shows the identity alone |
 
 ## `mempalace compress`
 

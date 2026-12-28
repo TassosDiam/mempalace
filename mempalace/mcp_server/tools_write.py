@@ -1572,7 +1572,7 @@ def tool_list_drawers(
     include_content = bool(include_content)
 
     try:
-        wing = _sanitize_optional_name(wing, "wing")
+        wing = _sanitize_wing_filter(wing)
         room = _sanitize_optional_name(room, "room")
         since_dt = parse_date_bound(since, "since")
         before_dt = parse_date_bound(before, "before")

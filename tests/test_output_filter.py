@@ -599,6 +599,7 @@ _LIST = "a list"
 _WAL = "for the WAL, which has a gate of its own"
 _SHOWN = "after the filter"
 CUTS = {
+    "cli/cmd_query.py": {"names[:50]": _SHOWN},
     "cli/cmd_tunnels.py": {"plan['tunnels'][:30]": _LIST},
     "cli/cmd_wings.py": {"list(plan_targets(plan).items())[:25]": _LIST},
     "closet_llm.py": {
@@ -648,6 +649,11 @@ CUTS = {
     "searcher/media_search.py": {"candidates[:n_results]": _LIST},
     "searcher/query.py": {"scored[:pre_enrichment_limit]": _LIST},
     "searcher/ranking.py": {"ids[:document_count]": _LIST},
+    "session_scope.py": {
+        "content[:at]": _LIST,
+        "names[:_NAMED]": _LIST,
+        "part['drawers'][:missing]": _LIST,
+    },
     "searcher/sqlite_bm25.py": {
         "_fold_copies_across_sources(candidates,"
         " _search_hit_source, _search_hit_ref)[:n_results]": _LIST,
@@ -685,6 +691,7 @@ def test_no_new_cut_of_stored_text():
     files = [*root.glob("mcp_server/tools_*.py"), *root.glob("searcher/*.py")]
     files += [root / "palace_graph.py", root / "mcp_light_server.py", *root.glob("cli/*.py")]
     files += [root / f"{name}.py" for name in ("layers", "exporter", "rooms", "closet_llm")]
+    files += [root / "session_scope.py"]
     files += [root / "kg_normalize.py", root / "integrations" / "hermes" / "__init__.py"]
     listed = {f: set(cuts) for f, cuts in CUTS.items()}
     found = {}

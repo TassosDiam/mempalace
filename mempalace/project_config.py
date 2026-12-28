@@ -6,7 +6,7 @@ and the miner pulls in the storage backends.
 
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 # Project config filenames, in resolution order. The first regular
 # file wins; ``mempal.*`` is the legacy name. ``mempalace init`` writes the
@@ -27,6 +27,53 @@ ENTITIES_FILENAME = "entities.json"
 MEMPALACE_PROJECT_FILES = PROJECT_CONFIG_FILENAMES + (ENTITIES_FILENAME,)
 
 
+# Larger than any real one. The file can come with a downloaded repository, and a session reads it as
+# it starts.
+_WING_READ_MAX = 64 * 1024
+
+
+def _configs_in(folder: Path) -> list:
+    return [folder / name for name in PROJECT_CONFIG_FILENAMES if (folder / name).is_file()]
+
+
+def wing_named(raw) -> Optional[str]:
+    """The wing that ``raw``, the ``wing:`` of a config, is filed as: the name as written when it is
+    a valid one, else its slug. None when nothing of it can be used."""
+    from .config import normalize_wing_name, sanitize_name
+
+    try:
+        return sanitize_name(raw, "wing")
+    except ValueError:
+        # Only scalars, because yaml aliases can build a small value whose text is exponentially large.
+        return normalize_wing_name(str(raw)) or None if isinstance(raw, (str, int, float)) else None
+
+
+def configured_wing(folder) -> Tuple[bool, Optional[str]]:
+    """Whether ``folder`` has a project config, and the wing it names. A config that cannot be read,
+    or is no mapping, names none; nothing is raised or printed."""
+    try:
+        found = _configs_in(Path(folder))
+        if not found:
+            return False, None
+        with open(found[0], "rb") as f:
+            text = f.read(_WING_READ_MAX + 1)
+        return True, None if len(text) > _WING_READ_MAX else wing_named(_top_level_wing(text))
+    except Exception:  # noqa: BLE001 - the file is anybody's, and yaml has many ways to refuse one
+        return True, None
+
+
+def _top_level_wing(text: bytes):
+    import yaml
+
+    # Composed, not loaded: merge keys can make a small file take forever to load.
+    root = yaml.compose(text, Loader=yaml.SafeLoader)
+    raw = None
+    for key, value in root.value if isinstance(root, yaml.MappingNode) else ():
+        if isinstance(key, yaml.ScalarNode) and key.value == "wing":
+            raw = value if isinstance(value, yaml.ScalarNode) else None
+    return None if raw is None else yaml.constructor.SafeConstructor().construct_object(raw)
+
+
 def find_project_config(project_dir) -> Optional[Path]:
     """Return the project config file for ``project_dir``, or None.
 
@@ -38,11 +85,7 @@ def find_project_config(project_dir) -> Optional[Path]:
     file does not go silently unread.
     """
     resolved_project_dir = Path(project_dir).expanduser().resolve()
-    found = [
-        resolved_project_dir / name
-        for name in PROJECT_CONFIG_FILENAMES
-        if (resolved_project_dir / name).is_file()
-    ]
+    found = _configs_in(resolved_project_dir)
     if not found:
         return None
     if len(found) > 1:

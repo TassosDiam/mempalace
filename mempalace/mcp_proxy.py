@@ -37,7 +37,7 @@ from .hub_client import (
     search_settings_overridden,
     sent_nothing,
 )
-from .mcp_session import refusal
+from .mcp_session import refusal, scoped
 from .output_filter import answer
 from .stored_text import dumps_client
 from .update_awareness import cached_update_status, schedule_update_check
@@ -319,6 +319,10 @@ def _route(request: dict, palace_path, local: _LocalServer, backend=None):
     refused = refusal(request)
     if refused is not None:
         return refused
+    return scoped(request, lambda call: _send(call, palace_path, local, backend))
+
+
+def _send(request: dict, palace_path, local: _LocalServer, backend=None):
     if _search_stays_local(request, backend):
         # The hub is fine; this one search just runs with this session's settings.
         try:

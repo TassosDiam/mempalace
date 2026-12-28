@@ -333,6 +333,15 @@ def _utc_local_zone(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _search_every_wing(monkeypatch):
+    """The folder the suite runs in is a project too, and a call with no wing would look only there.
+
+    Tests of a session in a project take this away again.
+    """
+    monkeypatch.setenv("MEMPALACE_SEARCH_SCOPE", "all")
+
+
+@pytest.fixture(autouse=True)
 def _reset_mcp_cache(monkeypatch):
     """Reset cached MCP state between tests without importing mcp_server.
 

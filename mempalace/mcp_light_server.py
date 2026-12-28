@@ -44,7 +44,7 @@ from .hub_client import (  # noqa: E402
     sent_nothing,
     tool_result,
 )
-from .mcp_session import refuse_tool  # noqa: E402
+from .mcp_session import refuse_tool, scoped  # noqa: E402
 from .output_filter import answer  # noqa: E402
 from .query_parser import (  # noqa: E402
     QueryParseError,
@@ -1153,6 +1153,8 @@ def _rewrite_tools_call_for_hub(request: Dict[str, Any], *, read_lock=nullcontex
 
 
 def _filter_taxonomy_payload(payload: Dict[str, Any], wing: str) -> Dict[str, Any]:
+    if wing.strip() == "*":
+        return payload
     tax = payload.get("taxonomy") if isinstance(payload.get("taxonomy"), dict) else {}
     if wing in tax:
         return {"taxonomy": {wing: tax.get(wing, {})}}
@@ -1387,8 +1389,8 @@ class _LightHubProxy:
             error = {"code": -32602, "message": message}
             refusal = {"jsonrpc": "2.0", "id": request.get("id"), "error": error}
             return forwarded, taxonomy_wing, refusal
-        resp = self._forward(forwarded)
-        return forwarded, taxonomy_wing, resp
+        # After the names of the wings are matched: the wing of the session's project is exact.
+        return forwarded, taxonomy_wing, scoped(forwarded, self._forward)
 
     def handle(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Answer one request. The hub can be older than the filter, or have it off."""
@@ -1403,7 +1405,7 @@ class _LightHubProxy:
             }
         method = request.get("method") or ""
         if method != "tools/call":
-            return handle_light_request(request)
+            return scoped(request, handle_light_request)
 
         params = request.get("params") or {}
         if not isinstance(params, dict) or "name" not in params:
@@ -1511,7 +1513,7 @@ class _LightHubProxy:
 
 def dispatch_light_stdio_request(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Translate palace_* calls and dispatch them through the stdio transport."""
-    return _dispatch_light_request(request, _dispatch_light_stdio_tool)
+    return scoped(request, lambda call: _dispatch_light_request(call, _dispatch_light_stdio_tool))
 
 
 def _dispatch_light_stdio_tool(request):

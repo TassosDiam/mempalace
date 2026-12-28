@@ -84,6 +84,17 @@ def canonical_wing(value: str, field_name: str = "wing") -> str:
 # Where a session started in the home directory files (see hooks_cli).
 WORKSTATION_WINGS = frozenset({"mac_workstation", "windows_workstation", "linux_workstation"})
 
+# Wings that hold text of every project: ``wing_api`` the conversations of a mine of a tool's whole
+# folder, ``wing_general`` what nothing classified, ``wing_<agent>`` the diary of an agent that gave
+# no wing. To ``wing_aliases`` each is also the old spelling of a project with that name.
+SHARED_WINGS = frozenset(
+    f"wing_{name}"
+    for name in (
+        "api general antigravity claude claude_code codex cursor cursor_ide devin dsh gemini hermes "
+        "openclaw"
+    ).split()
+)
+
 
 def _cursor_wing_slug(name: str) -> str:
     """The slug the Cursor hooks used before 3.10: every byte outside
@@ -107,7 +118,21 @@ def wing_aliases(wing: str, known=()) -> list:
     Cursor rule applied to both, and the old home diary wing for a
     workstation wing. ``known`` (the palace's wing names) adds every stored
     wing whose name slugs to the same thing. The name as given comes first.
+
+    ``=<name>`` leaves out ``wing_<name>`` and its spellings. The server of a
+    session asks so for the project it is in when that wing is one of
+    ``SHARED_WINGS``.
+
+    ``wing`` can also be the ``SessionWings`` of a folder, for all its names,
+    or a list of names that are to be matched as they are.
     """
+    if not isinstance(wing, str):
+        if not hasattr(wing, "filters"):
+            return list(wing)
+        return list(dict.fromkeys(n for w in wing.filters() for n in wing_aliases(w, known)))
+    if wing.startswith("="):
+        shared = "wing_" + normalize_wing_name(wing[1:]).removeprefix("wing_")
+        return [n for n in wing_aliases(wing[1:], known) if normalize_wing_name(n) != shared]
     bare = wing[len("wing_") :] if wing.startswith("wing_") else wing
     slug = normalize_wing_name(bare)
     hyphens = slug.replace("_", "-")
@@ -1005,6 +1030,19 @@ class MempalaceConfig:
         if self._file_config_state in ("unread", "unparsed"):
             raise ExcludeProjectsInvalid("config.json cannot be read, nor exclude_projects in it")
         return ExcludedProjects.from_setting(self._file_config.get("exclude_projects", []))
+
+    @property
+    def search_scope(self) -> str:
+        """Where a session looks when it names no wing: ``"project"``, the wings of the project it
+        is in, or ``"all"``. ``MEMPALACE_SEARCH_SCOPE`` wins over ``search_scope`` in config.json.
+        A value that is neither looks in less, not more, with one warning.
+        """
+        source, scope = "MEMPALACE_SEARCH_SCOPE", env_str("MEMPALACE_SEARCH_SCOPE")
+        if scope is None:
+            source, scope = "search_scope", self._file_config.get("search_scope")
+        if scope not in (None, "project", "all"):
+            _warn_unknown_once(source, scope, '"project" or "all"; only the project is searched')
+        return "all" if scope == "all" else "project"
 
     @property
     def convo_capture(self) -> Capture:

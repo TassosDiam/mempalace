@@ -1275,3 +1275,73 @@ def test_l1_story_reads_the_newest_drawers(integration_module):
 
     story = integration_module._l1_story_from_collection(_Col(), wing="w")
     assert "A memory filed through the provider's own client." in story
+
+
+# ── The wings it reads by itself ─────────────────────────────────────────
+
+
+@pytest.fixture
+def hermes(provider, palace_path, tmp_dir, monkeypatch):
+    """A provider on a palace that it shares with the projects of another agent."""
+    from mempalace.palace import get_collection
+
+    monkeypatch.delenv("MEMPALACE_SEARCH_SCOPE", raising=False)
+    said = {
+        "wing_code": "moved",
+        "wing_general": "painted",
+        "code": "sold",
+        "shop_site": "lost",
+        "wing_shop_site": "found",
+    }
+    get_collection(palace_path).add(
+        ids=list(said),
+        documents=[f"The harbour lantern was {word}." for word in said.values()],
+        metadatas=[{"wing": w, "room": "r", "filed_at": "2026-10-01"} for w in said],
+    )
+    wings = {"wings": {"wing_code": {"keywords": ["deploy"]}}}
+    (Path(palace_path).parent / "wing_config.json").write_text(json.dumps(wings))
+
+    def start(**config):
+        (Path(tmp_dir) / "mempalace.json").write_text(
+            json.dumps({"palace_path": palace_path, "n_prefetch": 20, **config})
+        )
+        provider.initialize("s1", hermes_home=str(tmp_dir))
+        provider._wake_up_done.wait(timeout=10)
+        return provider
+
+    yield start
+    provider.shutdown()
+
+
+def _lantern(text):
+    return {w for w in ("moved", "painted", "sold", "lost", "found") if f"was {w}." in text}
+
+
+def test_prefetch_searches_the_wings_hermes_files_into(hermes):
+    """A turn goes by the words of the question and of the answer, so the next question alone does
+    not say where it is; the projects of other agents are not asked for."""
+    assert _lantern(hermes().prefetch("the harbour lantern")) == {"moved", "painted"}
+
+
+def test_prefetch_with_a_wing_of_its_own(hermes):
+    found = _lantern(hermes(wing="shop_site").prefetch("the harbour lantern"))
+    assert found == {"lost", "found"}  # in both spellings, as the wake-up text
+
+
+def test_wake_up_is_only_the_identity_without_a_wing_of_its_own(hermes, monkeypatch, tmp_path):
+    identity = tmp_path / "identity.txt"
+    identity.write_text("I am Atlas.")
+    text = hermes(identity_path=str(identity))._wake_up_cache
+    assert text.strip() == "I am Atlas."
+
+
+def test_wake_up_with_a_wing_of_its_own(hermes):
+    assert _lantern(hermes(wing="shop_site")._wake_up_cache) == {"lost", "found"}
+
+
+def test_hermes_with_the_setting_on_all(hermes, monkeypatch):
+    monkeypatch.setenv("MEMPALACE_SEARCH_SCOPE", "all")
+    every = {"moved", "painted", "sold", "lost", "found"}
+    started = hermes()
+    assert _lantern(started.prefetch("the harbour lantern")) == every
+    assert _lantern(started._wake_up_cache) == every

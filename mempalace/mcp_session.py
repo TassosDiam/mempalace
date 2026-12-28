@@ -3,25 +3,32 @@ mcp_session.py — The agent session an MCP server over stdio belongs to.
 
 Each session starts a server of its own, in the folder of its project. The storage behind it can be
 one hub or daemon for all of them, which cannot tell them apart, so what depends on the session is
-decided here, before a hub hears of the call: in a session of a project in ``exclude_projects``
-every tool that writes is refused. The tools that read work.
+decided here, before a hub hears of the call:
+
+* in a session of a project in ``exclude_projects`` every tool that writes is refused. The tools
+  that read work.
+* a tool that reads and is given no wing looks in the wings of the session's project
+  (:mod:`mempalace.session_scope`).
 
 A client connected straight to the URL of a hub has no such server, and is not checked.
 
 Public:
     refusal(request) -> dict | None
     refuse_tool(req_id, name) -> dict | None
+    scoped(request, send) -> dict | None
 """
 
 from __future__ import annotations
 
 import os
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from ._env import env_str
 from .config import MempalaceConfig
 from .exclusion import ExcludeProjectsInvalid
 from .git_worktree import in_main_checkout
+from .session_scope import Scope
+from .session_wings import of_this_process
 from .tool_capabilities import MUTATING_TOOLS, TOOL_CAPABILITIES
 
 EXCLUDED_PROJECT_ERROR_CODE = -32006
@@ -44,6 +51,7 @@ def _session_folders() -> Tuple[str, ...]:
 
 # Taken once, when the session begins: its folder can be renamed under it.
 _FOLDERS = _session_folders()
+_SCOPE = Scope(of_this_process())
 
 
 def _why_not_stored() -> Optional[str]:
@@ -86,3 +94,9 @@ def refusal(request) -> Optional[dict]:
     params = request.get("params")
     name = params.get("name") if isinstance(params, dict) else None
     return refuse_tool(request.get("id"), name) if isinstance(name, str) else None
+
+
+def scoped(request, send: Callable[[dict], Optional[dict]]) -> Optional[dict]:
+    """What ``send`` answers to a request that was not refused, where one with no wing is about the
+    wings of this session's project. ``send`` can be called more than once, or not at all."""
+    return _SCOPE.run(request, send)

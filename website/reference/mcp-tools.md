@@ -44,7 +44,7 @@ List rooms within a wing (or all rooms if no wing given).
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `wing` | string | No | Wing to list rooms for |
+| `wing` | string | No | Wing to list rooms for (default: the project's wings; `"*"` is every wing) |
 
 **Returns:** `{ wing, rooms: { "room_name": count } }`
 
@@ -68,7 +68,7 @@ Semantic search. Returns verbatim drawer content with similarity scores.
 |-----------|------|----------|-------------|
 | `query` | string | **Yes** | What to search for |
 | `limit` | integer | No | Max results (default: 5) |
-| `wing` | string | No | Filter by wing |
+| `wing` | string | No | Filter by wing (default: the project's wings; `"*"` is every wing, see [Where a Search Looks](/guide/searching#where-a-search-looks)) |
 | `room` | string | No | Filter by room |
 | `source_file` | string | No | Only the file with exactly this stored path. A basename does not match |
 | `source_of_drawer` | string | No | Only the file that this drawer came from: the `drawer_id` of a result. Not together with `source_file` |
@@ -113,7 +113,7 @@ Check if content already exists in the palace before filing.
 | `content` | string | **Yes** | Content to check |
 | `threshold` | number | No | Similarity threshold 0–1 (default: 0.85–0.87) |
 
-**Returns:** `{ is_duplicate, matches: [{ id, wing, room, similarity, content }] }`
+**Returns:** `{ is_duplicate, matches: [{ id, wing, room, similarity, content }] }`. A match in another project has no `content`.
 
 ---
 
@@ -290,7 +290,7 @@ List drawers with pagination. Optional wing/room filter. Returns IDs, wings, roo
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `wing` | string | No | Filter by wing |
+| `wing` | string | No | Filter by wing (default: the project's wings; `"*"` is every wing) |
 | `room` | string | No | Filter by room |
 | `limit` | integer | No | Max results per page (default 20, max 100) |
 | `offset` | integer | No | Offset for pagination (default 0) |
@@ -422,7 +422,7 @@ Find rooms that bridge two wings.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `wing_a` | string | No | First wing |
+| `wing_a` | string | No | First wing. With neither, the tunnels of the project; `"*"` is every wing |
 | `wing_b` | string | No | Second wing |
 
 **Returns:** `[{ room, wings, halls, count, recent }]`
@@ -463,7 +463,7 @@ List all explicit cross-wing tunnels. Optionally filter by wing.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `wing` | string | No | Filter tunnels by wing (source or target) |
+| `wing` | string | No | Filter tunnels by wing (source or target; default: the project's wings; `"*"` is every wing) |
 
 **Returns:** `{ tunnels: [...], count }`
 
@@ -487,7 +487,7 @@ List within-wing hallway records (entity-to-entity co-occurrence links built at 
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `wing` | string | No | Filter hallways by wing |
+| `wing` | string | No | Filter hallways by wing (default: the project's wings; `"*"` is every wing) |
 
 **Returns:** `[ { id, wing, entity_a, entity_b, co_occurrence_count, rooms, ... }, ... ]`
 
@@ -529,6 +529,7 @@ Write to your personal agent diary.
 | `agent_name` | string | **Yes** | Your name — each agent gets its own wing |
 | `entry` | string | **Yes** | Diary entry (in AAAK format recommended) |
 | `topic` | string | No | Topic tag (default: "general") |
+| `wing` | string | No | Wing of the entry (default: that of the project; in no project, `wing_<agent_name>`) |
 
 **Returns:** `{ success, entry_id, agent, topic, timestamp }`
 
@@ -542,6 +543,7 @@ Read recent diary entries.
 |-----------|------|----------|-------------|
 | `agent_name` | string | **Yes** | Your name |
 | `last_n` | integer | No | Number of recent entries (default: 10) |
+| `wing` | string | No | Wing to read (default: the project's wings; `"*"` is every wing) |
 
 **Returns:** `{ agent, entries: [{ date, timestamp, topic, content }], total, showing }`
 

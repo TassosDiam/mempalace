@@ -13,9 +13,10 @@ or implicit filters:
 ## 2. Determine Wing/Room Filters
 
 Use a wing and/or room filter when its name is known and relevant to the
-question. If unsure, omit filters to search globally, or discover the taxonomy
-first. An empty scoped search is a reason to check or widen the scope, not
-proof that the memory does not exist.
+question. With no wing, a search looks in the wings of the current project, and
+the answer names them. Use wing="*" to search every wing, or discover the
+taxonomy first. An empty scoped search is a reason to check or widen the scope,
+not proof that the memory does not exist.
 
 ## 3. Use MCP Tools (Preferred)
 
@@ -33,8 +34,8 @@ Follow the shared [recall protocol's query guide](https://github.com/MemPalace/m
   specific drawer if you need its complete content, including a logical
   drawer split into chunks.
 - mempalace_diary_read(agent_name, last_n, wing) -- Start here for recent
-  agent continuity or a handover. Use a small last_n such as 3 and a relevant
-  wing if known; omitting wing reads across this agent's wings. Results are
+  agent continuity or a handover. Use a small last_n such as 3. With no wing it
+  reads the diary of the current project; wing="*" reads all. Results are
   newest first and may be chunks of longer entries, not complete sessions.
   For older or topic-specific context, use search.
 
@@ -61,6 +62,9 @@ Use discovery tools when scope or navigation needs clarification:
 If MCP tools are not available, fall back to the CLI:
 
     mempalace search "query" [--wing X] [--room Y]
+
+With no --wing it looks in the project of the current folder when Claude Code
+runs it. --wing '*' searches every wing.
 
 ## 5. Present Results
 

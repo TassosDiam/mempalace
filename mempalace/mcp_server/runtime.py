@@ -88,16 +88,22 @@ def _route_stdio_request(request: dict):
     mutating call that failed mid-flight must NOT be replayed locally (the
     hub may still be executing it), so it surfaces as a JSON-RPC error.
 
-    A write in a session of a project in ``exclude_projects`` goes to neither.
+    A write in a session of a project in ``exclude_projects`` goes to neither, and a call that names
+    no wing is about the wings of the session's project.
     """
-    import urllib.error
-
-    from ..hub_client import FORWARD_ERRORS, proxy_error_response, sent_nothing
-    from ..mcp_session import refusal
+    from ..mcp_session import refusal, scoped
 
     refused = refusal(request)
     if refused is not None:
         return refused
+    return scoped(request, _send_stdio_request)
+
+
+def _send_stdio_request(request: dict):
+    import urllib.error
+
+    from ..hub_client import FORWARD_ERRORS, proxy_error_response, sent_nothing
+
     hub = _hub_proxy_target()
     if hub is None:
         return handle_request(request)
