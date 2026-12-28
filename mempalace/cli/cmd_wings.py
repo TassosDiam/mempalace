@@ -19,6 +19,7 @@ def cmd_wings(args):
     if action != "split":
         print("usage: mempalace wings split --wing WING [--yes]")
         sys.exit(2)
+    _check_shown()
     palace_path = (
         os.path.expanduser(args.palace)
         if getattr(args, "palace", None)
@@ -46,7 +47,8 @@ def cmd_wings(args):
         print("  Targets:")
         for target, n in list(plan_targets(plan).items())[:25]:
             hows = {p["how"] for p in projects.values() if p["target"] == target}
-            print(f"    {target:<32} {n:>7}  ({', '.join(sorted(hows))})")
+            shown = _shown_as("wing", target)
+            print(f"    {shown:<32} {n:>7}  ({', '.join(sorted(hows))})")
         if len(plan_targets(plan)) > 25:
             print(f"    ... {len(plan_targets(plan)) - 25} more targets in the plan file")
 
@@ -78,7 +80,7 @@ def cmd_wings(args):
         )
         sys.exit(1)
     except ValueError as exc:
-        print(f"  Plan at {split_plan_path(config, wing)} is invalid: {exc}")
+        print(f"  Plan at {split_plan_path(config, wing)} is invalid: {_error_text(exc)}")
         sys.exit(1)
     report(plan)
     from ..backends import CollectionNotInitializedError
@@ -104,7 +106,7 @@ def cmd_wings(args):
             try:
                 assert_split_pending_matches_plan(config, wing, plan)
             except ValueError as exc:
-                print(f"  {exc}")
+                print(f"  {_error_text(exc)}")
                 sys.exit(1)
             print("  Resuming an interrupted split: finishing drawers, closets and hallways.")
         else:

@@ -31,6 +31,7 @@ def cmd_audit(args):
         print("  Run `mempalace mine <dir>` first, or pass --palace <path>.")
         sys.exit(1)
 
+    report = _shown(report)
     if as_json:
         print(audit_to_json(report))
     else:

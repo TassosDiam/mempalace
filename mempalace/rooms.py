@@ -42,6 +42,7 @@ from .fsio import atomic_write_json
 from .llm_client import parse_json_reply
 from .maintenance_paths import wing_artifact_path
 from .metadata_types import is_bookkeeping
+from .redact_gates import output_excerpt, output_value
 from .timeutil import utc_now_iso
 
 ROOM_SET_SCHEMA_VERSION = 1
@@ -193,7 +194,7 @@ def _iter_wing_rows(col, wing: str, include: list[str]) -> Iterable[dict]:
 
 
 def sample_drawers(col, wing: str, n: int = DEFAULT_SAMPLE_SIZE, seed: int = 0) -> list[dict]:
-    """A reproducible random sample of ``n`` drawers, each with an excerpt.
+    """A reproducible random sample of ``n`` drawers, each with an excerpt without its secrets.
 
     Two passes: ids and rooms first (cheap), then documents only for the
     sampled ids, so a 124k-drawer wing never loads its text to pick 60.
@@ -214,7 +215,7 @@ def sample_drawers(col, wing: str, n: int = DEFAULT_SAMPLE_SIZE, seed: int = 0) 
             {
                 "id": r["id"],
                 "room": r["metadata"].get("room", ""),
-                "excerpt": text[:_SAMPLE_CHARS],
+                "excerpt": output_excerpt(text, _SAMPLE_CHARS, end=""),
             }
         )
     return out
@@ -236,7 +237,14 @@ _PROPOSE_SYSTEM = (
 )
 
 
+def _for_model(wing: str, value):
+    """The wing's name and ``value`` as a prompt may hold them: with their secrets hidden."""
+    shown = output_value({"wing": wing, "value": value})
+    return shown["wing"], shown["value"]
+
+
 def _propose_user_prompt(wing: str, samples: list[dict], max_rooms: int) -> str:
+    wing, samples = _for_model(wing, samples)
     lines = [
         f"Wing: {wing}",
         f"Propose between 4 and {max_rooms} rooms.",
@@ -275,9 +283,11 @@ _ASSIGN_SYSTEM = (
 
 
 def _assign_user_prompt(wing: str, room_set: RoomSet, samples: list[dict]) -> str:
+    rooms = [{"room": r.name, "description": r.description} for r in room_set.rooms]
+    wing, (rooms, samples) = _for_model(wing, [rooms, samples])
     lines = [f"Wing: {wing}", "Rooms:"]
-    for r in room_set.rooms:
-        lines.append(f"  {r.name}: {r.description}")
+    for r in rooms:
+        lines.append(f"  {r['room']}: {r['description']}")
     lines.append(f"Excerpts ({len(samples)}):")
     for i, s in enumerate(samples, 1):
         lines.append(f"--- excerpt {i} ---")
@@ -513,7 +523,7 @@ class RoomPlan:
         out: dict[str, list[str]] = {}
         for room, pairs in self.examples.items():
             for drawer_id, confidence in pairs[:per_room]:
-                text = " ".join((docs.get(drawer_id) or "").split())[:chars]
+                text = " ".join(output_value(docs.get(drawer_id) or "").split())[:chars]
                 out.setdefault(room, []).append(f"[{confidence:.2f}] {text}")
         return out
 

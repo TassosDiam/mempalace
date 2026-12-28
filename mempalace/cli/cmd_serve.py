@@ -232,6 +232,7 @@ def cmd_serve(args):
 
 def cmd_compress(args):
     """Compress drawers in a wing using AAAK Dialect."""
+    _check_shown()
     from ..dialect import Dialect
     from ..metadata_types import is_bookkeeping
     from ..palace import AAAK_COLLECTION_NAME, get_aaak_collection, move_aaak_out_of_closets
@@ -284,7 +285,7 @@ def cmd_compress(args):
             batch = col.get(**kwargs)
         except Exception as e:
             if not docs:
-                print(f"\n  Error reading drawers: {e}")
+                print(f"\n  Error reading drawers: {_error_text(e)}")
                 sys.exit(1)
             break
         batch_docs = batch.get("documents", [])
@@ -325,10 +326,12 @@ def cmd_compress(args):
         compressed_entries.append((doc_id, compressed, meta, stats))
 
         if args.dry_run:
-            wing_name = meta.get("wing", "?")
-            room_name = meta.get("room", "?")
-            source = Path(meta.get("source_file", "?")).name
-            print(f"  [{wing_name}/{room_name}] {source}")
+            # Made of the text without its secrets: a sentence the dialect cuts can end inside one.
+            shown_doc, shown = _shown(doc), _shown(meta)
+            if shown_doc is not doc or shown is not meta:
+                compressed = dialect.compress(shown_doc, metadata=shown)
+            source = Path(shown.get("source_file", "?")).name
+            print(f"  [{shown.get('wing', '?')}/{shown.get('room', '?')}] {source}")
             print(
                 f"    {stats['original_tokens_est']}t -> {stats['summary_tokens_est']}t ({stats['size_ratio']:.1f}x)"
             )
@@ -362,7 +365,7 @@ def cmd_compress(args):
                 f"'{AAAK_COLLECTION_NAME}' collection."
             )
         except Exception as e:
-            print(f"  Error storing compressed drawers: {e}")
+            print(f"  Error storing compressed drawers: {_error_text(e)}")
             sys.exit(1)
 
     # Summary

@@ -3,6 +3,21 @@ if __name__ != "mempalace.searcher":
     raise ImportError(f"{__name__} is an implementation fragment; import mempalace.searcher")
 
 
+def _shown_hit(hit: dict, meta: dict) -> dict:
+    """What a result prints: the text and names of a drawer with their secrets hidden."""
+    from ..redact_gates import output_value
+
+    return output_value(
+        {
+            "wing": meta.get("wing", "?"),
+            "room": meta.get("room", "?"),
+            "source_file": Path(meta.get("source_file", "?")).name,
+            "text": hit.get("text") or "",
+            "also_in": hit.get("also_in") or [],
+        }
+    )
+
+
 def _print_search_results_bm25_only(
     query: str,
     palace_path: str,
@@ -61,16 +76,14 @@ def _print_search_results_bm25_only(
 
     for i, hit in enumerate(hits, 1):
         bm25 = hit.get("bm25_score", 0.0)
-        wing_name = hit.get("wing", "?")
-        room_name = hit.get("room", "?")
-        source = Path(hit.get("source_file", "?")).name
+        shown = _shown_hit(hit, hit)
 
-        print(f"  [{i}] {wing_name} / {room_name}")
-        print(f"      Source: {source}")
-        _print_also_in(hit)
+        print(f"  [{i}] {shown['wing']} / {shown['room']}")
+        print(f"      Source: {shown['source_file']}")
+        _print_also_in(shown)
         print(f"      Match:  bm25={bm25}  (vector disabled)")
         print()
-        for line in (hit.get("text", "") or "").strip().split("\n"):
+        for line in shown["text"].strip().split("\n"):
             print(f"      {line}")
         print()
         print(f"  {'-' * 56}")
@@ -125,6 +138,8 @@ def _cli_ranked_hits(
         if where:
             kwargs["where"] = where
         results = _query_drawers_with_filter_fallback(col, kwargs, query, n_results, wing, room)
+    except SecretPatternsUnavailable:
+        raise  # its message can quote a configured pattern
     except Exception as e:
         if _model_error_class(e) is not None:
             # The configured embedding function could not be built (C): the
@@ -194,6 +209,8 @@ def search(
     drawers whose ``filed_at`` falls in the ``[since, before)`` window —
     same semantics as ``search_memories``/``list_drawers``.
     """
+    from ..redact_gates import output_value
+
     if include_media or query_task != "search":
         result = search_memories(
             query,
@@ -215,7 +232,7 @@ def search(
             else:
                 print(result["error"])
             raise SearchError(result["error"])
-        for index, hit in enumerate(result["results"], 1):
+        for index, hit in enumerate(map(output_value, result["results"]), 1):
             kind = hit.get("media_type") or "text/code"
             print(f"{index}. [{kind}] {hit['source_file']}  similarity={hit['similarity']:.3f}")
             print(f"   {hit['source_path']}")
@@ -329,18 +346,15 @@ def search(
     for i, hit in enumerate(hits, 1):
         vec_sim = round(_distance_to_similarity(hit["distance"], metric), 3)
         bm25 = hit.get("bm25_score", 0.0)
-        meta = hit["metadata"]
-        source = Path(meta.get("source_file", "?")).name
-        wing_name = meta.get("wing", "?")
-        room_name = meta.get("room", "?")
+        shown = _shown_hit(hit, hit["metadata"])
 
-        print(f"  [{i}] {wing_name} / {room_name}")
-        print(f"      Source: {source}")
-        _print_also_in(hit)
+        print(f"  [{i}] {shown['wing']} / {shown['room']}")
+        print(f"      Source: {shown['source_file']}")
+        _print_also_in(shown)
         print(f"      Match:  {metric}_sim={vec_sim}  bm25={bm25}")
         print()
         # Print the verbatim text, indented
-        for line in hit["text"].strip().split("\n"):
+        for line in shown["text"].strip().split("\n"):
             print(f"      {line}")
         print()
         print(f"  {'-' * 56}")

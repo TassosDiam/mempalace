@@ -22,6 +22,9 @@ def _reconfigure_stdio_utf8_on_windows():
 def main():
     """CLI entry point for the ``mempalace`` console script.
 
+    A command that needs the secret detector, to store text or to show it, stops with the cause
+    when it does not work.
+
     Side effect: pops ``PYTHONPATH`` from ``os.environ`` so
     any subprocess this CLI spawns inherits a clean env. Host applications
     that call ``main()`` programmatically should be aware that the parent
@@ -29,6 +32,18 @@ def main():
     (``import mempalace.searcher`` from a host app) do NOT trigger this
     side effect; only the CLI/MCP entry points pop the env var.
     """
+    try:
+        _run_command()
+    except RuntimeError as exc:
+        from ..redact import SecretPatternsUnavailable, why_unavailable
+
+        if not isinstance(exc, SecretPatternsUnavailable):
+            raise
+        print(f"mempalace: {why_unavailable(exc)}; the command stopped there", file=sys.stderr)
+        sys.exit(1)
+
+
+def _run_command():
     # Drop leaked PYTHONPATH so any subprocess the CLI spawns (mine workers,
     # repair tooling) starts with a clean env. The sys.path filter in
     # mempalace/__init__.py already protects this process from the same
@@ -1176,6 +1191,12 @@ def main():
 
     p_art_get = artifact_sub.add_parser(
         "get", help="Fetch exact artifact content (stdout pipes into git apply)"
+    )
+    p_art_get.add_argument(
+        "--allow-redacted",
+        action="store_true",
+        help="Give the content also when secrets in it are hidden, with a placeholder for each; "
+        "without this such an artifact is refused",
     )
     p_art_get.add_argument("artifact_id", help="Artifact id")
     p_art_get.add_argument("--out", default=None, help="Write content to this file instead")

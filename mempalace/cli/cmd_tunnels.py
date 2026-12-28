@@ -29,6 +29,7 @@ def cmd_tunnels(args):
     if action not in {"propose", "prune"}:
         print("usage: mempalace tunnels {propose,prune} [--yes]")
         sys.exit(2)
+    _check_shown()
     palace_path = (
         os.path.expanduser(args.palace)
         if getattr(args, "palace", None)
@@ -78,7 +79,7 @@ def cmd_tunnels(args):
         print(
             f"  {plan['candidates']} candidate links; proposing the strongest {len(plan['tunnels'])}:"
         )
-        for row in plan["tunnels"][:30]:
+        for row in _shown(plan["tunnels"][:30]):
             print(
                 f"    {row['entity']:<28} {row['wing_a']} <-> {row['wing_b']}  ({row['strength']})"
             )
@@ -93,7 +94,7 @@ def cmd_tunnels(args):
         print(f"  No proposal at {proposal_path(config)}. Run without --yes first.")
         sys.exit(1)
     except ValueError as exc:
-        print(f"  Proposal is invalid: {exc}")
+        print(f"  Proposal is invalid: {_error_text(exc)}")
         sys.exit(1)
     # The plan was written for review, so a wing may have been renamed, split
     # or removed since. `create_tunnel` does not validate entity endpoints, so

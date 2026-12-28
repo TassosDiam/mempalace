@@ -138,10 +138,20 @@ _KEYED_COLUMNS = {
 }
 
 
+def id_as_spelled(stored_id):
+    """An id with the names it was made from as they were written: :func:`entity_id_for_name`
+    escapes an underscore and a percent sign, and ``db%5Fpassword=…`` names no password."""
+    if not isinstance(stored_id, str):
+        return stored_id
+    return stored_id.replace("%5F", "_").replace("%25", "%")
+
+
 def _redact_ids(*ids) -> list:
     """Each stored id as the gate reads an id: a key or a password in it is replaced. An id
     spells the names it was made from, in lower case."""
-    return _redact_keyed(ids=list(ids))["ids"]
+    spelled = [id_as_spelled(stored) for stored in ids]
+    clean = _redact_keyed(ids=spelled)["ids"]
+    return [stored if a == b else b for stored, a, b in zip(ids, spelled, clean)]
 
 
 def _redacted_row(kg, table: str, row: dict) -> dict:

@@ -28,6 +28,8 @@ from collections import defaultdict
 from .backups import _uncopyable_reason, copy_palace_dir, prune_backups
 from .config import MempalaceConfig
 from .fsio import atomic_write_json, make_new_temp_dir
+from .redact import SecretPatternsUnavailable, why_unavailable
+from .redact_gates import output_unavailable, output_value
 from .timeutil import filename_stamp
 
 
@@ -324,7 +326,7 @@ def _migrate_locked(palace_path: str, dry_run: bool = False, confirm: bool = Fal
         print("  Nothing to migrate.")
         return True
 
-    # Show summary
+    # Show summary. Without its names when the detector does not work: what moves is a copy.
     wings = defaultdict(lambda: defaultdict(int))
     for d in drawers:
         w = d["metadata"].get("wing", "?")
@@ -332,6 +334,11 @@ def _migrate_locked(palace_path: str, dry_run: bool = False, confirm: bool = Fal
         wings[w][r] += 1
 
     print("\n  Summary:")
+    try:
+        wings = output_value(wings)
+    except SecretPatternsUnavailable as exc:
+        print(f"    {len(wings)} wings. {output_unavailable(why_unavailable(exc))}")
+        wings = {}
     for wing, rooms in sorted(wings.items()):
         total = sum(rooms.values())
         print(f"    WING: {wing} ({total} drawers)")
@@ -644,6 +651,7 @@ def _migrate_wing_names_locked(
         merged[key][1] = count
     for (old, new), (d_count, c_count) in sorted(merged.items()):
         note = "  (MERGE into existing wing)" if new in all_wings else ""
+        old, new = (output_value({"wing": name})["wing"] for name in (old, new))
         print(f"    {old!r} -> {new!r}: {d_count} drawer(s), {c_count} closet(s){note}")
     if topic_renames:
         print(f"    topics_by_wing: {len(topic_renames)} key(s) re-keyed")

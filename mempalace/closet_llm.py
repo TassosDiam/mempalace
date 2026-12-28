@@ -61,6 +61,7 @@ from .palace import (
     purge_file_closets,
     upsert_closet_lines,
 )
+from .redact_gates import check_output, output_excerpt, output_value
 from .search_util import palace_wing_aliases
 from .timeutil import utc_now_iso
 
@@ -164,11 +165,13 @@ def _call_llm(cfg: LLMConfig, source_file: str, wing: str, room: str, content: s
     except Exception:
         lang_instruction = ""
 
+    # Secrets are hidden before the text is cut and the prompt is built, for every endpoint.
+    shown = output_value({"source_file": source_file, "wing": wing, "room": room})
     prompt = PROMPT_TEMPLATE.format(
-        source_file=source_file[:100],
-        wing=wing,
-        room=room,
-        content=content[:MAX_CONTENT_CHARS],
+        source_file=shown["source_file"][:100],
+        wing=shown["wing"],
+        room=shown["room"],
+        content=output_excerpt(content, MAX_CONTENT_CHARS, end=""),
     )
     if lang_instruction and "english" not in lang_instruction.lower():
         prompt += f"\n\nLanguage instruction: {lang_instruction}"
@@ -278,6 +281,7 @@ def regenerate_closets(
     if blocked:
         print(blocked)
         return {"error": "external-endpoint", "endpoint": cfg.endpoint}
+    check_output()
 
     # A full regeneration is one long-lived read/LLM/purge/upsert operation.
     # Acquire ownership before opening either collection or calling the LLM so
@@ -357,9 +361,10 @@ def _regenerate_closets_owned(
         w = meta.get("wing", "")
         r = meta.get("room", "")
         entities = meta.get("entities", "")
+        name = output_value({"source_file": os.path.basename(source)})["source_file"]
 
         if dry_run:
-            print(f"  [{i}/{len(sources)}] {os.path.basename(source)} ({len(content)} chars)")
+            print(f"  [{i}/{len(sources)}] {name} ({len(content)} chars)")
             continue
 
         parsed, usage = _call_llm(cfg, source, w, r, content)
@@ -369,7 +374,7 @@ def _regenerate_closets_owned(
 
         if not parsed:
             failed += 1
-            print(f"  [{i}/{len(sources)}] [FAIL] {os.path.basename(source)} - LLM failed")
+            print(f"  [{i}/{len(sources)}] [FAIL] {name} - LLM failed")
             continue
 
         lines = _parsed_to_closet_lines(parsed, data["drawer_ids"], entities)
@@ -403,7 +408,7 @@ def _regenerate_closets_owned(
 
         processed += 1
         n_topics = len(parsed.get("topics", []))
-        print(f"  [{i}/{len(sources)}] [OK] {os.path.basename(source)} - {n_topics} topics")
+        print(f"  [{i}/{len(sources)}] [OK] {name} - {n_topics} topics")
 
     print(f"\nDone. {processed} regenerated, {failed} failed.")
     if total_input or total_output:

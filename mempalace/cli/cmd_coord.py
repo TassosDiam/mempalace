@@ -19,14 +19,27 @@ def _open_logstream(args):
     return Logstream(db_path=os.path.join(palace_path, LOGSTREAM_DB_FILENAME))
 
 
-def _logstream_fail(message: str, as_json: bool):
+def _logstream_fail(message, as_json: bool):
+    """Say what went wrong, in a text or an exception, and exit 1."""
     import json
 
+    message = _error_text(message)
     if as_json:
         print(json.dumps({"error": message}))
     else:
         print(f"Error: {message}", file=sys.stderr)
     sys.exit(1)
+
+
+def _open_to_show(args, as_json: bool, shows: bool = True):
+    """The logstream for a command that shows what is in it, or the reason it cannot, and exit 1:
+    before the command appends or waits for anything."""
+    try:
+        if shows:
+            _check_shown()
+        return _open_logstream(args)
+    except Exception as exc:
+        _logstream_fail(exc, as_json)
 
 
 def _read_stdin_exact() -> str:
@@ -95,14 +108,15 @@ def _parse_metadata_arg(raw):
 
 
 def _print_event_line(event):
+    from ..redact_gates import output_excerpt
+
+    event = _shown({**event, "body": output_excerpt(event["body"], 80)})
     target = event["to_agent"] or "*"
     corr = f" corr={event['correlation_id']}" if event["correlation_id"] else ""
     topic = f" topic={event['topic']}" if event.get("topic") else ""
     status = f" [{event['status']}]" if event["status"] else ""
     arts = f" artifacts={len(event['artifact_ids'])}" if event["artifact_ids"] else ""
     body = event["body"].replace("\n", " ")
-    if len(body) > 80:
-        body = body[:77] + "..."
     body = f" :: {body}" if body else ""
     print(
         f"  {event['id']}  {event['created_at']}  {event['type']}  "
@@ -316,7 +330,7 @@ def _logstream_watch(ls, args, as_json):
                     print(
                         _watch_json(
                             {
-                                "events": matched,
+                                "events": _shown(matched),
                                 "count": len(matched),
                                 "cursor": cursor,
                                 "timed_out": False,
@@ -369,10 +383,7 @@ def cmd_logstream(args):
     import json
 
     as_json = getattr(args, "json", False)
-    try:
-        ls = _open_logstream(args)
-    except Exception as exc:
-        _logstream_fail(str(exc), as_json)
+    ls = _open_to_show(args, as_json, shows=args.logstream_action != "sync")  # that shows counts
     try:
         if args.logstream_action == "append":
             try:
@@ -395,7 +406,7 @@ def cmd_logstream(args):
             except (ValueError, OSError) as exc:
                 _logstream_fail(str(exc), as_json)
             if as_json:
-                print(json.dumps(event, indent=2, ensure_ascii=False))
+                print(json.dumps(_shown(event), indent=2, ensure_ascii=False))
             else:
                 print("Appended:")
                 _print_event_line(event)
@@ -427,7 +438,7 @@ def cmd_logstream(args):
             except ValueError as exc:
                 _logstream_fail(str(exc), as_json)
             if as_json:
-                print(json.dumps(result, indent=2, ensure_ascii=False))
+                print(json.dumps(_shown(result), indent=2, ensure_ascii=False))
             else:
                 if result.get("timed_out"):
                     print("Timed out; no matching events.")
@@ -458,7 +469,7 @@ def cmd_logstream(args):
                         )
                     results = sync_all(ls, palace_path)
             except Exception as exc:
-                _logstream_fail(str(exc), as_json)
+                _logstream_fail(exc, as_json)
             if as_json:
                 print(json.dumps(results, indent=2, ensure_ascii=False))
             else:
@@ -487,7 +498,7 @@ def cmd_logstream(args):
             except ValueError as exc:
                 _logstream_fail(str(exc), as_json)
             if as_json:
-                print(json.dumps(event, indent=2, ensure_ascii=False))
+                print(json.dumps(_shown(event), indent=2, ensure_ascii=False))
             else:
                 print("Acknowledged:")
                 _print_event_line(event)
@@ -555,10 +566,7 @@ def cmd_task(args):
     task_file = getattr(args, "task_file", None)
     ls = None
     if args.task_action == "create" or not task_file:
-        try:
-            ls = _open_logstream(args)
-        except Exception as exc:
-            _logstream_fail(str(exc), as_json)
+        ls = _open_to_show(args, as_json)
     try:
         if args.task_action == "create":
             try:
@@ -576,9 +584,9 @@ def cmd_task(args):
                 )
             except (ValueError, OSError) as exc:
                 _logstream_fail(str(exc), as_json)
-            event = result["task"]
-            handoff = result["handoff"]
+            event = _shown(result["task"])
             correlation_id = event["correlation_id"]
+            handoff = task_handoff(correlation_id, event["to_agent"])
             if as_json:
                 print(json.dumps({"task": event, "handoff": handoff}, indent=2, ensure_ascii=False))
             else:
@@ -639,7 +647,8 @@ def cmd_task(args):
 
             prompt = task_handoff(correlation_id, agent)
             command, runner_kwargs = runner_adapter(workspace, prompt)
-            print(f"Launching {correlation_id} with {args.runner} as {agent}")
+            shown = _shown({"correlation_id": correlation_id, "agent": agent})
+            print(f"Launching {shown['correlation_id']} with {args.runner} as {shown['agent']}")
             # Release the SQLite handle before the child connects back to the
             # same logstream. The child owns its own process lifetime and MCP
             # connection; no shell is involved in constructing this command.
@@ -661,14 +670,40 @@ def cmd_task(args):
             ls.close()
 
 
+_CONTENT_REDACTED = (
+    "secrets in the content are hidden, so it is not the exact content, and its size and sha256 "
+    "are not those of the stored one"
+)
+
+
+def _artifact_content(artifact: dict, args, as_json: bool) -> tuple[str, bool]:
+    """The content that ``artifact get`` gives, and whether secrets in it are hidden.
+
+    What is printed often goes straight into ``git apply``, where a placeholder on an added line
+    would be written to a file without anyone reading it. So such content is given only to who
+    asked for it with ``--allow-redacted``."""
+    from ..redact_gates import counting_hidden
+
+    with counting_hidden() as hidden:
+        content = _shown(artifact["content"])
+    if not hidden.count:
+        return content, False
+    if not args.allow_redacted:
+        _logstream_fail(
+            f"artifact {artifact['id']} has {hidden.count} secret(s), which are hidden when it is "
+            "shown, so its exact content is not given. To read it with a placeholder for each, "
+            "pass --allow-redacted; such a patch does not apply as it was written",
+            as_json,
+        )
+    print(f"Warning: {_CONTENT_REDACTED}", file=sys.stderr)
+    return content, True
+
+
 def cmd_artifact(args):
     import json
 
     as_json = getattr(args, "json", False)
-    try:
-        ls = _open_logstream(args)
-    except Exception as exc:
-        _logstream_fail(str(exc), as_json)
+    ls = _open_to_show(args, as_json)
     try:
         if args.artifact_action == "put":
             try:
@@ -683,6 +718,7 @@ def cmd_artifact(args):
                 )
             except (ValueError, OSError) as exc:
                 _logstream_fail(str(exc), as_json)
+            artifact = _shown(artifact)
             if as_json:
                 print(json.dumps(artifact, indent=2, ensure_ascii=False))
             else:
@@ -700,24 +736,29 @@ def cmd_artifact(args):
                 _logstream_fail(str(exc), as_json)
             if artifact is None:
                 _logstream_fail(f"artifact {args.artifact_id!r} not found", as_json)
+            content, redacted = _artifact_content(artifact, args, as_json)
+            exact = content.encode("utf-8")
             if args.out:
                 # write_bytes, not write_text: on Windows the text layer
                 # expands LF back to CRLF, so the file on disk would not
                 # match the sha256 the user is told to verify.
-                Path(os.path.expanduser(args.out)).write_bytes(artifact["content"].encode("utf-8"))
+                Path(os.path.expanduser(args.out)).write_bytes(exact)
             if as_json:
+                artifact = {**_shown({**artifact, "content": ""}), "content": content}
+                if redacted:
+                    artifact["redacted"] = _CONTENT_REDACTED
                 if args.out:
                     artifact = {**artifact, "content_written_to": args.out}
                     artifact.pop("content")
                 print(json.dumps(artifact, indent=2, ensure_ascii=False))
             elif args.out:
-                print(f"Wrote {artifact['size_bytes']} bytes to {args.out}")
-                print(f"  sha256={artifact['sha256']}")
+                print(f"Wrote {len(exact)} bytes to {args.out}")
+                print(f"  sha256={artifact['sha256']}{' of the stored one' if redacted else ''}")
             else:
                 # Exact content on stdout so `mempalace artifact get ID | git apply`
                 # works; metadata would corrupt the stream. Written through
                 # .buffer because the text layer would re-translate newlines
                 # on Windows — the pipe must carry the stored bytes.
-                _write_stdout_exact(artifact["content"])
+                _write_stdout_exact(content)
     finally:
         ls.close()

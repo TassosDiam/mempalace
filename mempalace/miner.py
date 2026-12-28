@@ -76,7 +76,8 @@ from .project_config import (  # noqa: F401
     PROJECT_CONFIG_FILENAMES,
     find_project_config,
 )
-from .redact_gates import print_off_notice
+from .redact import SecretPatternsUnavailable, why_unavailable
+from .redact_gates import output_unavailable, output_value, print_off_notice
 from .source_identity import source_directory_identity
 from .timeutil import utc_now_iso
 
@@ -2802,6 +2803,13 @@ def _print_status(total: int, wing_rooms: dict[str, dict[str, int]]) -> None:
     if device:
         print(f"  Device:  {device}")
     print(f"{'=' * 55}\n")
+    try:
+        wing_rooms = output_value(wing_rooms)
+    except SecretPatternsUnavailable as exc:
+        # The status answers also then: it is where one looks for what is wrong.
+        print(f"  {len(wing_rooms)} wings, {sum(map(len, wing_rooms.values()))} rooms")
+        print(f"  {output_unavailable(why_unavailable(exc))}\n")
+        wing_rooms = {}
     for wing, rooms in sorted(wing_rooms.items()):
         print(f"  WING: {wing}")
         for room, count in sorted(rooms.items(), key=lambda x: x[1], reverse=True):

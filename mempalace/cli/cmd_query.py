@@ -6,17 +6,18 @@ if __name__ != "mempalace.cli":
 def cmd_search(args):
     from ..query_sanitizer import sanitize_query, sanitizer_report
     from ..redact import SecretPatternsUnavailable, why_unavailable
-    from ..redact_gates import redact_text
+    from ..redact_gates import redact_tool_arguments
 
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
     # The whole query passes the secret detector before anything reads it (the
     # sanitizer, a hub, the embedding endpoint, the terminal), as an MCP search's
     # does, so a secret in it matches the placeholder it was stored as.
     try:
-        args.query = redact_text(args.query)
+        args.query = redact_tool_arguments("mempalace_search", {"query": args.query})["query"]
     except SecretPatternsUnavailable as exc:
         print(f"mempalace: {why_unavailable(exc)}; nothing was searched", file=sys.stderr)
         sys.exit(1)
+    _check_shown()
     report = sanitizer_report(sanitize_query(args.query))
     if report:
         args.query = report["clean_query"]
@@ -106,6 +107,7 @@ def cmd_migrate(args):
 
 def cmd_migrate_wings(args):
     """Normalize legacy wing names (strip leading/trailing separators)."""
+    _check_shown()
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
     from ..migrate import migrate_wing_names
 
@@ -120,6 +122,7 @@ def cmd_hallways(args):
     """List within-wing entity hallways (the auto-built associative graph)."""
     from ..hallways import list_hallways
 
+    _check_shown()
     palace_path = (
         os.path.expanduser(args.palace)
         if getattr(args, "palace", None)
@@ -151,7 +154,7 @@ def cmd_hallways(args):
             for w in wings:
                 created = compute_hallways_for_wing(w, col=col, config=config)
                 total += len(created)
-                print(f"  {w:<36} {len(created):>7} hallways")
+                print(f"  {_shown_as('wing', w):<36} {len(created):>7} hallways")
         print(f"  Rebuilt {total} hallways across {len(wings)} wing(s).")
         return
     if getattr(args, "prune_spellings", False):
@@ -165,9 +168,9 @@ def cmd_hallways(args):
             f"{report['self_links']} self-links, {report['duplicates']} duplicate spellings."
         )
         for wing, n in list(report["by_wing"].items())[:8]:
-            print(f"    {wing}: {n}")
+            print(f"    {_shown_as('wing', wing)}: {n}")
         for label in report["sample"][:5]:
-            print(f"    e.g. {label}")
+            print(f"    e.g. {_shown(label)}")
         if not doomed:
             return
         if apply:
@@ -184,7 +187,7 @@ def cmd_hallways(args):
     print(f"  {len(rows)} hallway(s):")
     for h in rows[: max(0, args.limit)]:
         label = h.get("label") or f"{h.get('entity_a', '?')} <-> {h.get('entity_b', '?')}"
-        print(f"    {label}")
+        print(f"    {_shown(label)}")
 
 
 def cmd_export(args):
@@ -197,16 +200,16 @@ def cmd_export(args):
 def cmd_status(args):
     from ..knowledge_graph import knowledge_graph_notice
     from ..miner import status
-    from ..redact_gates import off_notice, problem_notice
+    from ..redact_gates import off_notice, output_off_notice, problem_notice
 
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
     status(palace_path=palace_path)
     notice = knowledge_graph_notice(palace_path, explicit=bool(args.palace))
     if notice:
         print(f"\n  Note: {notice}")
-    redaction = off_notice() or problem_notice()
-    if redaction:
-        print(f"\n  Note: {redaction}")
+    for redaction in (off_notice() or problem_notice(), output_off_notice()):
+        if redaction:
+            print(f"\n  Note: {redaction}")
     _print_what_is_left_out(MempalaceConfig())
 
 

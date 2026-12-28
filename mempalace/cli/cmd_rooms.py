@@ -95,6 +95,7 @@ def cmd_rooms(args):
     if action not in {"propose", "apply"}:
         print("usage: mempalace rooms {propose,apply} --wing WING")
         sys.exit(2)
+    _check_shown()
     palace_path = (
         os.path.expanduser(args.palace)
         if getattr(args, "palace", None)
@@ -123,12 +124,14 @@ def cmd_rooms(args):
                 existing=existing_rooms(col, wing),
             )
         except (ValueError, LLMError) as exc:
-            print(f"  Proposal failed: {exc}")
+            print(f"  Proposal failed: {_error_text(exc)}")
             sys.exit(1)
         path = save_room_set(config, room_set)
         print(f"\n  Proposed {len(room_set.rooms)} rooms for {wing}:")
         for r in room_set.rooms:
-            print(f"    {r.name:<28} ({len(r.exemplars):>2} exemplars) {r.description}")
+            shown = _shown({"room": r.name, "description": r.description})
+            exemplars = f"({len(r.exemplars):>2} exemplars)"
+            print(f"    {shown['room']:<28} {exemplars} {shown['description']}")
         print(f"\n  Saved to {path}. Edit it, then: mempalace rooms apply --wing {wing}")
         return
 
@@ -138,7 +141,7 @@ def cmd_rooms(args):
         print(f"  No room set for {wing}. Run: mempalace rooms propose --wing {wing}")
         sys.exit(1)
     except ValueError as exc:
-        print(f"  Room set at {room_set_path(config, wing)} is invalid: {exc}")
+        print(f"  Room set at {room_set_path(config, wing)} is invalid: {_error_text(exc)}")
         sys.exit(1)
 
     from ..embedding import get_embedding_function
@@ -150,7 +153,7 @@ def cmd_rooms(args):
     decider = EmbeddingRoomDecider(room_set, embed, col=col)
     print(
         "  Room prototypes: "
-        + ", ".join(f"{n} ({src})" for n, src in decider.prototype_source.items())
+        + ", ".join(f"{n} ({src})" for n, src in _shown(decider.prototype_source).items())
     )
     scope = getattr(args, "from_rooms", None)
     if scope == "all":
@@ -169,7 +172,7 @@ def cmd_rooms(args):
             f"{s['below_threshold']} below threshold {threshold:.2f} (kept), "
             f"{s['no_embedding']} without embeddings (kept)."
         )
-        for room, n in s["per_room"].items():
+        for room, n in _shown(s["per_room"]).items():
             print(f"    {room:<28} {n}")
 
     if not apply:

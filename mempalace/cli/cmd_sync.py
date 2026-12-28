@@ -5,6 +5,7 @@ if __name__ != "mempalace.cli":
 
 def cmd_sync(args):
     """Prune drawers whose source files are gitignored, deleted, or moved."""
+    _check_shown()
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
 
     routing = _resolve_cli_write_routing_or_exit(
@@ -90,11 +91,12 @@ def cmd_sync(args):
         print(f"mempalace: {exc}", file=sys.stderr)
         sys.exit(1)
     except ValueError as exc:
-        print(f"mempalace: {exc}", file=sys.stderr)
+        print(f"mempalace: {_error_text(exc)}", file=sys.stderr)
         sys.exit(2)
     except Exception as exc:
-        print(f"mempalace: sync failed: {exc}", file=sys.stderr)
+        print(f"mempalace: sync failed: {_error_text(exc)}", file=sys.stderr)
         sys.exit(1)
+    report = _shown(report)
 
     removed_suffix = "(would remove)" if args.dry_run else "(removed)"
     print(f"  Scanned:        {report['scanned']}")
@@ -139,6 +141,20 @@ def cmd_sync(args):
     print(f"\n{'=' * 55}\n")
 
 
+def _print_job_result(result: dict) -> int:
+    """What a job printed, and its exit code. The job ran, so a detector that does not work now
+    hides the text and changes nothing else."""
+    from ..redact import SecretPatternsUnavailable, why_unavailable
+    from ..redact_gates import output_unavailable
+    from ..service import print_job_result
+
+    try:
+        return print_job_result(_shown(result))
+    except SecretPatternsUnavailable as exc:
+        print(f"mempalace: {output_unavailable(why_unavailable(exc))}", file=sys.stderr)
+        return print_job_result({k: result[k] for k in ("success", "exit_code") if k in result})
+
+
 def _submit_daemon_cli_job(
     kind: str,
     payload: dict,
@@ -167,7 +183,7 @@ def _submit_daemon_cli_job(
             stop_on_lock_deferral=not background,
         )
     except DaemonError as exc:
-        print(f"mempalace: daemon submission failed: {exc}", file=sys.stderr)
+        print(f"mempalace: daemon submission failed: {_error_text(exc)}", file=sys.stderr)
         sys.exit(1)
 
     if background:
@@ -186,7 +202,7 @@ def _submit_daemon_cli_job(
         # holder, so pointing the operator at a command that blocks on the very
         # state we could not wait for would undo the point of this branch.
         palace_flag = f"--palace {shlex.quote(args.palace)} " if args.palace else ""
-        print(f"mempalace: {reason}", file=sys.stderr)
+        print(f"mempalace: {_error_text(reason)}", file=sys.stderr)
         print(
             f"mempalace: job {job['id']} is queued and runs when the holder exits "
             f"(check it with: mempalace {palace_flag}daemon jobs)",
@@ -194,16 +210,10 @@ def _submit_daemon_cli_job(
         )
         sys.exit(1)
 
-    result = job.get("result") or {}
-    from ..service import print_job_result
-
-    exit_code = print_job_result(result)
+    exit_code = _print_job_result(job.get("result") or {})
     if job.get("state") != "succeeded" and exit_code == 0:
-        error = job.get("error") or {}
-        print(
-            f"mempalace: daemon job failed: {error.get('message', 'unknown error')}",
-            file=sys.stderr,
-        )
+        error = _error_text((job.get("error") or {}).get("message", "unknown error"))
+        print(f"mempalace: daemon job failed: {error}", file=sys.stderr)
         exit_code = 1
     if exit_code:
         sys.exit(exit_code)
@@ -289,12 +299,10 @@ def cmd_daemon(args):
                 if job.get("state") not in TERMINAL_STATES:
                     reason = unreachable_daemon_message(palace_path) or "daemon is not running"
                     raise DaemonError(f"{reason}; job {args.job_id} is {job['state']}")
-            result = job.get("result") or {}
-            from ..service import print_job_result
-
-            exit_code = print_job_result(result)
+            exit_code = _print_job_result(job.get("result") or {})
             if job.get("state") != "succeeded" and exit_code == 0:
-                print(f"mempalace: daemon job failed: {job.get('error')}", file=sys.stderr)
+                error = _error_text(job.get("error"))
+                print(f"mempalace: daemon job failed: {error}", file=sys.stderr)
                 exit_code = 1
             if exit_code:
                 sys.exit(exit_code)

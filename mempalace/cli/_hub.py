@@ -54,7 +54,7 @@ def _search_args_forwardable(args) -> bool:
 
 
 def _print_hub_search_result(args, result: dict) -> bool:
-    """Render an MCP search result using the CLI's human-readable shape."""
+    """Render an MCP search result, already filtered, using the CLI's human-readable shape."""
     if not isinstance(result, dict):
         return False
 
@@ -189,7 +189,7 @@ def _forward_search_to_hub(args, palace_path: str) -> bool:
     if payload.get("error"):
         err = payload["error"]
         print(
-            f"mempalace: hub refused search: {err.get('message', 'unknown error')}",
+            f"mempalace: hub refused search: {_error_text(err.get('message', 'unknown error'))}",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -200,7 +200,8 @@ def _forward_search_to_hub(args, palace_path: str) -> bool:
         print("mempalace: hub returned an unrecognized search response", file=sys.stderr)
         sys.exit(1)
 
-    if not _print_hub_search_result(args, result):
+    # A hub can be an older version, or have the filter off.
+    if not _print_hub_search_result(args, _shown(result)):
         sys.exit(1)
     return True
 
@@ -302,7 +303,7 @@ def _forward_mine_to_hub(args, palace_path: str, *, include_ignored=None) -> boo
     if payload.get("error"):
         err = payload["error"]
         print(
-            f"mempalace: hub refused mine: {err.get('message', 'unknown error')}",
+            f"mempalace: hub refused mine: {_error_text(err.get('message', 'unknown error'))}",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -315,9 +316,10 @@ def _forward_mine_to_hub(args, palace_path: str, *, include_ignored=None) -> boo
 
     output = result.get("output")
     if output:
-        print(output)
+        print(_error_text(output))
     if not result.get("success", False):
-        print(f"mempalace: hub mine failed: {result.get('error', 'unknown')}", file=sys.stderr)
+        reason = _error_text(result.get("error", "unknown"))
+        print(f"mempalace: hub mine failed: {reason}", file=sys.stderr)
         sys.exit(1)
     return True
 
@@ -452,7 +454,7 @@ def _forward_sync_to_hub(args, palace_path: str) -> bool:
     if payload.get("error"):
         err = payload["error"]
         print(
-            f"mempalace: hub refused sync: {err.get('message', 'unknown error')}",
+            f"mempalace: hub refused sync: {_error_text(err.get('message', 'unknown error'))}",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -464,7 +466,8 @@ def _forward_sync_to_hub(args, palace_path: str) -> bool:
         sys.exit(1)
 
     if not result.get("success", False):
-        print(f"mempalace: hub sync failed: {result.get('error', 'unknown')}", file=sys.stderr)
+        reason = _error_text(result.get("error", "unknown"))
+        print(f"mempalace: hub sync failed: {reason}", file=sys.stderr)
         sys.exit(1)
-    _print_hub_sync_report(result, bool(getattr(args, "dry_run", True)))
+    _print_hub_sync_report(_shown(result), bool(getattr(args, "dry_run", True)))
     return True

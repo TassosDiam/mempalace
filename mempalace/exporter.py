@@ -9,6 +9,9 @@ Produces:
 
 Streams drawers in paginated batches so memory usage stays bounded
 regardless of palace size.
+
+The files leave the palace, so secrets in stored text are hidden in them, and
+a drawer's source is the name of its file without the folders.
 """
 
 import errno
@@ -21,6 +24,7 @@ from urllib.parse import quote
 
 from .metadata_types import is_bookkeeping
 from .palace import get_collection
+from .redact_gates import check_output, counting_hidden, output_value
 
 _INDEX_NAME = "index.md"
 
@@ -98,7 +102,19 @@ def export_palace(palace_path: str, output_dir: str) -> dict:
 
     Returns:
         Stats dict: {"wings": N, "rooms": N, "drawers": N}
+
+    Raises:
+        SecretPatternsUnavailable: the text cannot be read for secrets. Nothing is written.
     """
+    check_output()
+    with counting_hidden() as hidden:
+        stats = _export_palace(palace_path, output_dir)
+    if hidden.count:
+        print(f"  Hidden: {hidden.count} secret(s), each with a placeholder in its place")
+    return stats
+
+
+def _export_palace(palace_path: str, output_dir: str) -> dict:
     col = get_collection(palace_path)
     total = col.count()
 
@@ -134,17 +150,18 @@ def export_palace(palace_path: str, output_dir: str) -> dict:
         for doc_id, doc, meta in zip(batch["ids"], batch["documents"], batch["metadatas"]):
             if is_bookkeeping(meta, doc_id):
                 continue
-            wing = meta.get("wing", "unknown")
-            room = meta.get("room", "general")
-            batch_grouped[wing][room].append(
+            drawer = output_value(
                 {
+                    "wing": meta.get("wing", "unknown"),
+                    "room": meta.get("room", "general"),
                     "id": doc_id,
                     "content": doc,
-                    "source": meta.get("source_file", ""),
+                    "source_file": re.split(r"[/\\]", meta.get("source_file") or "")[-1],
                     "filed_at": meta.get("filed_at", ""),
                     "added_by": meta.get("added_by", ""),
                 }
             )
+            batch_grouped[drawer["wing"]][drawer["room"]].append(drawer)
 
         # Write/append each room file
         for wing, rooms in batch_grouped.items():
@@ -174,7 +191,7 @@ def export_palace(palace_path: str, output_dir: str) -> dict:
                         f.write(f"# {wing} / {room}\n\n")
 
                     for drawer in drawers:
-                        source = drawer["source"] or "unknown"
+                        source = drawer["source_file"] or "unknown"
                         filed = drawer["filed_at"] or "unknown"
                         added_by = drawer["added_by"] or "unknown"
 

@@ -155,18 +155,25 @@ def _held_back(response: dict, why: str, tool) -> dict:
 
 
 def _numbers_of(result, why: str) -> dict:
-    """The status without its names: why the rest is missing, the numbers, and how many wings and
-    rooms there are."""
-    said = {"redaction": f"{why[0].upper()}{why[1:]}: no stored text is shown until that is fixed."}
+    """The status in ``result`` without its names."""
     content = result.get("content") if isinstance(result, dict) else None
     for block in content if isinstance(content, list) else ():
         text = block.get("text") if isinstance(block, dict) else None
         status = _parsed(text) if isinstance(text, str) else None
         if isinstance(status, dict):
-            for key, value in status.items():
-                if isinstance(value, (bool, int, float)):
-                    said[key] = value
-                elif key in ("wings", "rooms") and isinstance(value, (dict, list)):
-                    said[key] = len(value)
-            break
+            return numbers_only(status, why)
+    return numbers_only({}, why)
+
+
+def numbers_only(status: dict, why: str) -> dict:
+    """What a status still says when nothing can be read for secrets: why the rest is missing,
+    its numbers, and how many wings and rooms there are."""
+    from .redact_gates import output_unavailable
+
+    said = {"redaction": output_unavailable(why)}
+    for key, value in status.items():
+        if isinstance(value, (bool, int, float)):
+            said[key] = value
+        elif key in ("wings", "rooms") and isinstance(value, (dict, list)):
+            said[key] = len(value)
     return said

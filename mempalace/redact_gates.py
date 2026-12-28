@@ -668,6 +668,21 @@ def output_preview(text: str, shown: int) -> str:
     return out
 
 
+def output_excerpt(text: str, limit: int, end: str = "...") -> str:
+    """A stored ``text`` for a place that has room for ``limit`` characters: whole when it fits,
+    else cut to them with ``end`` as the last. What a placeholder is longer than its value comes
+    on top."""
+    if len(text) <= limit:
+        return output_value(text)
+    return output_preview(text, limit - len(end)) + end
+
+
+def output_unavailable(why: str) -> str:
+    """The line in place of stored text that could not be read for secrets, with the cause
+    :func:`~mempalace.redact.why_unavailable` gives."""
+    return f"{why[0].upper()}{why[1:]}: no stored text is shown until that is fixed."
+
+
 @_fail_closed
 def output_tail(text: str, shown: int) -> str:
     """:func:`output_preview` for the last ``shown`` characters."""

@@ -365,7 +365,7 @@ def test_a_hook_logs_the_cause(_config, monkeypatch, capsys, broken):
     assert capsys.readouterr().out == ""
 
 
-@broken_both
+@pytest.mark.parametrize("broken", ["config"])  # what only reads needs no key
 def test_a_terminal_search_names_the_cause(_config, tmp_path, capsys, broken):
     import argparse
 

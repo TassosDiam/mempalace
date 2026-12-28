@@ -193,7 +193,25 @@ def _configured_backend_name() -> str:
     return str(getattr(cfg, "backend", "") or "sqlite_exact")
 
 
+def _without_secrets(payload: dict[str, Any]) -> dict[str, Any]:
+    """``payload`` with the secrets of stored text hidden, or the reason it cannot be read for them.
+
+    The panel reads the palace past the server's own filter, and a hub can be an older version."""
+    try:
+        from mempalace.redact import SecretPatternsUnavailable, why_unavailable
+        from mempalace.redact_gates import output_unavailable, output_value
+    except ImportError:  # an older installed mempalace: it hides nothing in its other answers too
+        return payload
+    try:
+        return output_value(payload)
+    except SecretPatternsUnavailable as exc:
+        error = output_unavailable(why_unavailable(exc))
+        return {"id": payload.get("id"), "ok": False, "error": error}
+
+
 def _emit(payload: dict[str, Any]) -> None:
+    if payload.get("type") != "ready":  # it holds the version alone
+        payload = _without_secrets(payload)
     line = json.dumps(payload, ensure_ascii=False, default=str)
     with _OUT_LOCK:
         _OUT.write(line + "\n")

@@ -3,6 +3,39 @@ if __name__ != "mempalace.cli":
     raise ImportError(f"{__name__} is an implementation fragment; import mempalace.cli")
 
 
+def _shown(value):
+    """Stored text, or a dict of it, as a command prints it: with its secrets hidden, each value by
+    the key it sits under. An agent runs these commands too."""
+    from ..redact_gates import output_value
+
+    return output_value(value)
+
+
+def _shown_as(key: str, value):
+    """One value read by the rule of ``key``: a wing, a room or a file keeps its shape."""
+    return _shown({key: value})[key]
+
+
+def _check_shown() -> None:
+    """Stop now if stored text cannot be read for secrets, before a command does half its work."""
+    from ..redact_gates import check_output
+
+    check_output()
+
+
+def _error_text(exc) -> str:
+    """What an error says, or another text that must not stop the command, for the terminal. It can
+    quote stored text, and an error of the detector's own a configured pattern."""
+    from ..redact import SecretPatternsUnavailable, why_unavailable
+
+    try:
+        if not isinstance(exc, SecretPatternsUnavailable):
+            return _shown(str(exc))
+    except SecretPatternsUnavailable as broken:
+        exc = broken
+    return why_unavailable(exc)
+
+
 def _backend_arg(args):
     """Return a CLI-selected backend from subcommand or global flags."""
     return getattr(args, "backend", None) or getattr(args, "global_backend", None)

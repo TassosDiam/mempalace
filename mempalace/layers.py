@@ -18,6 +18,7 @@ writes, and every open asks for ``read_only=True``; see ``_open_for_read`` for
 which backends honour that.
 """
 
+import functools
 import hashlib
 import os
 import sys
@@ -29,6 +30,8 @@ from pathlib import Path
 from . import paths
 from .config import MAX_NAME_LENGTH, MempalaceConfig
 from .metadata_types import is_bookkeeping
+from .redact import SecretPatternsUnavailable, why_unavailable
+from .redact_gates import output_excerpt, output_unavailable, output_value
 from .search_util import (
     _distance_to_similarity,
     _first_or_empty,
@@ -328,6 +331,37 @@ def fence_stored_memory(heading: str, text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# What is shown. A layer's text goes into a prompt, so its secrets are hidden,
+# each piece before it is cut (mempalace.redact_gates).
+# ---------------------------------------------------------------------------
+
+
+def shown_snippet(doc: str, limit: int) -> str:
+    """A drawer's text on one line of ``limit`` characters."""
+    return output_excerpt(doc.strip(), limit).replace("\n", " ")
+
+
+def shown_names(meta: dict) -> dict:
+    """What a line shows of a drawer beside its text; the file by its name alone."""
+    source = meta.get("source_file")
+    shown = {key: meta[key] for key in ("wing", "room", "authored_at") if key in meta}
+    return output_value({**shown, "source_file": Path(source).name if source else ""})
+
+
+def _or_why_not(show):
+    """``show``, or one line that says why the stored text cannot be read for secrets."""
+
+    @functools.wraps(show)
+    def run(*args, **kwargs):
+        try:
+            return show(*args, **kwargs)
+        except SecretPatternsUnavailable as exc:
+            return output_unavailable(why_unavailable(exc))
+
+    return run
+
+
+# ---------------------------------------------------------------------------
 # Layer 0 — Identity
 # ---------------------------------------------------------------------------
 
@@ -352,6 +386,9 @@ class Layer0:
 
     def render(self) -> str:
         """Return the identity text, or a sensible default."""
+        return output_value(self._read())
+
+    def _read(self) -> str:
         if self._text is not None:
             return self._text
 
@@ -369,7 +406,7 @@ class Layer0:
         return self._text
 
     def token_estimate(self) -> int:
-        return len(self.render()) // 4
+        return len(self._read()) // 4
 
 
 # ---------------------------------------------------------------------------
@@ -534,7 +571,8 @@ class Layer1:
             # A name stored before miners validated it can hold newlines or be
             # any length. This line is only a label, so it stays on one line and
             # must not crowd out the story.
-            room_line = f"\n[{' '.join(str(room).split())[:MAX_NAME_LENGTH]}]"
+            label = str(output_value({"room": room})["room"])
+            room_line = f"\n[{' '.join(label.split())[:MAX_NAME_LENGTH]}]"
             if total_len + len(room_line) > self.MAX_CHARS:
                 lines.append("  ... (more in L3 search)")
                 break
@@ -542,14 +580,8 @@ class Layer1:
             total_len += len(room_line)
 
             for meta, doc in entries:
-                source = Path(meta.get("source_file", "")).name if meta.get("source_file") else ""
-
-                # Truncate doc to keep L1 compact
-                snippet = doc.strip().replace("\n", " ")
-                if len(snippet) > 200:
-                    snippet = snippet[:197] + "..."
-
-                entry_line = f"  - {snippet}"
+                source = shown_names(meta)["source_file"]
+                entry_line = f"  - {shown_snippet(doc, 200)}"  # cut, to keep L1 compact
                 if source:
                     entry_line += f"  ({source})"
 
@@ -579,6 +611,7 @@ class Layer2:
         cfg = MempalaceConfig()
         self.palace_path = palace_path or cfg.palace_path
 
+    @_or_why_not
     def retrieve(self, wing: str = None, room: str = None, n_results: int = 10) -> str:
         """Retrieve drawers filtered by wing and/or room."""
         try:
@@ -595,7 +628,7 @@ class Layer2:
         try:
             docs, metas, capped = _get_drawer_rows(col, kwargs, n_results)
         except Exception as e:
-            return f"Retrieval error: {e}"
+            return f"Retrieval error: {output_value(str(e))}"
 
         label = f"wing={wing}" if wing else ""
         if room:
@@ -608,16 +641,10 @@ class Layer2:
         if capped:
             lines.append(capped_note)
         for doc, meta in zip(docs[:n_results], metas[:n_results]):
-            meta = meta or {}
-            doc = doc or ""
-            room_name = meta.get("room", "?")
-            source = Path(meta.get("source_file", "")).name if meta.get("source_file") else ""
-            snippet = doc.strip().replace("\n", " ")
-            if len(snippet) > 300:
-                snippet = snippet[:297] + "..."
-            entry = f"  [{room_name}] {snippet}"
-            if source:
-                entry += f"  ({source})"
+            names = shown_names(meta or {})
+            entry = f"  [{names.get('room', '?')}] {shown_snippet(doc or '', 300)}"
+            if names["source_file"]:
+                entry += f"  ({names['source_file']})"
             lines.append(entry)
 
         return "\n".join(lines)
@@ -638,6 +665,7 @@ class Layer3:
         cfg = MempalaceConfig()
         self.palace_path = palace_path or cfg.palace_path
 
+    @_or_why_not
     def search(self, query: str, wing: str = None, room: str = None, n_results: int = 5) -> str:
         """Semantic search, returns compact result text."""
         try:
@@ -653,8 +681,10 @@ class Layer3:
 
         try:
             rows = _query_drawer_rows(col, kwargs, n_results)
+        except SecretPatternsUnavailable:
+            raise
         except Exception as e:
-            return f"Search error: {e}"
+            return f"Search error: {output_value(str(e))}"
 
         if not rows:
             return "No results found."
@@ -662,22 +692,16 @@ class Layer3:
         metric = _metric_for_collection(col)
         lines = [f'## L3 — SEARCH RESULTS for "{query}"']
         for i, (doc, meta, dist) in enumerate(rows, 1):
-            meta = meta or {}
-            doc = doc or ""
+            names = shown_names(meta or {})
             similarity = round(_distance_to_similarity(dist, metric), 3)
-            wing_name = meta.get("wing", "?")
-            room_name = meta.get("room", "?")
-            source = Path(meta.get("source_file", "")).name if meta.get("source_file") else ""
 
-            snippet = doc.strip().replace("\n", " ")
-            if len(snippet) > 300:
-                snippet = snippet[:297] + "..."
-
-            lines.append(f"  [{i}] {wing_name}/{room_name} (sim={similarity})")
-            lines.append(f"      {snippet}")
-            if source:
-                lines.append(f"      src: {source}")
-            authored = (meta.get("authored_at") or "")[:10]
+            lines.append(
+                f"  [{i}] {names.get('wing', '?')}/{names.get('room', '?')} (sim={similarity})"
+            )
+            lines.append(f"      {shown_snippet(doc or '', 300)}")
+            if names["source_file"]:
+                lines.append(f"      src: {names['source_file']}")
+            authored = (names.get("authored_at") or "")[:10]
             if authored:
                 lines.append(f"      authored: {authored}")
 
@@ -726,7 +750,11 @@ class Layer3:
                     "metadata": meta,
                 }
             )
-        return hits
+        try:
+            return output_value(hits)
+        except SecretPatternsUnavailable as exc:
+            print(output_unavailable(why_unavailable(exc)), file=sys.stderr)
+            return []
 
 
 # ---------------------------------------------------------------------------
@@ -762,6 +790,12 @@ class MemoryStack:
         Args:
             wing: Optional wing filter for L1 (project-specific wake-up).
         """
+        try:
+            return self._wake_up(wing)
+        except SecretPatternsUnavailable as exc:
+            return f"## MemPalace — {output_unavailable(why_unavailable(exc))}"
+
+    def _wake_up(self, wing: str = None) -> str:
         parts = []
 
         # L0 is the identity layer.
@@ -773,8 +807,9 @@ class MemoryStack:
             self.l1.wing = wing
         try:
             parts.append(self.l1.generate())
-        except ImportError:
+        except (ImportError, SecretPatternsUnavailable):
             # mempalace cannot run here; exit non-zero so hooks inject nothing.
+            # A detector that does not work is said by wake_up.
             raise
         except Exception as exc:  # identity is still worth waking up with
             parts.append(f"## L1 — {recent_read_failure(exc)}")

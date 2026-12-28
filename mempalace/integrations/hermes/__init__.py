@@ -91,9 +91,14 @@ from mempalace.layers import (
     fence_stored_memory,
     fetch_recent_window,
     recent_read_failure,
+    shown_names,
+    shown_snippet,
 )
+from mempalace.output_filter import numbers_only
 from mempalace.palace import MineAlreadyRunning, get_collection
 from mempalace.query_sanitizer import sanitize_query, sanitizer_report
+from mempalace.redact import SecretPatternsUnavailable, why_unavailable
+from mempalace.redact_gates import output_unavailable, output_value
 from mempalace.search_util import build_where_filter
 from mempalace.searcher import search_memories
 from mempalace.tool_capabilities import MUTATING_TOOLS
@@ -128,7 +133,6 @@ def _l1_story_from_collection(
     segments". Keep all Chroma access on the single client the provider owns.
     """
     from collections import defaultdict
-    from pathlib import Path as _Path
 
     try:
         # Inline, no deadline: the caller holds _collection_lock for the whole
@@ -166,18 +170,16 @@ def _l1_story_from_collection(
     lines = []
     total = 0
     for room, entries in sorted(by_room.items()):
-        room_line = f"\n[{' '.join(str(room).split())[:MAX_NAME_LENGTH]}]"
+        label = str(output_value({"room": room})["room"])
+        room_line = f"\n[{' '.join(label.split())[:MAX_NAME_LENGTH]}]"
         if total + len(room_line) > max_chars:
             lines.append("  ... (more in L3 search)")
             break
         lines.append(room_line)
         total += len(room_line)
         for _imp, meta, doc in entries:
-            source = _Path(meta.get("source_file", "")).name if meta.get("source_file") else ""
-            snippet = (doc or "").strip().replace("\n", " ")
-            if len(snippet) > 200:
-                snippet = snippet[:197] + "..."
-            entry = f"  - {snippet}"
+            source = shown_names(meta)["source_file"]
+            entry = f"  - {shown_snippet(doc or '', 200)}"
             if source:
                 entry += f"  ({source})"
             if total + len(entry) > max_chars:
@@ -880,8 +882,11 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
         if not self._identity and not self._wake_up_cache:
             return ""
         parts = ["# MemPalace context"]
-        if self._identity:
-            parts.append(self._identity)
+        try:
+            if self._identity:
+                parts.append(output_value(self._identity))
+        except SecretPatternsUnavailable as exc:
+            return "\n\n".join([*parts, output_unavailable(why_unavailable(exc))])
         if self._wake_up_cache:
             parts.append(self._wake_up_cache)
         return "\n\n".join(parts)
@@ -901,15 +906,16 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
                 return ""
             lines = []
             for r in hits:
-                wing = r.get("wing", "")
-                room = r.get("room", "")
-                tag = f"[{wing}/{room}] " if wing else ""
-                text = (r.get("text") or "").strip()
+                shown = output_value({key: r.get(key) or "" for key in ("wing", "room", "text")})
+                tag = f"[{shown['wing']}/{shown['room']}] " if shown["wing"] else ""
+                text = shown["text"].strip()
                 if text:
                     lines.append(f"{tag}{text}")
             if not lines:
                 return ""
             return fence_stored_memory("## MemPalace — relevant context", "\n\n".join(lines))
+        except SecretPatternsUnavailable as exc:
+            return f"## MemPalace — {output_unavailable(why_unavailable(exc))}"
         except Exception as exc:
             logger.debug("MemPalace prefetch error: %s", exc)
             return ""
@@ -1057,66 +1063,71 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
     # ----- Tool dispatch ---------------------------------------------------
 
     def handle_tool_call(self, tool_name: str, args: Dict[str, Any], **kwargs: Any) -> str:
+        """The tool's answer as JSON, with the secrets of stored text hidden: every answer and
+        every error leaves here."""
+        answer = self._run_tool(tool_name, args)
+        try:
+            return json.dumps(output_value(answer))
+        except SecretPatternsUnavailable as exc:
+            why = why_unavailable(exc)
+        except (TypeError, ValueError) as exc:
+            logger.warning("MemPalace tool %s gave no JSON: %s", tool_name, type(exc).__name__)
+            return json.dumps({"error": f"{tool_name} failed: {type(exc).__name__}"})
+        if tool_name == "mempalace_status" and "error" not in answer:
+            return json.dumps(numbers_only(answer, why))
+        return json.dumps({"error": f"{why}; the call may have run, but its answer is not shown"})
+
+    def _run_tool(self, tool_name: str, args: Dict[str, Any]) -> Any:
         if self._cron_skipped:
-            return json.dumps({"error": "MemPalace not active (cron context)."})
+            return {"error": "MemPalace not active (cron context)."}
         if not self._initialized:
-            return json.dumps({"error": "MemPalace not initialized."})
+            return {"error": "MemPalace not initialized."}
         why = tool_name in MUTATING_TOOLS and self._why_not_stored()
         if why:
-            return json.dumps({"error": f"Not stored: {why}."})
+            return {"error": f"Not stored: {why}."}
         args = args or {}
         try:
             if tool_name == "mempalace_search":
-                return json.dumps(
-                    self._tool_search(
-                        query=args.get("query", ""),
-                        wing=args.get("wing"),
-                        room=args.get("room"),
-                        n_results=int(args.get("n_results", 5)),
-                    )
+                return self._tool_search(
+                    query=args.get("query", ""),
+                    wing=args.get("wing"),
+                    room=args.get("room"),
+                    n_results=int(args.get("n_results", 5)),
                 )
             if tool_name == "mempalace_status":
-                return json.dumps(self._tool_status())
+                return self._tool_status()
             if tool_name == "mempalace_list_wings":
-                return json.dumps(self._tool_list_wings())
+                return self._tool_list_wings()
             if tool_name == "mempalace_list_rooms":
-                return json.dumps(self._tool_list_rooms(args.get("wing", "")))
+                return self._tool_list_rooms(args.get("wing", ""))
             if tool_name == "mempalace_kg_query":
-                return json.dumps(
-                    self._tool_kg_query(
-                        entity=args.get("entity", ""),
-                        since=args.get("since"),
-                    )
+                return self._tool_kg_query(
+                    entity=args.get("entity", ""),
+                    since=args.get("since"),
                 )
             if tool_name == "mempalace_kg_add":
-                return json.dumps(
-                    self._tool_kg_add(
-                        subject=args.get("subject", ""),
-                        predicate=args.get("predicate", ""),
-                        obj=args.get("object", ""),
-                    )
+                return self._tool_kg_add(
+                    subject=args.get("subject", ""),
+                    predicate=args.get("predicate", ""),
+                    obj=args.get("object", ""),
                 )
             if tool_name == "mempalace_kg_invalidate":
-                return json.dumps(
-                    self._tool_kg_invalidate(
-                        subject=args.get("subject", ""),
-                        predicate=args.get("predicate", ""),
-                        obj=args.get("object", ""),
-                        ended=args.get("ended"),
-                    )
+                return self._tool_kg_invalidate(
+                    subject=args.get("subject", ""),
+                    predicate=args.get("predicate", ""),
+                    obj=args.get("object", ""),
+                    ended=args.get("ended"),
                 )
             if tool_name == "mempalace_kg_timeline":
-                return json.dumps(self._tool_kg_timeline(args.get("entity")))
+                return self._tool_kg_timeline(args.get("entity"))
             if tool_name == "mempalace_kg_stats":
-                return json.dumps(self._tool_kg_stats())
+                return self._tool_kg_stats()
             if tool_name == "mempalace_diary_write":
-                return json.dumps(self._tool_diary_write(args.get("entry", "")))
+                return self._tool_diary_write(args.get("entry", ""))
             if tool_name == "mempalace_diary_read":
-                return json.dumps(
-                    self._tool_diary_read(
-                        int(args.get("n", 10)),
-                        import_legacy=bool(args.get("import_legacy", False)),
-                    )
+                return self._tool_diary_read(
+                    int(args.get("n", 10)),
+                    import_legacy=bool(args.get("import_legacy", False)),
                 )
 
             # Tools that delegate directly to ``mempalace.mcp_server``'s
@@ -1136,10 +1147,14 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
             if result is not None:
                 return result
 
-            return json.dumps({"error": f"Unknown tool: {tool_name}"})
+            return {"error": f"Unknown tool: {tool_name}"}
+        except SecretPatternsUnavailable as exc:
+            # Its own message can quote a configured pattern.
+            logger.warning("MemPalace tool %s failed: %s", tool_name, why_unavailable(exc))
+            return {"error": f"{tool_name} failed: {why_unavailable(exc)}"}
         except Exception as exc:
             logger.exception("MemPalace tool %s failed", tool_name)
-            return json.dumps({"error": f"{tool_name} failed: {exc}"})
+            return {"error": f"{tool_name} failed: {exc}"}
 
     # Tools that need name-remapping when dispatching to
     # ``mempalace.mcp_server.tool_*``. Everything else uses
@@ -1175,10 +1190,10 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
         }
     )
 
-    def _dispatch_mcp_passthrough(self, tool_name: str, args: Dict[str, Any]) -> Optional[str]:
+    def _dispatch_mcp_passthrough(self, tool_name: str, args: Dict[str, Any]) -> Any:
         """Forward an allowlisted tool to its mempalace.mcp_server entry.
 
-        Returns the JSON-encoded result, or ``None`` if the tool isn't in
+        Returns its result, or ``None`` if the tool isn't in
         the allowlist (so the caller can fall through to the standard
         ``"Unknown tool"`` error).
         """
@@ -1189,13 +1204,13 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
         func_name = self._MCP_FUNC_REMAP.get(tool_name, tool_name.replace("mempalace_", "tool_", 1))
         func = getattr(_mp_mcp, func_name, None)
         if func is None:
-            return json.dumps({"error": f"{tool_name}: mempalace.mcp_server.{func_name} not found"})
+            return {"error": f"{tool_name}: mempalace.mcp_server.{func_name} not found"}
         # ``add_drawer`` is the only tool that needs a client-side default
         # — tag agent-originated drawers so they're distinguishable from
         # miner-ingested ones.
         if tool_name == "mempalace_add_drawer":
             args.setdefault("added_by", "hermes")
-        return json.dumps(func(**args))
+        return func(**args)
 
     # ----- Setup wizard integration ----------------------------------------
 
@@ -1310,7 +1325,7 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
         and "Failed to get segments" on the filing worker and subsequent reads.
         """
         try:
-            identity = self._identity or ""
+            identity = output_value(self._identity or "")
             if not identity:
                 try:
                     identity = Layer0().render()
@@ -1329,6 +1344,8 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
                 parts.append("")
             parts.append(l1)
             self._wake_up_cache = "\n".join(parts)
+        except SecretPatternsUnavailable as exc:
+            self._wake_up_cache = f"## MemPalace — {output_unavailable(why_unavailable(exc))}"
         except Exception as exc:
             logger.debug("MemPalace wake-up refresh error: %s", exc)
             self._wake_up_cache = ""

@@ -24,6 +24,7 @@ def cmd_kg(args):
     if action == "import-legacy":
         _kg_import_legacy(args, config)
         return
+    _check_shown()
     raw = getattr(args, "vocabulary", None)
     vocabulary = (
         tuple(v.strip().lower() for v in raw.split(",") if v.strip()) if raw else DEFAULT_VOCABULARY
@@ -43,10 +44,10 @@ def cmd_kg(args):
         try:
             plan = plan_normalize(facts, provider, vocabulary)
         except (ValueError, LLMError) as exc:
-            print(f"  Proposal failed: {exc}")
+            print(f"  Proposal failed: {_error_text(exc)}")
             sys.exit(1)
         path = save_normalize_plan(config, plan)
-        for row in plan["facts"]:
+        for row in _shown(plan["facts"]):
             print(
                 f"    {row['subject']} | {row['old_predicate']} -> {row['predicate']} | {row['object']}"
             )
@@ -63,7 +64,7 @@ def cmd_kg(args):
         print(f"  No plan at {normalize_plan_path(config)}. Run without --yes first.")
         sys.exit(1)
     except ValueError as exc:
-        print(f"  Plan is invalid: {exc}")
+        print(f"  Plan is invalid: {_error_text(exc)}")
         sys.exit(1)
     # The same cross-process writer lock the other repair commands hold: the
     # graph's own lock is process-local, and a running hub or another CLI
@@ -75,6 +76,15 @@ def cmd_kg(args):
         f"{result['skipped']} unchanged, {result['stale']} no longer open (left alone). "
         "Old wordings remain valid before that instant."
     )
+
+
+def _shown_id(stored_id: str) -> str:
+    """An id of the graph as it is, unless one of the names it was made from holds a secret."""
+    from ..knowledge_graph import id_as_spelled
+
+    spelled = id_as_spelled(stored_id)
+    shown = _shown_as("id", spelled)
+    return stored_id if shown == spelled else shown
 
 
 def _kg_import_legacy(args, config):
@@ -93,6 +103,7 @@ def _kg_import_legacy(args, config):
     apply = bool(getattr(args, "yes", False))
     # Every row passes the secret detector on its way in; without it nothing is copied.
     try:
+        _check_shown()
         if apply:
             # The same cross-process writer lock as normalize: a hub or another
             # CLI must not write facts while rows are copied in.
@@ -119,8 +130,8 @@ def _kg_import_legacy(args, config):
         print(f"\n  {len(entity_conflicts)} entity conflict(s) require review:")
         for conflict in entity_conflicts:
             print(
-                f"    {conflict['name']!r} ({conflict['id']}), "
-                f"target names: {conflict['target_names']!r}"
+                f"    {_shown(conflict['name'])!r} ({_shown_id(conflict['id'])}), "
+                f"target names: {_shown(conflict['target_names'])!r}"
             )
     skipped = counts["triples"]["entity_conflicts"]
     if skipped:
@@ -128,7 +139,7 @@ def _kg_import_legacy(args, config):
             f"\n  {len(skipped)} fact(s) not copied because their entities could not be resolved:"
         )
         for triple_id in skipped:
-            print(f"    {triple_id}")
+            print(f"    {_shown_id(triple_id)}")
     conflicts = counts["triples"]["conflicts"]
     if conflicts:
         print(
@@ -139,8 +150,8 @@ def _kg_import_legacy(args, config):
         )
         for c in conflicts:
             print(
-                f"    {c['subject']} | {c['predicate']} | {c['object']} "
-                f"(here: {c['current_object']})"
+                f"    {_shown_id(c['subject'])} | {_shown(c['predicate'])} | "
+                f"{_shown_id(c['object'])} (here: {_shown_id(c['current_object'])})"
             )
     id_conflicts = counts["triples"]["id_conflicts"]
     if id_conflicts:
@@ -150,6 +161,6 @@ def _kg_import_legacy(args, config):
             "facts before importing them:"
         )
         for triple_id in id_conflicts:
-            print(f"    {triple_id}")
+            print(f"    {_shown_id(triple_id)}")
     if not apply:
         print("\n  Nothing written. Re-run with --yes to copy them.")

@@ -29,6 +29,7 @@ from typing import Iterable, Optional
 from .config import MempalaceConfig
 from .fsio import atomic_write_json
 from .llm_client import parse_json_reply
+from .redact_gates import output_value
 from .timeutil import utc_now_iso, utc_now_z
 
 NORMALIZE_SCHEMA_VERSION = 1
@@ -81,6 +82,9 @@ def off_vocabulary_facts(kg, vocabulary: Iterable[str]) -> list[dict]:
 
 
 def _user_prompt(facts: list[dict], vocabulary: Iterable[str]) -> str:
+    """The prompt has no secret in it. The plan keeps the facts as they are stored: by them the
+    rewrite finds its row."""
+    facts = output_value(facts)
     lines = ["ALLOWED predicates: " + ", ".join(vocabulary), "", f"Facts ({len(facts)}):"]
     for i, f in enumerate(facts, 1):
         lines.append(
