@@ -817,7 +817,7 @@ def tool_check_duplicate(content: str, threshold: float = 0.9):
                             "wing": meta.get("wing", "?"),
                             "room": meta.get("room", "?"),
                             "similarity": similarity,
-                            "content": doc[:200] + "..." if len(doc) > 200 else doc,
+                            "content": _content_preview(doc),
                         }
                     )
         return {

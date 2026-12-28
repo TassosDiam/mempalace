@@ -173,7 +173,7 @@ class TestRouting:
         _set_hub(monkeypatch, _Hub(lambda *a: forwarded))
         local = _LoadedLocal(_FakeServer())
 
-        assert mcp_proxy._handle(dict(self._REQUEST), "/p", local) is forwarded
+        assert mcp_proxy._handle(dict(self._REQUEST), "/p", local) == forwarded
         assert local.load_count == 0
 
     def test_proxied_status_distinguishes_hub_and_local_update_state(self, monkeypatch):

@@ -1439,6 +1439,16 @@ def _http_serve_logstream_stream(handler) -> None:
             lambda ls: ls.list_events(since_event_id=after_id, limit=_SSE_BATCH_LIMIT, **filters)
         )
 
+    from ..redact import SecretPatternsUnavailable, why_unavailable
+    from ..redact_gates import check_output, output_value
+
+    try:
+        check_output()
+    except SecretPatternsUnavailable as exc:
+        # An event is shown read or not at all, and once the stream is open no status can say why.
+        handler._send_json(503, {"error": f"{why_unavailable(exc)}; no event is shown"})
+        return
+
     try:
         if cursor is None:
             # Live tail: only post-connect events. On an empty log the
@@ -1484,8 +1494,9 @@ def _http_serve_logstream_stream(handler) -> None:
             for event in events:
                 # One SSE field per id: a line break in an id (a remote event
                 # applied before ids were checked) must not open another field.
-                event_id = str(event["id"]).replace("\r", " ").replace("\n", " ")
-                frame = f"id: {event_id}\nevent: logstream\ndata: {dumps_internal(event)}\n\n"
+                shown = output_value(event)
+                event_id = str(shown["id"]).replace("\r", " ").replace("\n", " ")
+                frame = f"id: {event_id}\nevent: logstream\ndata: {dumps_internal(shown)}\n\n"
                 handler.wfile.write(frame.encode("utf-8"))
                 cursor = event["id"]
                 last_write = time.monotonic()
@@ -1496,6 +1507,13 @@ def _http_serve_logstream_stream(handler) -> None:
                 handler.wfile.flush()
                 last_write = time.monotonic()
             time.sleep(_SSE_POLL_BASE_S + random.random() * _SSE_POLL_JITTER_S)
+    except SecretPatternsUnavailable as exc:
+        # The detector stopped working. No id is sent, so a client that comes back with the last
+        # one gets the event that could not be read.
+        with contextlib.suppress(OSError):
+            why = dumps_internal({"error": f"{why_unavailable(exc)}; the stream ends here"})
+            handler.wfile.write(f"event: error\ndata: {why}\n\n".encode("utf-8"))
+            handler.wfile.flush()
     except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
         pass  # client went away — the normal way an SSE stream ends
     finally:

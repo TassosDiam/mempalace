@@ -165,8 +165,14 @@ def _closet_boosts(closets_col, *, query: str, n_results: int, where: dict) -> d
     for rank, (doc, meta, distance) in enumerate(closets):
         source = (meta or {}).get("source_file", "")
         if source and source not in boosts:
-            boosts[source] = (rank, distance, (doc or "")[:200])
+            boosts[source] = (rank, distance, doc or "")
     return boosts
+
+
+def _closet_preview(document: str) -> str:
+    from ..redact_gates import output_preview
+
+    return output_preview(document, 200)
 
 
 # Folding copies can leave fewer distinct passages than asked for while the
@@ -463,7 +469,8 @@ def search_memories(
         return _search_error_result(f"Search error: {e}")
 
     # Gather closet hits (best-per-source) to build a boost lookup.
-    closet_boost_by_source: dict = {}  # source_file -> (rank, closet_dist, preview)
+    closet_boost_by_source: dict = {}  # source_file -> (rank, closet_dist, document)
+    closet_previews: dict = {}
     try:
         closets_col = get_closets_collection(palace_path, create=False, read_only=True)
         closet_boost_by_source = _closet_boosts(
@@ -512,11 +519,13 @@ def search_memories(
         matched_via = "drawer"
         closet_preview = None
         if source in closet_boost_by_source:
-            c_rank, c_dist, c_preview = closet_boost_by_source[source]
+            c_rank, c_dist, closet = closet_boost_by_source[source]
             if c_dist <= CLOSET_DISTANCE_CAP and c_rank < len(CLOSET_RANK_BOOSTS):
                 boost = CLOSET_RANK_BOOSTS[c_rank]
                 matched_via = "drawer+closet"
-                closet_preview = c_preview
+                if source not in closet_previews:
+                    closet_previews[source] = _closet_preview(closet)
+                closet_preview = closet_previews[source]
 
         # On the cosine scale, so l2 and ip palaces rank the same way.
         effective_dist = _boosted_cosine_distance(dist, boost, metric)

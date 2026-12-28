@@ -133,7 +133,7 @@ def test_a_config_that_would_stop_a_mine_stops_the_check(source, cfg, monkeypatc
     (cfg / "config.json").write_text('{"secret_patterns": ["(' + WEAK + '"]}')
     code, out, err = _run(monkeypatch, capsys, "check", source)
     assert code == 1 and out == ""
-    assert "fix config.json" in err and WEAK not in err
+    assert "fix secret_patterns in config.json" in err and WEAK not in err
 
 
 def test_a_samples_file_that_is_there_is_an_error(source, tmp_path, monkeypatch, capsys):

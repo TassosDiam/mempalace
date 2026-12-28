@@ -38,6 +38,7 @@ from .hub_client import (
     sent_nothing,
 )
 from .mcp_session import refusal
+from .output_filter import answer
 from .stored_text import dumps_client
 from .update_awareness import cached_update_status, schedule_update_check
 
@@ -305,6 +306,12 @@ def _search_stays_local(request: dict, backend) -> bool:
 
 
 def _handle(request: dict, palace_path, local: _LocalServer, backend=None):
+    """Answer one request, with the secrets in it hidden here too: the hub can be older, or have
+    its filter off."""
+    return answer(request, lambda _: _route(request, palace_path, local, backend))
+
+
+def _route(request: dict, palace_path, local: _LocalServer, backend=None):
     """Route one request: live hub first, this process otherwise."""
     if not isinstance(request, dict):
         # What the full server answers it with.

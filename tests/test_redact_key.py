@@ -269,8 +269,7 @@ def test_every_gate_stops_on_an_unusable_key(_config):
         (gates.redact_text, (None,)),
         (gates.redact_value, ({"note": PROSE},)),
         (gates.redact_value, (7,)),
-        (gates.redact_tool_arguments, ("mempalace_search", {"query": PROSE})),
-        (gates.redact_tool_arguments, ("mempalace_status", {})),
+        (gates.redact_tool_arguments, ("mempalace_add_drawer", {"content": PROSE})),
         (gates.redact_documents, ([PROSE],)),
         (gates.redact_documents, (None,)),
         (gates.redact_metadatas, ([{"wing": "w"}],)),
@@ -325,7 +324,7 @@ def _break(cfg, broken):
     if broken == "key":
         return f"redaction key {_damage(cfg)} is not 64 hex digits", "config.json"
     (cfg / "config.json").write_text(f'{{"secret_patterns": ["{_PATTERN}"]}}')
-    return "fix config.json", KEY_FILE
+    return "fix secret_patterns in config.json", KEY_FILE
 
 
 def _says(said, cause, other):
@@ -342,7 +341,7 @@ def test_an_mcp_call_names_the_cause(_config, broken):
 
     cause, other = _break(_config, broken)
     with pytest.raises(ToolArgumentError) as caught:
-        validate_tool_arguments("mempalace_search", {"query": PROSE})
+        validate_tool_arguments("mempalace_diary_write", {"entry": PROSE})
     _says(str(caught.value), cause, other)
     assert str(caught.value).endswith("; the call was not run")
 

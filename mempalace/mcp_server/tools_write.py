@@ -39,7 +39,9 @@ def _response_safe_meta(meta):
 
 
 def _content_preview(content):
-    return content[:200] + "..." if len(content) > 200 else content
+    from ..redact_gates import output_preview
+
+    return output_preview(content, 200) + "..." if len(content) > 200 else content
 
 
 def _single_drawer_record(col, drawer_id: str):
@@ -876,7 +878,7 @@ def tool_mine(
     global _metadata_cache
     from ..daemon import LOCK_REFUSAL_ERROR_CLASS
     from ..palace import MineAlreadyRunning, MineFileErrors, MineValidationError
-    from ..redact_gates import off_notice
+    from ..redact_gates import off_notice, output_tail
 
     if not _config.palace_path:
         np = _no_palace()
@@ -1046,7 +1048,7 @@ def tool_mine(
             payload["failed_files"] = list(_result.failed_files[:20])
         cap = 4000
         if len(output) > cap:
-            payload["output"] = output[-cap:]
+            payload["output"] = output_tail(output, cap)
             payload["output_truncated"] = True
             # The header said this, and the header is what was cut.
             redaction = off_notice()
@@ -1272,17 +1274,26 @@ def _with_source_bytes(payload: dict) -> dict:
     """Add the drawer's exact source bytes, base64, when it names an encoding.
 
     A client shows a stray source byte as U+FFFD; these bytes are what the
-    source held for this drawer's text (newlines as read, in text mode).
+    source held for this drawer's text (newlines as read, in text mode). With
+    a secret in the text they are the bytes of the text that is shown.
     """
     import base64
 
     from ..fsio import encode_source
+    from ..redact_gates import output_value
 
     encoding = payload.get("metadata", {}).get("source_encoding")
     if not encoding:
         return payload
+    # The filter of the answer cannot see into base64, so what it would hide goes first.
+    content = output_value(payload["content"])
+    if content != payload["content"]:
+        payload["content"] = content
+        payload["source_bytes_note"] = (
+            "secrets in the text are hidden, so these are not the exact bytes of the source"
+        )
     try:
-        raw = encode_source(payload["content"], encoding)
+        raw = encode_source(content, encoding)
     except (UnicodeEncodeError, ValueError):
         # The text no longer fits the stamp (a drawer edited before stamps
         # were dropped on update); the drawer still comes back.

@@ -93,11 +93,13 @@ def _preview_event(event: dict) -> dict:
     strictly *after* that id, so passing the truncated event's own id
     skips it; repeat the original filters with ``preview=false`` (and
     ``correlation_id`` / ``from_agent`` as needed) instead."""
+    from ..redact_gates import output_preview
+
     body = event.get("body") or ""
     if len(body) <= _PREVIEW_BODY_CHARS:
         return event
     out = dict(event)
-    out["body"] = body[:_PREVIEW_BODY_CHARS]
+    out["body"] = output_preview(body, _PREVIEW_BODY_CHARS)
     out["body_truncated"] = True
     out["body_length"] = len(body)
     return out
@@ -260,6 +262,13 @@ def tool_artifact_put(kind: str, content: str, created_by: str, metadata: dict =
     return {"success": True, "artifact": artifact}
 
 
+# Only what is shown changes, so the stored digest is still that of what is stored.
+_ARTIFACT_REDACTED = (
+    "Secrets in the content are hidden, so it is not the exact text that was stored: it does not"
+    " match sha256, and git apply can fail on a patch."
+)
+
+
 def tool_artifact_get(artifact_id: str):
     """Fetch an artifact by id — exact content and metadata."""
     try:
@@ -268,7 +277,12 @@ def tool_artifact_get(artifact_id: str):
         return {"error": str(e)}
     if artifact is None:
         return {"error": f"artifact {artifact_id!r} not found"}
-    return {"artifact": artifact}
+    from ..redact_gates import output_value
+
+    content = output_value(artifact["content"])
+    if content == artifact["content"]:
+        return {"artifact": artifact}
+    return {"artifact": {**artifact, "content": content}, "redacted": _ARTIFACT_REDACTED}
 
 
 def tool_patch_submit(

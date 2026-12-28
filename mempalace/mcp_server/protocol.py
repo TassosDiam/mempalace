@@ -692,10 +692,10 @@ def _decorate_mcp_tool_result(tool_name: str, result):
     """Attach MCP transport-only diagnostics outside handle_request complexity."""
 
     if tool_name == "mempalace_status" and isinstance(result, dict):
-        from ..redact_gates import off_notice
+        from ..redact_gates import off_notice, output_off_notice
         from ..update_awareness import cached_update_status, schedule_update_check
 
-        redaction = off_notice()
+        redaction = " ".join(filter(None, (off_notice(), output_off_notice())))
         if redaction:
             result["redaction"] = redaction
         result.setdefault("sqlite_integrity", _sqlite_integrity_payload())
@@ -951,6 +951,9 @@ def call_tool(req_id, params: dict, internal: bool = False, forward_refused_writ
     # Default to filtering on inspect failure (safe fallback).
     import inspect
 
+    from ..output_filter import Clean
+    from ..redact import SecretPatternsUnavailable
+
     schema_props = TOOLS[tool_name]["input_schema"].get("properties", {})
     try:
         handler = TOOLS[tool_name]["handler"]
@@ -980,7 +983,11 @@ def call_tool(req_id, params: dict, internal: bool = False, forward_refused_writ
     try:
         tool_args = validate_tool_arguments(tool_name, tool_args)
     except ToolArgumentError as e:
-        return _json_rpc_error(req_id, -32602, f"Invalid params for tool {tool_name}: {e}"), None
+        message = f"Invalid params for tool {tool_name}: {e}"
+        if isinstance(e.__cause__, SecretPatternsUnavailable):
+            # Says that the call was not run, which nothing else can once the detector is down.
+            message = Clean(message)
+        return _json_rpc_error(req_id, -32602, message), None
     tool_args.pop("wait_for_previous", None)
     # A lease this call takes is released when it ends; one already held
     # (writable HTTP, an embedding host) is left alone.
@@ -1040,6 +1047,13 @@ def call_tool(req_id, params: dict, internal: bool = False, forward_refused_writ
 
 
 def handle_request(request):
+    """Answer one JSON-RPC request, with the secrets in what it answers hidden."""
+    from ..output_filter import answer
+
+    return answer(request, _handle_request)
+
+
+def _handle_request(request):
     global _last_request_time
     if not isinstance(request, dict):
         return {

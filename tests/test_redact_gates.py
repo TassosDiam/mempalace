@@ -1289,7 +1289,10 @@ def _crash_the_detector(monkeypatch) -> None:
 @pytest.mark.parametrize(
     "broken, message",
     [
-        ("config", "secret redaction is unavailable (fix config.json); nothing was copied"),
+        (
+            "config",
+            "secret redaction is unavailable (fix secret_patterns in config.json); nothing was copied",
+        ),
         ("crash", "the secret detector raised ValueError; nothing was copied"),
     ],
 )
@@ -1640,7 +1643,7 @@ def test_a_config_broken_during_a_call_is_named_by_its_file_only(
     reply = json.dumps(call(tool, arguments, internal), default=str)
 
     assert "MARKzQ7" not in reply
-    refused = "secret redaction is unavailable (fix config.json)"
+    refused = "secret redaction is unavailable (fix secret_patterns in config.json)"
     # A client sees the class alone where a tool lets the error through, and the daemon the reason.
     assert refused in reply or (not internal and '"SecretPatternsUnavailable"' in reply)
 

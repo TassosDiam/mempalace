@@ -1042,13 +1042,15 @@ def follow_tunnels(wing: str, room: str, col=None, config=None, record: bool = T
     if col and connections:
         drawer_ids = [c["drawer_id"] for c in connections if c.get("drawer_id")]
         if drawer_ids:
+            from .redact_gates import output_preview
+
             try:
                 results = col.get(ids=drawer_ids, include=["documents", "metadatas"])
                 drawer_map = dict(zip(results["ids"], results["documents"]))
                 for c in connections:
                     did = c.get("drawer_id")
                     if did and did in drawer_map:
-                        c["drawer_preview"] = drawer_map[did][:300]
+                        c["drawer_preview"] = output_preview(drawer_map[did], 300)
             except Exception:
                 logger.debug("Drawer preview hydration failed", exc_info=True)
 

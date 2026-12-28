@@ -529,7 +529,12 @@ _UNHASHED = {"custom": "[redacted custom]", "code": "[redacted code]"}
 
 class SecretPatternsUnavailable(RuntimeError):
     """The configured secret patterns could not be read or compiled. Writing without them could
-    store a credential they would have caught, so the write stops instead."""
+    store a credential they would have caught, so the write stops instead. ``setting`` is the one in
+    ``config.json`` that is wrong, when it is known."""
+
+    def __init__(self, message: str = "", setting: Optional[str] = None):
+        super().__init__(message)
+        self.setting = setting
 
 
 class SecretRedactionFailed(SecretPatternsUnavailable):
@@ -547,18 +552,28 @@ class RedactionKeyUnusable(SecretPatternsUnavailable):
 def why_unavailable(exc: SecretPatternsUnavailable) -> str:
     """Why the detector stopped a call, as a clause a caller may print, log or send to a client.
 
-    A config error is named by its file only: its own message can quote a configured pattern, and
-    one written as a literal password is that password."""
+    A config error is named by its file and setting only: its own message can quote a configured
+    pattern, and one written as a literal password is that password."""
     if isinstance(exc, SecretRedactionFailed):
         return str(exc)
-    fix = str(exc) if isinstance(exc, RedactionKeyUnusable) else "fix config.json"
+    if isinstance(exc, RedactionKeyUnusable):
+        fix = str(exc)
+    else:
+        fix = f"fix {exc.setting} in config.json" if exc.setting else "fix config.json"
     return f"secret redaction is unavailable ({fix})"
 
 
 # A placeholder this module wrote. Every pass matches it first and keeps it as it is, so a later
 # pass never rewrites an earlier one's work, and redaction is idempotent even when a configured
 # pattern would match its hex. An env placeholder's name is scanned before that (_redact_env_names).
-_PLACEHOLDER = r"\[redacted (?:[a-z]+ hmac:[0-9a-f]{8}|custom|code|assignment|env [A-Za-z_][A-Za-z0-9_]{0,80})\]"
+# One that was made where there was no key for the hash (reading) names its kind alone.
+_HASHED_KINDS = "|".join(
+    sorted({*DEFAULT_PATTERNS, *SHAPE_PATTERNS, "encoded", "ethkey", "keypair", "mnemonic"})
+)
+_PLACEHOLDER = (
+    rf"\[redacted (?:[a-z]+ hmac:[0-9a-f]{{8}}|{_HASHED_KINDS}|custom|code|assignment"
+    r"|env [A-Za-z_][A-Za-z0-9_]{0,80})\]"
+)
 
 _KEEP = re.compile(_PLACEHOLDER)
 
@@ -603,7 +618,9 @@ def _pass(pairs: List[Tuple[str, str]]) -> Pass:
     except re.error as exc:
         # A pattern with a global inline flag ("(?i)…") compiles alone but not inside a group;
         # scope it instead ("(?i:…)").
-        raise SecretPatternsUnavailable(f"secret pattern does not combine: {exc}") from exc
+        raise SecretPatternsUnavailable(
+            f"secret pattern does not combine: {exc}", "secret_patterns"
+        ) from exc
     return Pass(combined, [k for k, _p in pairs], singles)
 
 
@@ -615,17 +632,21 @@ def _compile(extra: Tuple[str, ...], off: FrozenSet[str] = frozenset()) -> List[
         try:
             re.compile(pattern)
         except re.error as exc:
-            raise SecretPatternsUnavailable(f"invalid secret pattern {pattern!r}: {exc}") from exc
+            raise SecretPatternsUnavailable(
+                f"invalid secret pattern {pattern!r}: {exc}", "secret_patterns"
+            ) from exc
         if _GLOBAL_INLINE_FLAG.search(pattern):
             # Python 3.10 only warns about one inside a group; 3.11+ refuses it. Refuse it on all.
             raise SecretPatternsUnavailable(
-                f"secret pattern {pattern!r} uses a global inline flag; scope it as (?i:...)"
+                f"secret pattern {pattern!r} uses a global inline flag; scope it as (?i:...)",
+                "secret_patterns",
             )
         if _NUMBERED_GROUP_REF.search(pattern):
             # Numbers count every group of the alternation, so "\2" would point at another
             # pattern's group as soon as one with groups shares the scan, and quietly stop matching.
             raise SecretPatternsUnavailable(
-                f"secret pattern {pattern!r} uses a numbered group reference; name the group"
+                f"secret pattern {pattern!r} uses a numbered group reference; name the group",
+                "secret_patterns",
             )
     defaults = [(kind, p) for kind, p in DEFAULT_PATTERNS.items() if kind not in off]
     return ([_pass(defaults)] if defaults else []) + [_pass([("custom", p)]) for p in extra]
@@ -1286,7 +1307,7 @@ def config_switch(config: Dict[str, Any], key: str) -> bool:
 def _string_list(config: Dict[str, Any], key: str) -> Tuple[str, ...]:
     raw = config.get(key, [])
     if not isinstance(raw, list) or not all(isinstance(v, str) and v for v in raw):
-        raise SecretPatternsUnavailable(f"{key} must be a list of non-empty strings")
+        raise SecretPatternsUnavailable(f"{key} must be a list of non-empty strings", key)
     return tuple(raw)
 
 
@@ -1295,7 +1316,9 @@ def _shapes_anywhere(config: Dict[str, Any]) -> bool:
     if mode is None:
         return False
     if not isinstance(mode, str) or mode not in SHAPE_MODES:
-        raise SecretPatternsUnavailable(f"secret_shapes must be one of {list(SHAPE_MODES)}")
+        raise SecretPatternsUnavailable(
+            f"secret_shapes must be one of {list(SHAPE_MODES)}", "secret_shapes"
+        )
     return mode == "all"
 
 
@@ -1329,7 +1352,8 @@ def _load() -> Tuple[List[Pass], _Settings]:
     unknown = sorted(off - rule_names())
     if unknown:
         raise SecretPatternsUnavailable(
-            f"secret_rules_off names unknown rules {unknown}; known: {sorted(rule_names())}"
+            f"secret_rules_off names unknown rules {unknown}; known: {sorted(rule_names())}",
+            "secret_rules_off",
         )
     settings = _Settings(
         off=off,
@@ -1351,7 +1375,8 @@ def _state() -> Tuple[List[Pass], _Settings]:
         state = _cache["patterns"], _cache["settings"]
     # A key that is there and cannot be used stops every text, not only one with a hash to write:
     # otherwise a write would fail or not by what it holds. A missing key is made when needed.
-    _key_in(os.path.dirname(key[0]), make=False)
+    if _READING.get() is None:
+        _key_in(os.path.dirname(key[0]), make=False)
     return state
 
 
@@ -1570,6 +1595,30 @@ def in_trial() -> bool:
     return _TRIAL.get() is not None
 
 
+class _Reading:
+    """One text or answer that is read: whether the key for its hashes was found missing."""
+
+    keyless = False
+
+
+_READING: contextvars.ContextVar[Optional[_Reading]] = contextvars.ContextVar(
+    "reading", default=None
+)
+
+
+@contextlib.contextmanager
+def reading() -> Iterator[None]:
+    """For text that is shown and not stored. What is hidden does not depend on ``redaction.key``,
+    so where the key cannot be made or read a placeholder inside this block has no hash
+    (``[redacted github]``), and the text is still read. A write needs the key: its placeholder
+    stays, and without the hash nobody could check a value against it."""
+    token = _READING.set(_Reading())
+    try:
+        yield
+    finally:
+        _READING.reset(token)
+
+
 def _placeholder(kind: str, value: str) -> str:
     if kind in _UNHASHED:
         # A configured pattern may catch a guessable value (a password), and a one-time code is
@@ -1579,7 +1628,17 @@ def _placeholder(kind: str, value: str) -> str:
     # a value that may hold any character (an otpauth URI, a PEM header line). Any other string
     # encodes to the same bytes either way, so its placeholder is unchanged.
     data = value.encode("utf-8", "surrogatepass")
-    digest = hmac.new(_hash_key(), data, hashlib.sha256).hexdigest()[:8]
+    read = _READING.get()
+    if read is not None and read.keyless:
+        return f"[redacted {kind}]"
+    try:
+        key = _hash_key()
+    except RedactionKeyUnusable:
+        if read is None:
+            raise
+        read.keyless = True  # and it is not looked for again in the same text
+        return f"[redacted {kind}]"
+    digest = hmac.new(key, data, hashlib.sha256).hexdigest()[:8]
     return f"[redacted {kind} hmac:{digest}]"
 
 
@@ -1675,6 +1734,20 @@ def first_characters(text: str, shown: int) -> str:
         if mark.end() > shown:
             return text[: mark.end() if mark.start() < shown else shown]
     return text[:shown]
+
+
+def last_characters(text: str, shown: int) -> str:
+    """The last ``shown`` characters of a redacted ``text``, and the start of the placeholder that
+    the first of them is in."""
+    start = max(0, len(text) - shown)
+    for mark in _KEEP.finditer(text):
+        if mark.end() > start:
+            return text[min(start, mark.start()) :]
+    return text[start:]
+
+
+def count_placeholders(text: str) -> int:
+    return sum(1 for _ in _KEEP.finditer(text))
 
 
 def _cut(command: str, clean: str, shown: int) -> str:

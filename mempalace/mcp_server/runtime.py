@@ -72,6 +72,13 @@ def _request_is_mutating(request: dict) -> bool:
 
 
 def _dispatch_stdio_request(request: dict):
+    """Answer one stdio request, with the secrets in what a hub answers hidden here too."""
+    from ..output_filter import answer
+
+    return answer(request, _route_stdio_request)
+
+
+def _route_stdio_request(request: dict):
     """Route one stdio request: live hub first, local handling otherwise.
 
     The hub check runs per request (a tiny local JSON read), so a hub that

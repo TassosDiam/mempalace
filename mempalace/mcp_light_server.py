@@ -45,6 +45,7 @@ from .hub_client import (  # noqa: E402
     tool_result,
 )
 from .mcp_session import refuse_tool  # noqa: E402
+from .output_filter import answer  # noqa: E402
 from .query_parser import (  # noqa: E402
     QueryParseError,
     parse_coordinate_input,
@@ -897,8 +898,25 @@ def _supported_protocol_versions():
     return _SUPPORTED_PROTOCOL_VERSIONS
 
 
+def _answer_light(request: Any, run) -> Optional[Dict[str, Any]]:
+    """What ``run`` answers, with the secrets in it hidden. Each way out of this server ends here,
+    after the tunnels are added to a search."""
+
+    def underlying():
+        params = request.get("params") if isinstance(request, dict) else None
+        if not isinstance(params, dict) or not isinstance(params.get("name"), str):
+            return None
+        return _classify_underlying_tool(params["name"], params.get("arguments") or {})
+
+    return answer(request, run, underlying)
+
+
 def handle_light_request(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Process a single JSON-RPC request for the lightweight MCP server."""
+    """Answer a single JSON-RPC request for the lightweight MCP server."""
+    return _answer_light(request, _handle_light_request)
+
+
+def _handle_light_request(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if _mcp_server_loaded():
         _get_mcp_server()._last_request_time = time.monotonic()
     if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
@@ -1313,6 +1331,10 @@ class _LightHubProxy:
         return forwarded, taxonomy_wing, resp
 
     def handle(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Answer one request. The hub can be older than the filter, or have it off."""
+        return _answer_light(request, self._route)
+
+    def _route(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
             return {
                 "jsonrpc": "2.0",
@@ -1450,6 +1472,13 @@ def _dispatch_light_stdio_tool(request):
 
 
 def _dispatch_light_request(request, dispatch, *, read_lock=nullcontext):
+    """Answer a request for the light catalog through a transport's ``dispatch``."""
+    return _answer_light(
+        request, lambda _: _translate_light_request(request, dispatch, read_lock=read_lock)
+    )
+
+
+def _translate_light_request(request, dispatch, *, read_lock=nullcontext):
     """Translate the light catalog to core tools before dispatching through a transport."""
     if (
         isinstance(request, dict)

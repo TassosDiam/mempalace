@@ -31,6 +31,13 @@ is redacted as an id is (:func:`_key_names`).
 
 A placeholder is never matched again, so text that passes both layers is redacted once.
 
+A palace can hold text from before these gates, or from while they were off. So stored text is read
+again when it leaves: :mod:`mempalace.output_filter` puts every answer of a server through
+:func:`output_value`, and a tool that shows only a part of a stored text takes the part with
+:func:`output_preview` or :func:`output_tail`, since half a value matches no rule. The filter has a
+switch of its own, ``redact_output`` and ``MEMPALACE_REDACT_OUTPUT``, with the rules of the one
+below, and works also while the gates are off. It changes what is shown, never what is stored.
+
 ``redact_secrets`` in ``config.json`` turns every gate off when it is the JSON value ``false``; any
 other value leaves them on, with a warning. ``MEMPALACE_REDACT_SECRETS`` in the environment wins
 over it and takes the usual flag words (``0``, ``false``, ``no``, ``off``); a word it does not know
@@ -47,52 +54,68 @@ the first stop it on this one too; its message names the error's type and nothin
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import functools
 import inspect
+import json
 import re
 import threading
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, Iterator, Optional, Tuple
 
 from . import redact as _redact
 from ._env import env_flag, env_str
 from .privacy import hide_private_text
+from .tool_capabilities import READ_TOOLS
 
 # ── On or off ────────────────────────────────────────────────────────────
 
-_ENV_TOGGLE = "MEMPALACE_REDACT_SECRETS"
-_toggle_lock = threading.Lock()
-_toggle_cache: dict = {"key": None, "on": True}
-_CONFIG_OFF = "redact_secrets is false in config.json"
 
+class _Switch:
+    """A setting that is on unless the variable or ``config.json`` turns it off.
 
-def _toggle() -> Tuple[bool, str]:
-    """Whether the gates redact, and what turned them off (empty while they are on).
-
-    The variable takes the usual flag words; one it does not know leaves the gates on, with
+    The variable takes the usual flag words; one it does not know leaves the setting on, with
     the warning every flag gives, and the config is not read. The config takes only a JSON
     boolean (:func:`~mempalace.redact.config_switch`)."""
-    env = env_str(_ENV_TOGGLE)
-    if env is not None:
-        if env_flag(_ENV_TOGGLE) is False:
-            return False, f"{_ENV_TOGGLE}={env}"
-        return True, ""
-    key = _redact._config_signature()
-    with _toggle_lock:
-        cached, on = _toggle_cache["key"] == key, _toggle_cache["on"]
-    if not cached:
-        from .config import MempalaceConfig
 
-        on = _redact.config_switch(MempalaceConfig()._file_config, "redact_secrets")
-        with _toggle_lock:
-            _toggle_cache["key"] = key
-            _toggle_cache["on"] = on
-    return on, "" if on else _CONFIG_OFF
+    def __init__(self, variable: str, key: str):
+        self.variable, self.key = variable, key
+        self._lock = threading.Lock()
+        self._cached: Tuple[Any, bool] = (None, True)
+
+    def read(self) -> Tuple[bool, str]:
+        """Whether it is on, and what turned it off (empty while it is on). Read again whenever
+        the config file or the variable changes."""
+        env = env_str(self.variable)
+        if env is not None:
+            if env_flag(self.variable) is False:
+                return False, f"{self.variable}={env}"
+            return True, ""
+        signature = _redact._config_signature()
+        with self._lock:
+            cached, on = self._cached
+        if cached != signature:
+            from .config import MempalaceConfig
+
+            on = _redact.config_switch(MempalaceConfig()._file_config, self.key)
+            with self._lock:
+                self._cached = signature, on
+        return on, "" if on else f"{self.key} is false in config.json"
+
+
+_SECRETS = _Switch("MEMPALACE_REDACT_SECRETS", "redact_secrets")
+_OUTPUT = _Switch("MEMPALACE_REDACT_OUTPUT", "redact_output")
 
 
 def enabled() -> bool:
-    """Whether the gates redact. Read again whenever the config file or the variable changes; a
-    trial run (:func:`mempalace.redact.trial`) redacts whatever they say."""
-    return _redact.in_trial() or _toggle()[0]
+    """Whether the gates redact; a trial run (:func:`mempalace.redact.trial`) redacts whatever the
+    settings say."""
+    return _redact.in_trial() or _SECRETS.read()[0]
+
+
+def output_enabled() -> bool:
+    """Whether stored text is redacted when it is shown."""
+    return _OUTPUT.read()[0]
 
 
 def off_notice() -> Optional[str]:
@@ -101,10 +124,18 @@ def off_notice() -> Optional[str]:
     ``mempalace status`` prints it, each mine prints it in its header, the MCP status tool returns
     it as ``redaction``, and each hook run that writes puts it in the hook log. A mine says it in
     the process that stores the text, so one run by the daemon or a hub reports their setting."""
-    on, why = _toggle()
+    on, why = _SECRETS.read()
     if on:
         return None
     return f"Secret redaction is off ({why}): secrets in new text are stored as they are."
+
+
+def output_off_notice() -> Optional[str]:
+    """:func:`off_notice` for what is shown."""
+    on, why = _OUTPUT.read()
+    if on:
+        return None
+    return f"Output redaction is off ({why}): secrets in stored text are shown as they are."
 
 
 def print_off_notice() -> None:
@@ -493,11 +524,16 @@ def redact_tool_arguments(tool_name: str, arguments):
     ``<private>`` spans before them for a tool that hides those (:data:`HIDES_PRIVATE_SPANS`).
 
     Run on every call before the tool, the WAL, the daemon's queue or a hub sees the arguments,
-    so a query or a filter holding a secret matches the placeholder it was stored as."""
-    if not enabled():
+    so a query or a filter holding a secret matches the placeholder it was stored as.
+
+    A call with no arguments passes also when the detector does not work: it has nothing to redact,
+    and one of them is the status, which says what is wrong. A tool that only reads needs no
+    ``redaction.key`` (:func:`~mempalace.redact.reading`)."""
+    if not arguments or not enabled():
         return arguments
-    _redact.patterns()
-    return _keyed("", arguments, spans=tool_name in HIDES_PRIVATE_SPANS)
+    with _redact.reading() if tool_name in READ_TOOLS else contextlib.nullcontext():
+        _redact.patterns()
+        return _keyed("", arguments, spans=tool_name in HIDES_PRIVATE_SPANS)
 
 
 def _redact_metadata(meta):
@@ -536,6 +572,119 @@ def redact_metadatas(metadatas):
 def redact_row(document, metadata) -> Tuple[Any, Any]:
     """One drawer row as the store gate will write it, for comparing with what is stored."""
     return redact_documents(document), redact_metadatas(metadata)
+
+
+# ── What is shown ────────────────────────────────────────────────────────
+
+
+class Hidden:
+    """How many values were hidden from one answer."""
+
+    count = 0
+
+
+_HIDDEN: contextvars.ContextVar[Optional[Hidden]] = contextvars.ContextVar("hidden", default=None)
+
+
+@contextlib.contextmanager
+def counting_hidden() -> Iterator[Hidden]:
+    """Count the values that the functions below hide inside this block, less those that a block
+    inside it counted."""
+    hidden = Hidden()
+    token = _HIDDEN.set(hidden)
+    try:
+        yield hidden
+    finally:
+        _HIDDEN.reset(token)
+
+
+def _count_hidden(before, after) -> None:
+    """Add the placeholders that ``after`` has more than ``before``, and one at least: a rule can
+    take a value and a placeholder beside it together."""
+    hidden = _HIDDEN.get()
+    if hidden is not None:
+        had, has = (
+            _redact.count_placeholders(
+                v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
+            )
+            for v in (before, after)
+        )
+        hidden.count += max(1, has - had)
+
+
+@_fail_closed
+def check_output() -> None:
+    """Raise now if :func:`output_value` could not read anything, for a caller that must know
+    before it starts to answer."""
+    if output_enabled():
+        with _redact.reading():
+            _redact.patterns()
+
+
+@_fail_closed
+def output_value(value):
+    """Stored text on its way out, or what an answer is made of: the strings of ``value`` redacted
+    as :func:`redact_value` does; the same object when nothing changed. It needs no
+    ``redaction.key`` (:func:`~mempalace.redact.reading`)."""
+    if not output_enabled():
+        return value
+    with _redact.reading():
+        _redact.patterns()
+        out = _keyed("", value)
+    if out is value or out == value:
+        return value
+    _count_hidden(value, out)
+    return out
+
+
+# How much is read past the part of a text that is shown: enough for a word after a value that says
+# what it is, and then on to a blank, as far as the longest value worth following.
+_AHEAD = 2_000
+_LONGEST = 100_000
+_BLANK = re.compile(r"\s")
+# And before the end of one, where a value can begin many lines above.
+_BEHIND = 20_000
+
+
+@_fail_closed
+def output_preview(text: str, shown: int) -> str:
+    """What the first ``shown`` characters of a stored ``text`` become, for an answer that has only
+    those. A value that the cut falls in is there as its whole placeholder. Little more than the
+    part that is shown is read, however long the text."""
+    if len(text) <= shown or not output_enabled():
+        return text[:shown]  # a whole text is read with the rest of the answer
+    end = shown + _AHEAD
+    if len(text) > end:
+        blank = _BLANK.search(text, end, end + _LONGEST)
+        end = blank.start() if blank else end + _LONGEST
+    window = text[:end]
+    with _redact.reading():
+        clean = _redact.redact(window)
+    if clean == window:
+        return text[:shown]
+    out = _redact._cut(window, clean, shown)
+    if out != window[:shown]:
+        _count_hidden(window[:shown], out)
+    return out
+
+
+@_fail_closed
+def output_tail(text: str, shown: int) -> str:
+    """:func:`output_preview` for the last ``shown`` characters."""
+    if len(text) <= shown or not output_enabled():
+        return text[-shown:]
+    start = max(0, len(text) - shown - _BEHIND)
+    window = text[start:]
+    with _redact.reading():
+        clean = _redact.redact(window)
+    if clean == window:
+        return text[-shown:]
+    # What was read can begin inside a value, so its first part is never shown.
+    unsafe = _AHEAD if start else 0
+    out = _redact.last_characters(clean, max(0, min(shown, len(clean) - unsafe)))
+    if out != window[-shown:]:
+        _count_hidden(window[-shown:], out)
+    return out
 
 
 # ── Store gate: collections ──────────────────────────────────────────────
