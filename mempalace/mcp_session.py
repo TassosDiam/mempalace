@@ -9,6 +9,8 @@ decided here, before a hub hears of the call:
   that read work.
 * a tool that reads and is given no wing looks in the wings of the session's project
   (:mod:`mempalace.session_scope`).
+* a mine reads the folder of the session and nothing beside it (:mod:`mempalace.mine_scope`), and
+  the path in a call is made a full one here: a hub was started in some other folder.
 
 A client connected straight to the URL of a hub has no such server, and is not checked.
 
@@ -27,7 +29,7 @@ from ._env import env_str
 from .config import MempalaceConfig
 from .exclusion import ExcludeProjectsInvalid
 from .git_worktree import in_main_checkout
-from .session_scope import Scope
+from .session_scope import Scope, _block, _call, _result, _with, described
 from .session_wings import of_this_process
 from .tool_capabilities import MUTATING_TOOLS, TOOL_CAPABILITIES
 
@@ -36,17 +38,32 @@ EXCLUDED_PROJECT_ERROR_CODE = -32006
 # Any other tool is refused, also one only a newer hub has: it may be one that writes.
 _STORES_NOTHING = frozenset(TOOL_CAPABILITIES) - MUTATING_TOOLS
 
+# The argument of a tool that is a path on this machine.
+_PATH_OF = {"mempalace_mine": "source", "mempalace_sync": "project_dir"}
 
-def _session_folders() -> Tuple[str, ...]:
+_SOURCE = (
+    "For mine: a directory, or one conversation file with mode='convos'. It has to be the folder of "
+    "this session or in it, and a relative path starts there. A session in no project mines only "
+    "what the user lists in mine_allowed_roots."
+)
+_DESCRIPTIONS = {
+    "mempalace_mine": (("source",), _SOURCE),
+    "palace_exec": (("source",), _SOURCE),  # of the light server
+}
+
+
+def _session_folders() -> Tuple[Tuple[str, ...], ...]:
     """Where the session is: the project Claude Code names, and the folder it started this server
-    in, which is all that other clients tell. The project of a worktree is looked up now, since the
-    worktree can be gone before the session ends."""
+    in, which is all that other clients tell. The first that is there is the folder of the session.
+
+    Each comes with the same folder of the main checkout when it is in a worktree. That is looked up
+    now, since the worktree can be gone before the session ends."""
     folders = [env_str("CLAUDE_PROJECT_DIR")]
     try:
         folders.append(os.getcwd())
     except OSError:
         pass
-    return tuple(f for folder in folders if folder for f in (folder, in_main_checkout(folder)) if f)
+    return tuple(tuple(filter(None, (f, in_main_checkout(f)))) for f in folders if f)
 
 
 # Taken once, when the session begins: its folder can be renamed under it.
@@ -65,7 +82,7 @@ def _why_not_stored() -> Optional[str]:
         return None
     if not _FOLDERS:
         return "nobody can tell whether this session is of a project in exclude_projects"
-    if any(map(excluded.holds, _FOLDERS)):
+    if any(excluded.holds(folder) for folders in _FOLDERS for folder in folders):
         return "this project is in exclude_projects in config.json, so nothing of it is stored"
     return None
 
@@ -96,7 +113,41 @@ def refusal(request) -> Optional[dict]:
     return refuse_tool(request.get("id"), name) if isinstance(name, str) else None
 
 
+def _with_full_path(request) -> tuple:
+    """``(request, None)`` with the path in it as this session means it, or ``(None, answer)`` when
+    it is not one that the session may give."""
+    name, arguments = _call(request)
+    key = _PATH_OF.get(name)
+    given = arguments.get(key) if key else None
+    if type(given) is int:  # as the tools read one
+        given = str(given)
+    if not isinstance(given, str) or not given:
+        return request, None  # it has none, or one that the tool refuses
+
+    from . import mine_scope
+
+    folders = _FOLDERS[0] if _FOLDERS else ()
+    try:
+        path = mine_scope.full_path(given, folders[0] if folders else None)
+        why = None
+        if name == "mempalace_mine":
+            why = mine_scope.session_refusal(path, folders, MempalaceConfig())
+    except ValueError as exc:
+        why = str(exc)
+    if why is None:
+        return _with(request, {**arguments, key: path}), None
+    refused = {"success": False, "error": why, "error_class": "PermissionError"}
+    return None, _result(request, [_block(refused)], True)
+
+
 def scoped(request, send: Callable[[dict], Optional[dict]]) -> Optional[dict]:
     """What ``send`` answers to a request that was not refused, where one with no wing is about the
-    wings of this session's project. ``send`` can be called more than once, or not at all."""
-    return _SCOPE.run(request, send)
+    wings of this session's project, and a mine is of its folder. ``send`` can be called more than
+    once, or not at all."""
+    request, refused = _with_full_path(request)
+    if refused is not None:
+        return refused
+    answer = _SCOPE.run(request, send)
+    if isinstance(request, dict) and request.get("method") == "tools/list":
+        answer = described(answer, _DESCRIPTIONS)
+    return answer

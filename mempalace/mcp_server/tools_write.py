@@ -908,6 +908,7 @@ def tool_mine(
     global _metadata_cache
     from ..daemon import LOCK_REFUSAL_ERROR_CLASS
     from ..palace import MineAlreadyRunning, MineFileErrors, MineValidationError
+    from ..paths import home_as_tilde
     from ..redact_gates import off_notice, output_tail
 
     if not _config.palace_path:
@@ -963,12 +964,12 @@ def tool_mine(
             return {
                 "success": False,
                 "error": (
-                    f"{mode} mode mines directories; {source!r} is a file — "
+                    f"{mode} mode mines directories; {home_as_tilde(source)!r} is a file — "
                     "pass its directory, or use mode='convos' for a single "
                     "conversation file"
                 ),
             }
-        return {"success": False, "error": f"source not found: {source!r}"}
+        return {"success": False, "error": f"source not found: {home_as_tilde(source)!r}"}
 
     def _run():
         # Files that failed are reported with the summary the mine printed,

@@ -23,6 +23,7 @@ Located at `~/.mempalace/config.json`:
 | `convo.keep_tool_output` | `[]` | Tools whose output is stored with `messages` too, such as `["Agent"]`. |
 | `exclude_projects` | `[]` | Folders of the projects nothing is stored of, see [Projects That Are Never Stored](/guide/mining#projects-that-are-never-stored). |
 | `search_scope` | `project` | Where a session looks when it names no wing: `project`, the wings of the project it is in, or `all`, see [Where a Search Looks](/guide/searching#where-a-search-looks). |
+| `mine_allowed_roots` | `[]` | Folders, as absolute paths, that `mempalace_mine` stays in. A session in a project mines only its own folder, with or without them; one in no project, such as the home folder, mines nothing else. A hub that other machines can reach needs them, see [Remote Server](/guide/remote-server#operating-notes). |
 | `post_mine_integrity_check` | `scoped` | What a mine that wrote anything checks at its end. `scoped` scans the rows it wrote for a raw NUL or invalid UTF-8 and quick_checks the `embeddings` / `embedding_metadata` tables, in a child process; the whole-database `PRAGMA quick_check` (which checks FTS5 on SQLite 3.44+) runs on the first mine after a writer died mid-write, when the last clean full check is older than `integrity_full_check_interval_hours`, or on demand with `mempalace integrity-check`. `full` restores the whole-database check after every writing mine. |
 | `integrity_full_check_interval_hours` | `24` | How long a clean full check stays fresh before a writing mine runs another. `0` turns the interval off; a batch runner can then run `mempalace integrity-check` once at the end. |
 | `min_free_disk_mb` | `1024` | Free space (MiB) the palace volume must keep. Below it every ChromaDB add, upsert and update is refused before it reaches Chroma, with an error naming the shortfall; deletes still run. `0` turns the check off. |
@@ -308,6 +309,7 @@ python -m mempalace.mcp_server --palace /custom/palace
 | `MEMPAL_DIR` | Project directory for auto-mining in hooks |
 | `MEMPALACE_CONVO_CAPTURE` | Override `convo.capture` (`messages` or `all`) |
 | `MEMPALACE_SEARCH_SCOPE` | Override `search_scope` (`project` or `all`) |
+| `MEMPALACE_MINE_ALLOWED_ROOTS` | Override `mine_allowed_roots`: absolute paths separated by `:` (`;` on Windows) |
 | `MEMPALACE_MAX_BACKUPS` | Override `max_backups` retention count (`0` disables pruning) |
 | `MEMPALACE_POST_MINE_INTEGRITY_CHECK` | Override `post_mine_integrity_check` (`scoped` or `full`) |
 | `MEMPALACE_INTEGRITY_FULL_CHECK_INTERVAL_HOURS` | Override `integrity_full_check_interval_hours` (`0` disables the interval trigger) |

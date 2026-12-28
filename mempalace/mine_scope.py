@@ -19,10 +19,16 @@ rules apply:
   carries proxy headers or comes from a non-loopback peer.
 * Once roots are listed they confine every ``mempalace_mine`` call, stdio
   included, which is the switch for a hub behind a proxy or forwarder that
-  leaves no trace in the request. Without roots, stdio and a loopback-only hub
-  mine any directory the user can read: whoever reaches them already holds
-  that access. The direct CLI and the local daemon's mine job do not go
-  through this check; they only run as the user, on this machine.
+  leaves no trace in the request. Without roots, a loopback-only hub mines any
+  directory the user can read: whoever reaches it already holds that access.
+  The direct CLI and the local daemon's mine job do not go through this check;
+  they only run as the user, on this machine.
+* An agent's session over stdio mines only the folder it is in, or that folder
+  of the main checkout when it is in a worktree. The server of the session
+  judges that (:mod:`mempalace.mcp_session`), before a hub hears of the call:
+  a hub knows neither the session nor its folder. The roots apply as well,
+  where the mine runs. A session in the home folder, or above it, is in no
+  project, and mines only what the roots list.
 
 Paths are compared both as canonical strings and by file identity
 (``st_dev``/``st_ino``), so an extended-length (``\\?\\``) or UNC spelling on Windows, or a case
@@ -37,6 +43,8 @@ from __future__ import annotations
 import contextvars
 import os
 from typing import Iterable, Optional
+
+from .paths import home_as_tilde
 
 ALLOWED_ROOTS_ENV = "MEMPALACE_MINE_ALLOWED_ROOTS"
 ALLOWED_ROOTS_KEY = "mine_allowed_roots"
@@ -201,15 +209,54 @@ def include_ignored_refusal(include_ignored) -> Optional[str]:
     return None
 
 
+def full_path(path: str, folder: Optional[str]) -> str:
+    """``path`` with its links resolved, from ``folder`` when it is a relative one.
+
+    Raises ValueError, with what to tell the caller, when it names no place.
+    """
+    path = os.path.expanduser(path)
+    if not folder and not os.path.isabs(path):
+        raise ValueError("nobody can tell which folder this session is in, so give a full path")
+    try:
+        return _resolved(os.path.join(folder or "", path))
+    except ValueError:
+        raise ValueError(f"{path!r} is not a path") from None
+
+
+def session_refusal(source: str, folders: Iterable[str], config) -> Optional[str]:
+    """Why a session in ``folders`` may not mine ``source``, a full path, or None when it may."""
+    target, home = _Place(source), _Place("~")
+    # The home folder, and what holds it, is everything the user has.
+    projects = [place for place in map(_Place, folders) if not _contains(place, home)]
+    if any(_contains(project, target) for project in projects):
+        return None
+    if not projects and _roots_setting(config)[2]:
+        return mine_source_refusal(source, config)
+    if projects:
+        why, change = "it is outside the folder of this session", ""
+    else:
+        why = (
+            "this session is in no project (its folder is or holds the home folder, or is unknown)"
+        )
+        change = (
+            f"list it in config.json {ALLOWED_ROOTS_KEY!r} or in {ALLOWED_ROOTS_ENV} (separated "
+            f"by {os.pathsep!r}), or "
+        )
+    return (
+        f"refusing to mine {home_as_tilde(source)!r}: {why}. To have it mined, the user can "
+        f"{change}run `mempalace mine` in a terminal"
+    )
+
+
 def mine_source_refusal(source: str, config, extra_protected: Iterable = ()) -> Optional[str]:
     """Why ``source`` may not be mined, or None when it may."""
-    target = _Place(source)
+    target, shown = _Place(source), home_as_tilde(source)
     for label, protected in protected_paths(config, extra_protected):
         if _contains(protected, target):
-            return f"refusing to mine {source!r}: it is inside {label}, which holds MemPalace's own data and credentials"
+            return f"refusing to mine {shown!r}: it is inside {label}, which holds MemPalace's own data and credentials"
         if _contains(target, protected):
             return (
-                f"refusing to mine {source!r}: it contains {label}, which holds MemPalace's "
+                f"refusing to mine {shown!r}: it contains {label}, which holds MemPalace's "
                 "own data and credentials; mine a narrower directory"
             )
     roots, invalid, configured = _roots_setting(config)
@@ -229,7 +276,7 @@ def mine_source_refusal(source: str, config, extra_protected: Iterable = ()) -> 
             )
         if not any(_contains(root, target) for root in roots):
             return (
-                f"refusing to mine {source!r}: it is outside the allowed mine roots this hub's "
+                f"refusing to mine {shown!r}: it is outside the allowed mine roots this hub's "
                 f"operator set ({ALLOWED_ROOTS_ENV} / config.json {ALLOWED_ROOTS_KEY!r})"
             )
     return None

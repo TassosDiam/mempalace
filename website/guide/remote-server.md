@@ -243,6 +243,11 @@ messages between machines.
   `127.0.0.1` and adds no `X-Forwarded-For`. Those leave no trace in the
   request, and listed roots confine every mine. Entries must be absolute
   paths; while any is not, every mine is refused.
+
+  An agent whose client starts `mempalace-mcp` or `mempalace-light-mcp` over
+  stdio mines only the folder of its session, whatever hub is behind it (see
+  [`mempalace_mine`](/reference/mcp-tools#mempalace-mine)). A client connected
+  to the URL of the hub has only the limits above.
 - **One writer-lease per process**: a single `mempalace-mcp --transport http`
   process safely handles concurrent reads and writes. Don't point two server
   processes at the same backend collection.

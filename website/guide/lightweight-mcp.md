@@ -104,7 +104,7 @@ Both string DSL format (for fast natural-language generation) and structured JSO
 - `DELETE DRAWER <drawer_id>`
 - `DELETE SOURCE_OF_DRAWER <drawer_id> [COMMIT <confirm>]` — Every drawer of the file that this drawer came from. Without COMMIT it is a dry run, which returns the `confirm` value.
 - `DELETE SOURCE <path> [COMMIT]` — The same by the exact path that was mined (defaults to dry run unless COMMIT is passed)
-- `MINE <directory> [MODE projects|convos|extract] [WING <wing>] [LIMIT <n>] [DRY_RUN]`
+- `MINE <directory> [MODE projects|convos|extract] [WING <wing>] [LIMIT <n>] [DRY_RUN]` — Only the folder of the session or one in it, see [`mempalace_mine`](/reference/mcp-tools#mempalace-mine)
 - `SYNC [PROJECT <dir>] [WING <wing>] [APPLY]`
 - `CHECKPOINT <json_payload>` — Batch items + diary write in a single call.
 

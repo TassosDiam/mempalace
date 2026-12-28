@@ -15,7 +15,7 @@ Imported by the thin MCP proxies, so nothing here loads the storage.
 
 Public:
     Scope(wings).run(request, send) -> dict | None
-    described(response) -> dict | None
+    described(response, texts) -> dict | None
 """
 
 from __future__ import annotations
@@ -94,7 +94,7 @@ class Scope:
             return self._write(request, name, arguments, send) if _by_project() else send(request)
         response = send(request)
         listed = isinstance(request, dict) and request.get("method") == "tools/list"
-        return described(response) if listed and _by_project() else response
+        return described(response, _DESCRIPTIONS) if listed and _by_project() else response
 
     # ── reading ─────────────────────────────────────────────────────────
 
@@ -236,17 +236,18 @@ class Scope:
         return cut
 
 
-def described(response):
-    """A ``tools/list`` answer that says what a call without a wing means. Only words change."""
+def described(response, texts: dict):
+    """A ``tools/list`` answer that says what a parameter means in this session: ``texts`` has, for a
+    tool, where the parameter is and its description. Only words change."""
     result = response.get("result") if isinstance(response, dict) else None
     tools = result.get("tools") if isinstance(result, dict) else None
     if not isinstance(tools, list):
         return response
-    return {**response, "result": {**result, "tools": [_described(tool) for tool in tools]}}
+    return {**response, "result": {**result, "tools": [_described(tool, texts) for tool in tools]}}
 
 
-def _described(tool):
-    path, text = _DESCRIPTIONS.get(tool.get("name") if isinstance(tool, dict) else None, ((), ""))
+def _described(tool, texts):
+    path, text = texts.get(tool.get("name") if isinstance(tool, dict) else None, ((), ""))
     if not path:
         return tool
     out = json.loads(json.dumps(tool))
