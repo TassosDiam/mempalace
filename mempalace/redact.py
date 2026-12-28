@@ -94,8 +94,9 @@ Rules added after the port, each beside the text that showed the gap (comments b
   Supabase, Databricks, Pulumi, New Relic, LangSmith, Sentry, Tailscale, HashiCorp Vault
   (``hashicorp``), PyPI and Docker Hub;
 - the values under ``data:`` and ``stringData:`` of a Kubernetes Secret, a ``.netrc``
-  password or account, the password of a ``.pgpass`` line, and a URL password with no user
-  (``redis://:…@``) (``[redacted assignment]``);
+  password or account, the password of a ``.pgpass`` line, a URL password with no user
+  (``redis://:…@``), and the password of a login with no scheme (``admin:…@db.example.com``)
+  where the user, the host and the password together say it is one (``[redacted assignment]``);
 - an array of exactly 64 integers from 0 to 255, a keypair's bytes (``keypair``);
 - every rule reads a diff and coloured text as they are shown too, without the marks and the
   colour codes, and leaves both as they are outside a value;
@@ -1892,6 +1893,7 @@ def _redact_as_it_is(
         settled = clean
         if "assignment" not in off:
             clean = done("assignment", _redact_bare_key_values(clean))
+            clean = done("assignment", _redact_logins(clean))
         if "webhook" not in off:
             clean = done("webhook", _redact_webhook_ids(clean))
         if not skip_shapes:
@@ -3746,6 +3748,197 @@ def _redact_url_passwords(text: str) -> str:
         return text
     out.append(text[pos:])
     return "".join(out)
+
+
+# --- A login with no scheme ---------------------------------------------------------------------
+# "admin:<password>@db.example.com", as people type a login or keep it in a note (2026-12-27: the Stop
+# hook's mine stored one whole). Behind a scheme the URL rule takes whatever stands there. Without one
+# the same form is a mail address after a label ("Author:bob@example.com"), a login of ssh, a package
+# at a version ("npm:string-width@4.2.3") or a function in a file ("load@orders.tsx:9"). So the user,
+# the password and the host are weighed, and the password goes at two points:
+#   host      2 an IP address, localhost, or a domain with a port: mail and packages have none;
+#             1 a domain of three names or more, or one name with a port; 0 any other;
+#             -1 a mail provider, or a file's name;
+#   user      1 an account of a server ("admin", "svc_backup"); -2 a label ("Author", "ssh", "npm");
+#   password  2 a symbol inside it, or random; 1 letters with digits, or random letters; 0 a word or
+#             a number; -1 words with ":" or "/" between them ("shop:12:load"), and an account's name
+#             unless the user is one too ("prod:root@10.0.0.5").
+# A number after the "@" is a version ("pkg:pypi/rich@14.2.0"), never a host.
+# The password runs from the first user of its run (a run ends at a blank or a quote) to the "@" of
+# the host, so one with ":" or "@" goes whole. The text is read once and a password has at most 200
+# characters, so the work is linear.
+# Measured 2026-12-28: in 611 local transcripts it takes nothing outside this project, in 23,800 files
+# of source code two format strings of a numpy test. Of invented passwords of 10 to 20 letters and
+# digits it leaves none for "admin" at a domain of three names and 8% for an unknown user at a plain
+# one; with symbols 5% and 15%. Not caught: a word as the password of an unknown user at a plain
+# domain ("bob:letmein@example.com" may be a mail address), one that starts with a single quote, and
+# one that holds a blank or a double quote.
+_LOGIN_HOST = re.compile(
+    r"@(?P<host>\[[0-9A-Fa-f:.]{2,45}\]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}"
+    r"|(?!v?[0-9]+(?:\.[0-9]|(?![\w.-]))|(?i:rev|sha[0-9]+|md5):)"  # a version or a digest
+    r"[A-Za-z0-9](?:[A-Za-z0-9_-]|\.(?=[A-Za-z0-9])){0,252})"
+    r"(?P<port>:(?:[0-9]{3,5}|2[125]|53|8[0-8])(?![\w.]|:\w))?(?![\w@%-]|\.[A-Za-z0-9])"
+)
+_LOGIN_REACH = 265  # a user of 64 characters, ":" and a password of 200
+# What ends a run, and the users in it. A quote ends one where it opens or closes a string; one inside
+# a password does not.
+_LOGIN_SCAN = re.compile(
+    r"(?P<end>[\s\"]|\\[nrt]|(?<=[,(\[{=:])['`]|['`](?=[,)\]}:;]))"
+    # A user: after a blank, a mark or a folder, an escaped break, or a search result's line number.
+    r"|(?:(?<![\w.%+\-:@\\])|(?<=\\[nrt])|(?<=[0-9]:))"
+    r"(?![0-9]+:)(?P<user>(?:[\w.%+-]|" + _URL_BACKSLASH + r"){1,64}):(?!//)"
+)
+# What code writes for a password: "{password}", "$pass", "%s", "<password>".
+_LOGIN_TEMPLATE = re.compile(r"[#$%]?\{[^{}]*\}|\$[A-Za-z_]+|%\w|<[^<>]*>")
+_LOGIN_IP = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}|\[.*\]|(?i:localhost)")
+_LOGIN_NAME = re.compile(r"(?!(?i:localhost)$)[A-Za-z0-9_-]+")
+_LOGIN_DOMAIN = re.compile(r".*\.[A-Za-z]{2,24}")
+_LOGIN_MAIL = re.compile(
+    r"(?i)(?:.*\.)?(?:gmail|googlemail|outlook|hotmail|live|yahoo|icloud|proton|protonmail|gmx|aol)"
+    r"\.[a-z.]{2,6}|.*\.(?:noreply\.github|gserviceaccount)\.com"
+)
+_LOGIN_FILE = re.compile(
+    r"(?i).*\.(?:pyi?|[cm]?[jt]sx?|go|rs|rb|java|kt|swift|cc?|cpp|hh?|hpp|cs|php|sh|sol|vue|svelte"
+    r"|md|txt|log|s?css|html?|json|ya?ml|toml|lock|png|jpe?g|svg|gif|webp|ico|pdf)"
+)
+# One name after "@" that is no host: a rule of a style sheet, the digest of an image, a version.
+_LOGIN_NO_HOST = re.compile(
+    r"(?i)-?(?:media|import|keyframes|font-face|supports|layer|container|charset|namespace|page"
+    r"|property|include|mixin|extend|apply|tailwind|theme|utility|variant|sha[0-9]+|md5|rev"
+    r"|head|main|master|latest|next|beta|canary|stable)"
+)
+_LOGIN_ACCOUNT = re.compile(
+    r"(?i)(?:.*[_.-])?(?:admin|administrator|root|sa|sys|sysdba|dba?|postgres|pg|mysql|mariadb"
+    r"|mongo|redis|rabbitmq|oracle|elastic|ftp|sftp|smtp|svc|deploy|deployer|backup|jenkins|guest"
+    r"|ubuntu|debian|centos|ec2-user|pi|app|operator|monitor|repl|replica|readonly)"
+    r"(?:[_.-]?(?:user|rw|ro|[0-9]{1,4}))?"
+)
+_LOGIN_LABEL = re.compile(
+    r"(?i)mailto|e?-?mail|from|to|cc|bcc|reply-to|sender|recipient|author|committer|co-authored-by"
+    r"|signed-off-by|contact|by|acct|jid|sips?|xmpp|ssh|scp|sftp|rsync|git|url|server|host|machine"
+    r"|vps|login|remote|npm|jsr|pip|patch|workspace|package|image|uses|tag|member|group"
+    r"|serviceaccount|principal"
+)
+# The marks that part lists, code and paths too. What stands between them says something from five
+# characters on.
+_LOGIN_PART = re.compile(r"[^/:,;|()\[\]{}=&?<>]{5,}")
+_LOGIN_MARK = re.compile(r"[/:,;|()\[\]{}=&?<>]")
+_LOGIN_SYMBOL = re.compile(r"[^\w.%+'/:,;|()\[\]{}=&?<>-]")  # and none of them, nor of an address
+_LOGIN_BETWEEN = re.compile(r"[\W_]+")
+_LOGIN_DIGIT = re.compile(r"[0-9]")
+_LOGIN_LETTER = re.compile(r"[^\W\d_]")
+_LOGIN_VERSION = re.compile(r"v?[0-9]+(?:\.[0-9]+)+(?:[.+-].*)?|[0-9]{4}-[0-9]{2}-[0-9]{2}.*")
+
+
+def _login_host_points(host: str, port: bool) -> int:
+    if _LOGIN_IP.fullmatch(host):
+        return 2
+    if not _LOGIN_DOMAIN.fullmatch(host):
+        return int(port)
+    if _LOGIN_FILE.fullmatch(host) or _LOGIN_MAIL.fullmatch(host):
+        return -1
+    names = host.split(".")
+    if len(names[-1]) == 2 and names[-2] in ("co", "com", "org", "net", "ac", "edu", "gov"):
+        names.pop()  # "example.co.uk" is a plain domain
+    return 2 if port else int(len(names) > 2)
+
+
+def _login_password_points(value: str) -> int:
+    best = 0
+    for part in _LOGIN_PART.findall(value):
+        if not _LOGIN_LETTER.search(part):
+            continue
+        # Not the first character ("#fff", "$name", "@scope"), nor a mark that ends a sentence.
+        if _LOGIN_SYMBOL.search(part[1:].rstrip("!~*")):
+            return 2
+        digit = _LOGIN_DIGIT.search(part) and not _LOGIN_VERSION.fullmatch(part)
+        if digit and len(part) >= 8 and not _is_word(part):
+            return 2
+        if digit and len(part) >= 6 or len(part) >= 8 and _class_changes(part) * 3 >= len(part):
+            best = 1
+    # What the marks part may be random as a whole ("m3FtMM>x}HSva", "aB3;xY(9!k").
+    plain = _LOGIN_BETWEEN.sub("", value)
+    marks = set("".join(_LOGIN_BETWEEN.findall(value)))
+    symbol = _LOGIN_SYMBOL.search(value) is not None
+    if symbol and len(value) >= 8 and len(marks) >= 3:
+        return 2
+    if plain != plain.lower() and plain != plain.upper():  # letters of both cases
+        if len(plain) >= 6 and (len(value) - len(plain)) * 3 <= len(plain) * 2:
+            dense = _LOGIN_DIGIT.search(plain) and _class_changes(plain) * 2 >= len(plain)
+            if dense and len(plain) >= 8:
+                return 2
+            if dense or symbol:
+                best = 1
+        if len(value) >= 8 and len(marks) >= 3:
+            best = 1
+    if best or _random_letters(value):
+        return 1
+    return -1 if _LOGIN_MARK.search(value) else 0
+
+
+def _is_login(user: str, value: str, host: str, port: bool) -> bool:
+    if len(value) < 4 or "://" in value:
+        return False
+    user = user.rsplit("\\", 1)[-1].lstrip("+-.%")
+    account = _LOGIN_ACCOUNT.fullmatch(user) is not None
+    points = _login_host_points(host, port) + _login_password_points(value) + account
+    if _LOGIN_LABEL.fullmatch(user):
+        points -= 2
+    elif not account and _LOGIN_ACCOUNT.fullmatch(value):
+        points -= 1
+    return points >= 2
+
+
+def _login_password(text: str, m: re.Match, users) -> Optional[Tuple[int, int]]:
+    """The span of the password between one of ``users`` and the host ``m``; None for none."""
+    at = m.start()
+    # The first user of the run, so that a password with ",x:" in it goes whole; then the nearest.
+    for user in (users[0], users[-1]) if len(users) > 1 else users:
+        start = user.end()
+        value = text[start:at]
+        bare = value.lstrip("\\")  # "\\${PGPASS}" is escaped for an inner shell
+        if _URL_REFERENCE.fullmatch(bare):
+            return _reference_default(text, at - len(bare), at)
+        if _placeholder_value(bare) or _LOGIN_TEMPLATE.fullmatch(bare):
+            return None
+        if _is_login(user.group("user"), value, m.group("host"), m.group("port") is not None):
+            return start, at
+    return None
+
+
+def _login_spans(text: str) -> List[Tuple[int, int]]:
+    """The password of every ``user:password@host`` with no scheme before it."""
+    if "@" not in text or ":" not in text:
+        return []
+    spans, pos = [], 0
+    users: collections.deque = collections.deque()  # of the run that reaches the "@"
+    for m in _LOGIN_HOST.finditer(text):
+        at = m.start()
+        for found in _LOGIN_SCAN.finditer(text, max(pos, at - _LOGIN_REACH), at):
+            if found.group("user"):
+                users.append(found)
+            else:
+                users.clear()
+        pos = at
+        while users and users[0].start() < at - _LOGIN_REACH:
+            users.popleft()
+        host = m.group("host")
+        plain = m.group("port") is None and _LOGIN_NAME.fullmatch(host) is not None
+        if not users or plain and (_LOGIN_NO_HOST.fullmatch(host) or text[at - 1] in "/[({,;"):
+            continue  # "[@id]" and "x/@name" are code
+        span = _login_password(text, m, users)
+        if span:
+            while spans and spans[-1][1] > span[0]:
+                spans.pop()  # what read as a host was a piece of a password with "@" in it
+            spans.append(span)
+        if span and not plain or _LOGIN_DOMAIN.fullmatch(host):
+            pos = m.end()  # an address ends here, so the next one of a list starts after it
+            users.clear()
+    return spans
+
+
+def _redact_logins(text: str) -> str:
+    return _replace_spans(text, _login_spans(text), ASSIGNMENT_PLACEHOLDER)
 
 
 # --- Secrets after a command-line flag ----------------------------------------------------------
