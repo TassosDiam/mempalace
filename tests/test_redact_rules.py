@@ -2964,6 +2964,16 @@ def test_pgpass_lines_scale_linearly():
     _scales_linearly(lambda n: "a:1:" * n, 1000)
 
 
+@pytest.mark.parametrize(
+    "part",
+    ['\\"a\\\\\\"b\\\\n', "a\\n", "\\r", "7\\n", "a:1:b\\n", "h:1:d:u:p\\\\n"],
+    ids=["escaped-quotes", "words", "breaks-only", "digits", "heads", "entries"],
+)
+def test_a_long_run_of_escaped_line_breaks_scans_for_pgpass_in_linear_time(part):
+    """A command kept as JSON holds its line breaks as ``\\n``, and an entry may start after each."""
+    _scales_linearly(lambda n: "command: " + part * n, 4_000)
+
+
 # ── Cases from an earlier upstream detector ──────────────────────────────
 # A closed upstream proposal redacted private keys and tokens in mined chunks. Its cases, rebuilt
 # from its description: each is a shape that real transcripts hold.

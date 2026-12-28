@@ -2468,12 +2468,14 @@ def _redact_netrc(text: str) -> str:
 # is 1-5 digits or "*", the database and user are names (letters, digits, "_.$*@+-", an escaped
 # ":") and neither is a log level, and the password runs to the end of its line with no unescaped
 # ":" (it may hold blanks). Each blank, and each lead, has one owner, so a long run cannot backtrack.
+# An entry may start after every escaped break, so nothing looks past the host from there: a command
+# kept as JSON is one long run with thousands of them.
 _PGPASS_NAME = r"(?:[A-Za-z0-9_.$*@+-]|\\[:\\])+"
 _PGPASS_WORD = r"(?:[^\s:\\]|\\[:\\])+"
 _PGPASS_NOT_LEVEL = r"(?!(?i:debug|info|notice|warn|warning|error|critical|fatal|trace):)"
 _PGPASS = re.compile(
     r"(?:^|(?<=[\r\n])|(?<=\\[nr]))[ \t]*(?:(?:\d{1,6}(?:\t|→)|→)[ \t]*)?"
-    r"(?=[^\s:]*[^\s:0-9])(?:[A-Za-z0-9._*-]+|/[A-Za-z0-9._/-]*):(?:[0-9]{1,5}|\*):"
+    r"(?![0-9]+:)(?:[A-Za-z0-9._*-]+|/[A-Za-z0-9._/-]*):(?:[0-9]{1,5}|\*):"
     + _PGPASS_NOT_LEVEL
     + _PGPASS_NAME
     + ":"
