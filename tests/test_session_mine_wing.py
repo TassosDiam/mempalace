@@ -11,6 +11,7 @@ that knows no session, finds the ``mempalace.yaml`` of the project with that win
 
 import json
 import sqlite3
+import sys
 
 import pytest
 from test_exclude_projects import home  # noqa: F401
@@ -163,6 +164,106 @@ def test_a_search_with_no_wing_looks_there(work, session, config, folder, source
     assert of_this_process().holds(_wing(source))
 
 
+# ── a folder that the project leaves out ────────────────────────────────
+
+
+def _leaves_out(folder, *patterns, wing="store"):
+    """As a repository leaves out ``packages/foo/`` when ``foo`` is mined on its own."""
+    lines = "".join(f"- {json.dumps(pattern)}\n" for pattern in patterns)
+    _names(folder, f"wing: {wing}\nexclude_patterns:\n{lines}")
+
+
+@pytest.fixture
+def parts(shop):
+    for name in ("docs/api/v2", "docs/plans"):
+        (shop / name).mkdir(parents=True)
+        (shop / name / "note.md").write_text(TEXT.format(name))
+    (shop / "docs/guide.md").write_text(TEXT.format("the guide"))
+    return shop
+
+
+@pytest.mark.parametrize("pattern", ["docs/api/", "docs/api", "/docs/api/", "api/", "docs/a*"])
+def test_a_folder_the_project_leaves_out_is_its_own(parts, pattern):
+    """In the wing of the project all its files would be left out, and nothing filed."""
+    _leaves_out(parts, pattern)
+    assert _wing("docs/api") == "api"
+    assert _wing("docs/api/v2") == "api"  # a part of the same, as ``docs`` is of ``shop``
+    assert _wing("docs") == _wing("docs/plans") == _wing(".") == "store"
+
+
+@pytest.mark.parametrize("pattern", ["docs/*", "docs/**"])
+def test_so_is_one_with_everything_in_it_left_out(parts, pattern):
+    _leaves_out(parts, pattern)
+    assert _wing("docs") == "docs"
+    assert _wing(".") == "store"
+
+
+def test_not_one_that_the_project_takes_a_part_of(parts):
+    _leaves_out(parts, "docs/*", "!docs/guide.md")
+    assert _wing("docs") == "store"
+    _leaves_out(parts, "note.md")  # says which files, and not which folder
+    assert _wing("docs/plans") == "store"
+
+
+@pytest.mark.parametrize("patterns", [("docs/", "!docs/guide.md"), ("docs/", "!docs/plans/")])
+def test_an_exception_in_a_folder_that_no_mine_goes_into(parts, patterns):
+    _leaves_out(parts, *patterns)
+    assert _wing("docs") == _wing("docs/plans") == "docs"
+
+
+def test_one_pattern_can_stand_alone(parts):
+    _names(parts, "exclude_patterns: docs/api/\n")
+    assert _wing("docs/api") == "api"
+    assert _wing("docs") == "shop"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "wing: store\nexclude_patterns: {docs: api}\n",
+        "wing: store\nexclude_patterns: [[docs/api/], {docs/api/: 1}]\n",
+        "wing: store\nexclude_patterns:\n",
+        "exclude_patterns: [docs/api/\n",
+    ],
+)
+def test_patterns_that_nobody_can_read_leave_nothing_out(parts, text):
+    _names(parts, text)
+    assert _wing("docs/api") == ("store" if text.startswith("wing") else "shop")
+
+
+@pytest.mark.parametrize("mode", ["convos", "extract"])
+def test_the_patterns_are_not_for_the_other_modes(parts, mode):
+    """Those file all of ``docs/api``, so a project can leave its chats out of its own mines."""
+    _leaves_out(parts, "docs/api/")
+    assert _wing("docs/api", mode=mode) == "store"
+    assert _wing("docs/api", mode="projects") == _wing("docs/api", mode=None) == "api"
+
+
+def test_a_wing_or_a_config_of_its_own_comes_first(parts):
+    _leaves_out(parts, "docs/api/")
+    assert _wing("docs/api", wing="store") == "store"
+    _names(parts / "docs/api", "wing: payments\n")
+    assert _wing("docs/api") == _wing("docs/api/v2") == "payments"
+
+
+@pytest.mark.parametrize("folder", ["docs/api", "docs/api/v2"])
+def test_a_session_in_a_folder_the_project_leaves_out(parts, session, folder):
+    """It goes by that folder, as its hooks and its searches do."""
+    (parts / ".git").mkdir()
+    (parts / "docs/api/v2/deep").mkdir()
+    _leaves_out(parts, "docs/api/")
+    session(parts / folder)
+    assert _wing(".") == folder.rpartition("/")[2]
+    assert of_this_process().holds(_wing("."))
+    assert _wing("deep" if folder.endswith("v2") else "v2") == _wing(".")
+
+
+def test_the_miner_is_not_loaded_for_a_project_without_patterns(shop, monkeypatch):
+    monkeypatch.setitem(sys.modules, "mempalace.miner", None)  # an import of it raises
+    _names(shop, "wing: store\n")
+    assert _wing("docs") == "store"
+
+
 # ── what the agent is told ──────────────────────────────────────────────
 
 
@@ -194,6 +295,9 @@ def test_it_is_told_when_a_search_does_not_look_there(shop, served, scope):
     assert said["outside_this_project"] == ["payments"] and "no wing" in said["note"]
     assert _told(source="docs", wing="ideas")["outside_this_project"] == ["ideas"]
     assert _told(source="docs", wing="ideas", dry_run=True) is None  # nothing was filed
+    _leaves_out(shop, "docs/plans/")
+    (shop / "docs/plans").mkdir()
+    assert _told(source="docs/plans")["outside_this_project"] == ["plans"]
 
 
 # ── what is stored ──────────────────────────────────────────────────────
@@ -243,6 +347,23 @@ def test_every_route_files_it_as_a_mine_of_the_project_does(
         assert _stored(tmp_path)["shop/docs/guide.md"] == (wing, room)
     other = "src" if config else "general"
     assert _stored(tmp_path)["shop/src/main.md"] == (wing, other)
+
+
+@hub_or_none
+@every_route
+def test_every_route_files_what_the_project_leaves_out(
+    parts, served, home, tmp_path, monkeypatch, route, live
+):
+    _leaves_out(parts, "docs/api/")
+    hub = _Hub(home / "private") if live else None
+    for source in ("docs/api", "."):
+        answer = route(hub, monkeypatch, _call("mempalace_mine", source=source))
+        assert '\\"success\\": true' in json.dumps(answer), answer
+    assert _stored(tmp_path) == {
+        "shop/docs/api/v2/note.md": ("api", "general"),
+        "shop/docs/plans/note.md": ("store", "general"),
+        "shop/docs/guide.md": ("store", "general"),
+    }
 
 
 def test_two_projects_do_not_share_it(work, session, served, tmp_path):

@@ -2239,6 +2239,24 @@ def _project_wing(raw, project_path: Path) -> str:
     return wing
 
 
+def left_out(project: Path, exclude_patterns: list, folder: Path) -> Optional[Path]:
+    """The folder, ``folder`` or the outermost one above it, that ``exclude_patterns`` keep a mine of
+    ``project`` out of. None when such a mine can file something of ``folder``."""
+    matcher = GitignoreMatcher.from_patterns(project, exclude_patterns)
+    if matcher is None:
+        return None
+    above = [up for up in folder.parents if project in up.parents]
+    for at in (*reversed(above), folder):
+        if matcher.matches(at, is_dir=True):
+            return at
+    # ``docs/*`` does not match ``docs``, but any name in it. A ``!`` pattern can let some in.
+    if matcher.matches(folder / "\0", is_dir=False) and not scan_project(
+        str(folder), exclude_patterns=exclude_patterns, exclude_base=project
+    ):
+        return folder
+    return None
+
+
 def _print_rooms(rooms: list, config_path: Path, project_path: Path) -> None:
     """The rooms of a mine, and which config they are from when it is not one of the folder itself."""
     print(f"  Rooms:   {', '.join(r['name'] for r in rooms)}")

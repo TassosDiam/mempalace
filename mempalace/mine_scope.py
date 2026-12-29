@@ -42,12 +42,13 @@ from __future__ import annotations
 
 import contextvars
 import os
+from pathlib import Path
 from typing import Iterable, Optional
 
 from .config import normalize_wing_name
 from .paths import home_as_tilde
-from .project_config import configured_wing
-from .session_wings import up_to_the_checkout
+from .project_config import configured_excludes, configured_wing
+from .session_wings import config_folder, up_to_the_checkout
 
 ALLOWED_ROOTS_ENV = "MEMPALACE_MINE_ALLOWED_ROOTS"
 ALLOWED_ROOTS_KEY = "mine_allowed_roots"
@@ -255,23 +256,41 @@ def _projects(folders: Iterable[str]) -> list[_Place]:
     return [place for place in map(_Place, folders) if not _contains(place, home)]
 
 
-def session_wing(source: str, folders: Iterable[str]) -> Optional[str]:
+def session_wing(source: str, folders: Iterable[str], excludes: bool = True) -> Optional[str]:
     """The wing that a session in ``folders`` files ``source``, a full path, in when it names none: that
     of the project, also for a folder in it. None in no project, where a mine names it by the folder.
 
     The nearest config that names a wing says which project it is, from the source up. Without one it
     is the folder of the session, whose searches look in the wing of that name.
+
+    With ``excludes``, as in a mine that goes by the ``exclude_patterns`` of the project, a folder that
+    these leave out is a project of its own: in the wing of the project none of it would be filed.
     """
     projects = _projects(folders)
     for at in _lineage(source):
         here = _Place(at)
-        if any(_contains(here, project) and _contains(project, here) for project in projects):
-            named = (configured_wing(up)[1] for up in up_to_the_checkout(at))
-            return next(filter(None, named), None) or _name(at)
-        named = configured_wing(at)[1]
-        if named:
-            return named
+        ours = any(_contains(here, project) and _contains(project, here) for project in projects)
+        named = (configured_wing(up)[1] for up in (up_to_the_checkout(at) if ours else (at,)))
+        wing = next(filter(None, named), None) or (_name(at) if ours else None)
+        if wing:
+            apart = _left_out(source, wing) if excludes else None
+            if apart and _contains(_Place(apart), here):
+                apart = at  # the session is in that folder, and its searches go by its own
+            return _name(apart) if apart else wing
     return None
+
+
+def _left_out(source: str, wing: str) -> Optional[str]:
+    """The folder with ``source`` in it that the project of ``wing`` leaves out of its mines."""
+    folder = Path(source)
+    project = config_folder(folder, wing)
+    patterns = configured_excludes(project) if project != folder else []
+    if not patterns:
+        return None
+    from .miner import left_out  # not a light import, and few projects have patterns
+
+    apart = left_out(project, patterns, folder)
+    return str(apart) if apart else None
 
 
 def _name(folder: str) -> str:

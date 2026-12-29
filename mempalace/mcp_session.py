@@ -146,7 +146,9 @@ def _with_full_path(request) -> tuple:
     if why is None:
         arguments = {**arguments, key: path}
         if name == "mempalace_mine" and _blank(arguments):
-            wing = mine_scope.session_wing(path, folders)
+            # Only this mode goes by the ``exclude_patterns`` of a project.
+            projects = (arguments.get("mode") or "projects") == "projects"
+            wing = mine_scope.session_wing(path, folders, excludes=projects)
             if wing:
                 arguments["wing"] = wing
         return _with(request, arguments), None

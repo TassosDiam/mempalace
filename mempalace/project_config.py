@@ -55,23 +55,46 @@ def configured_wing(folder) -> Tuple[bool, Optional[str]]:
         found = _configs_in(Path(folder))
         if not found:
             return False, None
-        with open(found[0], "rb") as f:
-            text = f.read(_WING_READ_MAX + 1)
-        return True, None if len(text) > _WING_READ_MAX else wing_named(_top_level_wing(text))
+        return True, wing_named(_scalar(_top_level(found[0], "wing")))
     except Exception:  # noqa: BLE001 - the file is anybody's, and yaml has many ways to refuse one
         return True, None
 
 
-def _top_level_wing(text: bytes):
+def configured_excludes(folder) -> list:
+    """The ``exclude_patterns`` of the project config in ``folder``. Like the wing, what cannot be read
+    counts as not there."""
     import yaml
 
+    try:
+        found = _configs_in(Path(folder))
+        node = _top_level(found[0], "exclude_patterns") if found else None
+        entries = node.value if isinstance(node, yaml.SequenceNode) else [node]
+        return [str(entry) for entry in map(_scalar, entries) if entry is not None]
+    except Exception:  # noqa: BLE001 - as above
+        return []
+
+
+def _top_level(config: Path, name: str):
+    """The yaml node of the setting ``name`` in ``config``, or None."""
+    import yaml
+
+    with open(config, "rb") as f:
+        text = f.read(_WING_READ_MAX + 1)
     # Composed, not loaded: merge keys can make a small file take forever to load.
-    root = yaml.compose(text, Loader=yaml.SafeLoader)
-    raw = None
+    root = yaml.compose(text, Loader=yaml.SafeLoader) if len(text) <= _WING_READ_MAX else None
+    found = None
     for key, value in root.value if isinstance(root, yaml.MappingNode) else ():
-        if isinstance(key, yaml.ScalarNode) and key.value == "wing":
-            raw = value if isinstance(value, yaml.ScalarNode) else None
-    return None if raw is None else yaml.constructor.SafeConstructor().construct_object(raw)
+        if isinstance(key, yaml.ScalarNode) and key.value == name:
+            found = value
+    return found
+
+
+def _scalar(node):
+    import yaml
+
+    if not isinstance(node, yaml.ScalarNode):
+        return None
+    return yaml.constructor.SafeConstructor().construct_object(node)
 
 
 def find_project_config(project_dir) -> Optional[Path]:
