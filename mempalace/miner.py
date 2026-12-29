@@ -78,7 +78,7 @@ from .project_config import (  # noqa: F401
 )
 from .redact import SecretPatternsUnavailable, why_unavailable
 from .redact_gates import output_unavailable, output_value, print_off_notice
-from .session_wings import config_folder
+from .session_wings import config_folder, up_to_the_checkout
 from .source_identity import source_directory_identity
 from .timeutil import utc_now_iso
 
@@ -372,6 +372,12 @@ class GitignoreMatcher:
                 ignored = not rule["negated"]
         return ignored
 
+    def without_rules_for(self, path: Path) -> "GitignoreMatcher":
+        """This matcher, less the rules that match ``path``, a file."""
+        relative = path.relative_to(self.base_dir).as_posix()
+        rules = [rule for rule in self.rules if not self._rule_matches(rule, relative, False)]
+        return GitignoreMatcher(self.base_dir, rules)
+
     def _rule_matches(self, rule: dict, relative: str, is_dir: bool) -> bool:
         pattern = rule["pattern"]
         parts = relative.split("/")
@@ -486,6 +492,30 @@ def is_gitignored(path: Path, matchers: list, is_dir: bool = False) -> bool:
         if decision is not None:
             ignored = decision
     return ignored
+
+
+def _gitignore_above(folder: Path, cache: dict) -> list:
+    """The matchers by which git ignores something in ``folder`` from above it, in the checkout it is in.
+
+    When git ignores the folder itself, the rules that say so are left out: someone asked for a mine
+    of it. The other rules count, such as one for ``*.local.md``.
+    """
+    # None for the home folder, which is in no project.
+    *below, root = list(map(Path, up_to_the_checkout(str(folder)))) or [folder]
+    if not below or not (root / ".git").exists():
+        return []
+    matchers = [load_repo_exclude_matcher(root, cache)]
+    matchers += [load_gitignore_matcher(at, cache) for at in (root, *reversed(below[1:]))]
+    matchers = [matcher for matcher in matchers if matcher is not None]
+
+    any_name = folder / "\0"
+    if is_gitignored(folder, matchers, is_dir=True) or (
+        # ``docs/*`` does not match ``docs``, but any name in it. A ``!`` rule can let some in.
+        is_gitignored(any_name, matchers)
+        and not scan_project(str(folder), quiet=True, above=matchers)
+    ):
+        return [matcher.without_rules_for(any_name) for matcher in matchers]
+    return matchers
 
 
 def should_skip_dir(dir_path: Path) -> bool:
@@ -1972,6 +2002,7 @@ def scan_project(
     transcripts: list = None,
     excluded: list = None,
     exclude_base: Optional[Path] = None,
+    above: Optional[list] = None,
 ) -> list:
     """Return list of all readable file paths under ``project_dir``.
 
@@ -1998,6 +2029,9 @@ def scan_project(
     anchored at the project root so its patterns prune the entire tree —
     this is what keeps a git-worktree that a user excluded locally from being
     double-mined as a duplicate wing (MemPalace/mempalace#2599).
+    For a folder in a checkout the rules above it count as well, up to the
+    root of the checkout (see :func:`_gitignore_above`). ``above`` gives their
+    matchers when the caller has them.
     In addition to gitignore, known build/cache directories and Claude Code
     worktree locations (``.worktrees/``, ``.claude/worktrees/``) are always
     pruned via :func:`should_skip_dir`, independent of ``respect_gitignore``.
@@ -2023,6 +2057,7 @@ def scan_project(
     # their directory, but the root matcher stays because the root is always
     # an ancestor). Only applies under gitignore, matching ``.gitignore``.
     if respect_gitignore:
+        active_matchers += _gitignore_above(project_path, matcher_cache) if above is None else above
         repo_exclude_matcher = load_repo_exclude_matcher(project_path, matcher_cache)
         if repo_exclude_matcher is not None:
             active_matchers.append(repo_exclude_matcher)

@@ -6,7 +6,7 @@ MemPalace ingests your data by **mining** — scanning files and filing their co
 
 ### Projects Mode (default)
 
-Scans code, docs, and notes. Respects `.gitignore` by default.
+Scans code, docs, and notes. Respects `.gitignore` by default, also the ones above the folder you give, up to the root of the git checkout. A folder that git ignores as a whole is mined when you give that folder itself; the other rules, such as `*.local.md`, still count in it.
 
 ```bash
 mempalace mine ~/projects/myapp

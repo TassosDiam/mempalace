@@ -65,7 +65,7 @@ mempalace mine <dir> --wing myapp
 | `--limit` | `0` (all) | Max files to process |
 | `--dry-run` | — | Preview without filing |
 | `--extract` | `exchange` | `exchange` or `general` (for convos mode) |
-| `--no-gitignore` | — | Don't respect .gitignore |
+| `--no-gitignore` | — | Don't respect `.gitignore`, in the folder or above it |
 | `--include-ignored` | — | Always scan these paths even if ignored |
 
 `projects` mode leaves session transcripts of Claude Code, Codex, Gemini CLI, Antigravity, Cursor and Pi out and counts them (`Session transcripts skipped: N`). It refuses the folders where Claude Code and Cursor keep them, `~/.claude/projects`, `~/.cursor/projects` and `~/.grok/agent-host-daemon/projects`, and exits `1`: use `--mode convos`. After `mempalace init` on such a folder, the mine it offers is one of conversations.
