@@ -29,6 +29,7 @@ import time
 import urllib.error
 
 from ._blas_threads import cap_server_blas_threads
+from ._freed_memory import overwrite_freed_memory
 from .hub_client import (
     FORWARD_ERRORS,
     SEARCH_TOOL_NAMES,
@@ -442,6 +443,7 @@ def main() -> None:
     """
     # A long-lived server: cap BLAS/OpenMP pools before mcp_server loads numpy.
     cap_server_blas_threads()
+    overwrite_freed_memory()
     argv = sys.argv[1:]
     if not _is_plain_stdio_invocation(argv):
         from . import mcp_server

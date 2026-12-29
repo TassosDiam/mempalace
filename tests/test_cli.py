@@ -160,6 +160,16 @@ def test_cmd_status_says_when_secret_redaction_is_off(tmp_path, monkeypatch, cap
         assert lines == []
 
 
+@pytest.mark.parametrize("works", [True, False])
+def test_cmd_status_says_whether_freed_memory_is_overwritten(tmp_path, monkeypatch, capsys, works):
+    monkeypatch.setattr("mempalace._freed_memory._works", works)
+    with patch.dict("sys.modules", {"mempalace.miner": MagicMock()}):
+        cmd_status(argparse.Namespace(palace=str(tmp_path / "palace")))
+    lines = [line for line in capsys.readouterr().out.splitlines() if "Freed memory" in line]
+    assert len(lines) == 1
+    assert lines[0].startswith("  Freed memory: overwritten" if works else "  Freed memory: not")
+
+
 # ── cmd_export ─────────────────────────────────────────────────────────
 
 

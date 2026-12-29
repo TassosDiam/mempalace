@@ -1201,8 +1201,10 @@ def run_detached_diary_checkpoint(payload_path: str) -> None:
     The mines start only after the diary write, so they never hold the palace
     lock that write needs.
     """
+    from ._freed_memory import overwrite_freed_memory
     from .miner import _arm_hook_mine_exit_watchdog, _cleanup_mine_pid_file
 
+    overwrite_freed_memory()
     exit_code = 0
     try:
         path = Path(payload_path)

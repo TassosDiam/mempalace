@@ -3703,6 +3703,9 @@ def _apply_max_seq_id_plan(
 
 
 if __name__ == "__main__":
+    from ._freed_memory import overwrite_freed_memory
+
+    overwrite_freed_memory()
     p = argparse.ArgumentParser(description="MemPalace repair tools")
     p.add_argument("command", choices=["status", "scan", "prune", "rebuild"])
     p.add_argument("--palace", default=None, help="Palace directory path")

@@ -256,6 +256,7 @@ def cmd_export(args):
 
 
 def cmd_status(args):
+    from .. import _freed_memory
     from ..knowledge_graph import knowledge_graph_notice
     from ..miner import status
     from ..redact_gates import off_notice, output_off_notice, problem_notice
@@ -272,6 +273,7 @@ def cmd_status(args):
         from ..privacy_check import last_scan
 
         print(f"\n  {last_scan.line(palace_path)}")
+    print(f"\n  {_freed_memory.status_line()}")
     _print_what_is_left_out(MempalaceConfig())
 
 

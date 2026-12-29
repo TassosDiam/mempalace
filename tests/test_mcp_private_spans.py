@@ -10,9 +10,9 @@ import json
 import random
 import re
 import string
-from pathlib import Path
 
 import pytest
+from _index_memory import written_files
 from _mcp_server_helpers import _patch_mcp_server
 
 from mempalace import hub_client, mcp_server, redact
@@ -70,9 +70,8 @@ def _run(name, **arguments):
 
 
 def _stored(*folders):
-    """Every byte of the palace, the graph and the logs, less what ChromaDB leaves of its memory."""
-    files = [p for folder in folders for p in Path(folder).rglob("*") if p.is_file()]
-    return b"".join(p.read_bytes() for p in files if p.name != "data_level0.bin")
+    """Every byte of the palace, the graph and the logs."""
+    return b"".join(p.read_bytes() for p in written_files(*folders))
 
 
 # What each tool that stores text is given, with TEXT for the span.

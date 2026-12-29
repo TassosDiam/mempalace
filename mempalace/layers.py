@@ -876,6 +876,10 @@ class MemoryStack:
 if __name__ == "__main__":
     import json
 
+    from ._freed_memory import overwrite_freed_memory
+
+    overwrite_freed_memory()
+
     def usage():
         print("layers.py -- 4-Layer Memory Stack")
         print()

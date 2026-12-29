@@ -10,6 +10,7 @@ import time
 from collections import Counter
 
 import pytest
+from _index_memory import written_files
 
 from mempalace import _once
 from mempalace.capture import ALL, MESSAGES, Capture, TypedRecords
@@ -763,10 +764,7 @@ def mine(tmp_path, monkeypatch, capsys):
         for name, records in files.items():
             _write(tmp_path / "chats", records, name)
         mine_convos(str(tmp_path / "chats"), str(tmp_path / "home/palace"), wing="test", **options)
-        # ChromaDB saves the unused part of this one as it found it in memory, so it can hold a
-        # piece of the palace of an earlier test.
-        files = [p for p in (tmp_path / "home").rglob("*") if p.name != "data_level0.bin"]
-        written = [p.read_bytes() for p in files if p.is_file()]
+        written = [p.read_bytes() for p in written_files(tmp_path / "home")]
         return capsys.readouterr().out, b"\n".join(written).decode("utf-8", "replace")
 
     return run

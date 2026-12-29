@@ -290,6 +290,9 @@ def ingest_diaries(
 if __name__ == "__main__":
     import argparse
 
+    from ._freed_memory import overwrite_freed_memory
+
+    overwrite_freed_memory()
     parser = argparse.ArgumentParser(description="Ingest daily summaries into the palace")
     parser.add_argument("--dir", required=True, help="Path to daily_summaries directory")
     parser.add_argument("--palace", default=paths.default_palace_path())

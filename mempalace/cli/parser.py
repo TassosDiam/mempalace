@@ -30,8 +30,12 @@ def main():
     that call ``main()`` programmatically should be aware that the parent
     process loses ``PYTHONPATH`` as well. Library imports
     (``import mempalace.searcher`` from a host app) do NOT trigger this
-    side effect; only the CLI/MCP entry points pop the env var.
+    side effect; only the CLI/MCP entry points pop the env var. The same goes for
+    the fill of freed memory, which covers the whole process.
     """
+    from .._freed_memory import overwrite_freed_memory
+
+    overwrite_freed_memory()
     try:
         _run_command()
     except RuntimeError as exc:

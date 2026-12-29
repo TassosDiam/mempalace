@@ -55,6 +55,14 @@ except ImportError:  # an older installed mempalace: same cap, inline
             os.environ.setdefault(var, "1")
 
 
+try:
+    from mempalace._freed_memory import overwrite_freed_memory
+except ImportError:  # an older installed mempalace
+
+    def overwrite_freed_memory() -> bool:
+        return False
+
+
 # `mempalace.mcp_server` is imported lazily on demand (and exposed as `bridge.mp`
 # via PEP 562 module `__getattr__`) so hub-proxied runs never load chromadb,
 # onnxruntime, tokenizers, or a duplicate vector matrix, while callers/tests
@@ -1250,6 +1258,7 @@ def main() -> None:
     # A long-lived bridge: cap BLAS/OpenMP pools before a local fallback can
     # import mempalace.mcp_server (and with it numpy).
     cap_server_blas_threads()
+    overwrite_freed_memory()
     _init_stdio()
     _emit({"type": "ready", "version": __version__})
 

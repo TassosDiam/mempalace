@@ -425,6 +425,9 @@ def _regenerate_closets_owned(
 if __name__ == "__main__":
     import argparse
 
+    from ._freed_memory import overwrite_freed_memory
+
+    overwrite_freed_memory()
     parser = argparse.ArgumentParser(
         description="Regenerate closets via a user-configured LLM (OpenAI-compatible API)"
     )

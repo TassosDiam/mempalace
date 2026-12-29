@@ -15,6 +15,7 @@ import warnings
 from pathlib import Path, PurePath
 from typing import Any, Optional
 
+from ._freed_memory import paused_for
 from .embedding import as_text_batch
 
 logger = logging.getLogger(__name__)
@@ -371,7 +372,8 @@ class EmbeddingGemma2EmbeddingFunction:
             kwargs["prompt_name"] = prompt_name
         if prompt is not None:
             kwargs["prompt"] = prompt
-        return self._model.encode(inputs, **kwargs)
+        with paused_for(inputs):
+            return self._model.encode(inputs, **kwargs)
 
     def _validate_and_normalize(self, raw, expected_rows: int):
         import numpy as np

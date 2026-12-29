@@ -397,6 +397,9 @@ def main():
     """
     global _args
 
+    from .._freed_memory import overwrite_freed_memory
+
+    overwrite_freed_memory()
     _args = _parse_args()
     _apply_server_flags(palace=_args.palace, backend=_args.backend, read_only=_args.read_only)
 

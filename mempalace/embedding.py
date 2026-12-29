@@ -67,6 +67,7 @@ import shutil
 import threading
 from typing import Optional
 
+from ._freed_memory import paused_for
 from ._once import first_time
 from .version import __version__
 
@@ -418,7 +419,7 @@ def _build_ef_class():
         def _forward(self, documents, batch_size=32):
             # Every upstream embed path (__call__, embed_query) runs the
             # session here, so this is the one place to serialize it.
-            with _run_guard(self._preferred_providers, self._run_lock):
+            with _run_guard(self._preferred_providers, self._run_lock), paused_for(documents):
                 return super()._forward(documents, batch_size)
 
         @cached_property
@@ -949,7 +950,7 @@ class EmbeddinggemmaONNX:
         # time.
         for start in range(0, len(order), self._batch_size):
             idxs = order[start : start + self._batch_size]
-            with _run_guard(self._providers, self._run_lock):
+            with _run_guard(self._providers, self._run_lock), paused_for(idxs):
                 sent_emb = _embeddinggemma_forward(
                     self._session,
                     self._tokenizer,

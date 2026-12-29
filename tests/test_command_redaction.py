@@ -11,6 +11,7 @@ import re
 import string
 
 import pytest
+from _index_memory import written_files
 from test_convo_capture import (
     ANSWER,
     ANSWERED,
@@ -232,8 +233,7 @@ def folder(tmp_path):
 
 
 def _bytes(palace):
-    skip = "data_level0.bin"  # ChromaDB leaves old memory of the process there
-    return b"".join(p.read_bytes() for p in palace.rglob("*") if p.is_file() and p.name != skip)
+    return b"".join(p.read_bytes() for p in written_files(palace))
 
 
 @pytest.mark.parametrize("mode", MODES)

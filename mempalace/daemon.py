@@ -1863,6 +1863,9 @@ def _cmd_serve(args) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    from ._freed_memory import overwrite_freed_memory
+
+    overwrite_freed_memory()
     parser = argparse.ArgumentParser(description="MemPalace daemon internals")
     sub = parser.add_subparsers(dest="command", required=True)
     serve = sub.add_parser("serve")

@@ -15,10 +15,10 @@ import os
 import re
 import shlex
 import time
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from _index_memory import written_files
 
 from mempalace import capture
 from mempalace.convo_miner import scan_convos
@@ -186,10 +186,8 @@ def scanned(folder, **kwargs):
 
 
 def stored_text(palace):
-    """Everything under the palace folder as bytes, whatever store it is in, but for the index file
-    of ChromaDB: its unused part is memory of this process, which may hold another test's palace."""
-    files = [p for p in Path(palace).rglob("*") if p.is_file() and p.name != "data_level0.bin"]
-    return b"\n".join(p.read_bytes() for p in files).lower()
+    """Everything under the palace folder as bytes, whatever store it is in."""
+    return b"\n".join(p.read_bytes() for p in written_files(palace)).lower()
 
 
 # ── What a transcript is ────────────────────────────────────────────────

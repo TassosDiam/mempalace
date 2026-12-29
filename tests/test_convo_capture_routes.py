@@ -9,6 +9,7 @@ import json
 from collections import Counter
 
 import pytest
+from _index_memory import written_files
 from test_convo_capture import (
     ANSWER,
     ANSWERED,
@@ -245,9 +246,7 @@ def test_the_line_of_what_was_left_out_begins_with_the_most():
 
 def test_a_sweep_stores_the_messages_only(tmp_path):
     result = sweep(str(_write(tmp_path, _numbered(SESSION))), str(tmp_path / "palace"))
-    files = [p for p in (tmp_path / "palace").rglob("*") if p.is_file()]
-    # What this one holds beside its rows is whatever was in memory, see test_convo_capture.py.
-    written = b"\n".join(p.read_bytes() for p in files if p.name != "data_level0.bin")
+    written = b"\n".join(p.read_bytes() for p in written_files(tmp_path / "palace"))
     assert all(word.encode() in written for word in SAID_WORDS)
     assert not any(word.encode() in written for word in WORDS)
     assert result["left_out"] == {"isMeta": 2, "<ide_selection>": 1, "origin channel": 1}

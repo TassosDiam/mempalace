@@ -73,8 +73,14 @@ for _var in [
 import chromadb  # noqa: E402
 import pytest  # noqa: E402
 
+from mempalace._freed_memory import overwrite_freed_memory  # noqa: E402
 from mempalace.config import MempalaceConfig  # noqa: E402
 from mempalace.knowledge_graph import KnowledgeGraph  # noqa: E402
+
+# Many palaces are written by one test process, and ChromaDB saves the unused part of an index file
+# as it found it in memory: without this a test that looks for a word in every file of its palace
+# now and then finds it there, from the palace of an earlier test.
+overwrite_freed_memory()
 
 _TEST_EMBED_DIM = 384
 _TEST_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
