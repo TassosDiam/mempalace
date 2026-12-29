@@ -9,9 +9,9 @@ JSON-RPC response, so a tool that is added later is behind it too.
 
 * A response with nothing to hide leaves as the same text, byte for byte. The ``id`` is the
   client's and is never read.
-* When something was hidden, a second block in ``content`` says how many values:
-  ``{"redacted_on_read": 3}``. It is not in the result itself, which can be a list. A proxy adds
-  its own to the hub's.
+* When something was hidden, a second block in ``content`` says how many values, and which command
+  counts all of them: ``{"redacted_on_read": 3, "hint": "…"}``. It is not in the result itself,
+  which can be a list. A proxy adds its own to the hub's.
 * Text that passed is marked (:class:`Clean`), so a second way out in the same process does not
   read it again. A mark does not outlive a hop to another process, or any change to the text.
 * When the detector does not work nothing is shown unread. The client gets an error that names the
@@ -28,6 +28,8 @@ import json
 from typing import Any, Callable, Optional
 
 COUNT_KEY = "redacted_on_read"
+_HINT = "hidden here but still stored; `mempalace privacy scan` counts what the palace holds"
+_LONGEST_COUNT = 300  # of a hub, whose version can say something else
 
 # What these answer is constant text of this package. A client that connects gets it also when the
 # detector does not work, or it would show no reason at all.
@@ -90,17 +92,19 @@ def _result(result, read, hidden):
         rest = read(rest)
     total = hidden.count + sum(n for n in counts if n is not None)
     if total:
-        blocks.append({"type": "text", "text": Clean(json.dumps({COUNT_KEY: total}))})
+        blocks.append(
+            {"type": "text", "text": Clean(json.dumps({COUNT_KEY: total, "hint": _HINT}))}
+        )
     return {"content": blocks, **rest}
 
 
 def _count_in(block) -> Optional[int]:
     """The number in a block that this module added, in a hub or on an earlier way out."""
     text = block.get("text") if isinstance(block, dict) else None
-    if not isinstance(text, str) or len(text) > 60 or COUNT_KEY not in text:
+    if not isinstance(text, str) or len(text) > _LONGEST_COUNT or COUNT_KEY not in text:
         return None
     value = _parsed(text)
-    if not isinstance(value, dict) or set(value) != {COUNT_KEY}:
+    if not isinstance(value, dict) or set(value) - {"hint"} != {COUNT_KEY}:
         return None
     count = value[COUNT_KEY]
     return count if type(count) is int and count >= 0 else None

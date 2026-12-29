@@ -50,13 +50,15 @@ class Section(NamedTuple):
 
 
 class Change(NamedTuple):
-    """One value and the placeholder that took its place, in the line that now holds it."""
+    """One value and the placeholder that took its place, in the line that now holds it. ``at`` is
+    where the value stood in the text before."""
 
     kind: str
     value: str
     line: str
     start: int
     end: int
+    at: int
 
 
 def _spans(before: str, start: int, end: int, line: str) -> Optional[List[Tuple[int, int]]]:
@@ -112,7 +114,7 @@ def changes(before: str, after: str) -> Iterator[Change]:
         for m, (s, e) in zip(_REPLACED.finditer(line), spans):
             if before[s:e] != m.group(0):
                 word = "private" if m.group(0) == PRIVATE_MARKER else m.group(0)[10:-1].split()[0]
-                yield Change(word, before[s:e], line, *m.span())
+                yield Change(word, before[s:e], line, *m.span(), s)
         start, i = ends[k] + 1, k + 1
 
 

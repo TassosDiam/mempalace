@@ -27,6 +27,7 @@ Commands:
     mempalace export <dir>                Export the palace as markdown files
     mempalace audit                       Score how well organized the palace is
     mempalace privacy check               Count what redaction would do to your transcripts
+    mempalace privacy scan                Count the secrets a palace already holds
 
 Examples:
     mempalace init ~/projects/my_app

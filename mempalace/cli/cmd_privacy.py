@@ -1,13 +1,60 @@
 # Fragment of mempalace.cli — executed into the package namespace.
-# `mempalace privacy check`: what redaction does to local transcripts (mempalace/privacy_check/).
+# `mempalace privacy check` and `scan`: what redaction does to local transcripts, and what a palace
+# that is filled already holds (mempalace/privacy_check/).
 
 
 def cmd_privacy(args):
+    action = getattr(args, "privacy_action", None)
+    if action == "check":
+        return _privacy_check(args)
+    if action == "scan":
+        return _privacy_scan(args)
+    print("usage: mempalace privacy check [DIR] [--samples FILE] [--known-secrets FILE]")
+    print("       mempalace privacy scan [--ids] [--known-secrets FILE]")
+    sys.exit(2)
+
+
+def _privacy_scan(args):
+    """Count the secrets that a palace holds. Changes nothing in it, and exits with 1 when some
+    of it could not be read."""
+    from ..privacy_check import last_scan
+    from ..privacy_check.scan import scan
+    from ..privacy_check.scan_report import render
+    from ..redact import SecretPatternsUnavailable, why_unavailable
+
+    palace = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
+    try:
+        report = scan(
+            palace,
+            explicit=bool(args.palace),
+            ids=args.ids,
+            known_secrets=[os.path.expanduser(path) for path in args.known_secrets],
+            jobs=args.jobs,
+        )
+    except SecretPatternsUnavailable as exc:
+        print(f"mempalace: {why_unavailable(exc)}", file=sys.stderr)
+        sys.exit(1)
+    except OSError as exc:
+        print(f"mempalace: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if args.json:
+        import json
+
+        print(json.dumps(report, indent=2))
+    else:
+        print(render(report))
+    try:
+        last_scan.save(palace, report)
+    except OSError as exc:
+        why = type(exc).__name__
+        print(f"mempalace: `mempalace status` will not show this scan ({why})", file=sys.stderr)
+    if report["incomplete"]:
+        sys.exit(1)
+
+
+def _privacy_check(args):
     """Count what redaction would replace and what it would leave. Reads transcripts, opens no
     palace, writes nothing but the samples file it is asked for."""
-    if getattr(args, "privacy_action", None) != "check":
-        print("usage: mempalace privacy check [DIR] [--samples FILE] [--known-secrets FILE]")
-        sys.exit(2)
     from .. import privacy_check
     from .._env import env_str
     from ..capture import claude_code_sessions

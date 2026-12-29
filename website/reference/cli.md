@@ -144,7 +144,7 @@ mempalace compress --config entities.json
 
 ## `mempalace status`
 
-Show what's been filed — drawer count, wing/room breakdown. It also says which [`convo.capture`](/guide/mining#what-is-stored) applies and, for each folder in [`exclude_projects`](/guide/mining#projects-that-are-never-stored), how many files of sessions on this machine it keeps out. That count reads all of them, so with a list the command takes a few seconds more.
+Show what's been filed — drawer count, wing/room breakdown. It also says which [`convo.capture`](/guide/mining#what-is-stored) applies and, for each folder in [`exclude_projects`](/guide/mining#projects-that-are-never-stored), how many files of sessions on this machine it keeps out. That count reads all of them, so with a list the command takes a few seconds more. One line says when [`mempalace privacy scan`](#mempalace-privacy-scan) last ran on this palace, by which rules, and what it found.
 
 ```bash
 mempalace status
@@ -177,6 +177,49 @@ It also checks that the ids Claude Code writes still have the form redaction lea
 Long random-looking runs are replaced only near a word that says they may be a secret. To replace every one, names in code and digests included, set `"secret_shapes": "all"` in the palace's `config.json`.
 
 A shell command is the exception, since an argument has no word beside it: in a `Bash` call, or a command typed with `!`, random runs of 20 characters or more are replaced (17 in quotes, when they mix capitals, small letters and digits), all but a few that read like a name. So is `0x` with 64 hex digits, even when it is a hash, as in `cast tx 0x…`: a private key looks the same. Names, paths, git commits, UUIDs, addresses and digests with their label stay. This follows `redact_secrets` and `secret_rules_off` like every other rule. A shorter value with nothing beside it stays, as in `./login.sh maria sunflower42`.
+
+## `mempalace privacy scan`
+
+Count the secrets a palace already holds. Redaction works on new text, so what was stored before it, or while it was off, is still there: tools hide it when they answer, and the files keep it. The scan judges every stored row as if it were written now. It changes nothing in the palace, prints no value, and can run while a server is up.
+
+```bash
+mempalace privacy scan                                   # numbers only
+mempalace privacy scan --ids                             # also the ids of the drawers
+mempalace privacy scan --known-secrets ~/app/.env --ids  # where do these values stand?
+mempalace --palace ~/other-palace privacy scan           # another palace, or an old copy
+```
+
+| Option | Description |
+|--------|-------------|
+| `--palace DIR` | The palace to scan (default: the configured one) |
+| `--ids` | Also print the ids of the drawers with something to hide |
+| `--known-secrets FILE` | Read a file of secrets, as `privacy check` does, and look for the values in every row and in every file. Repeatable. The values are never printed or written |
+| `--jobs N` | Processes to read with (default: half the cores) |
+| `--json` | Print the report as JSON |
+
+It exits with 1 when a store or a file could not be read, since the numbers are then not complete.
+
+The report counts rows and values by store, by rule and by wing. The stores are every collection, the knowledge graph the server reads, events and artifacts, tunnels, hallways, earlier texts of drawers, and MemPalace's own files, such as the write log and the hook state. Three kinds of secret do not show in a row of their own and are counted apart:
+
+- **Cut by the end of a drawer.** A long key or a signed address can stand in two drawers, so the drawers of a file are also read as one text.
+- **Hidden in one place and left in another.** A password is known by the word beside it. The scan takes each value it would hide in a drawer and looks for it in every other row, where it can stand alone.
+- **Files.** Old copies of the palace are named with their size, and so is any file MemPalace does not know. They are not read as rows.
+
+With `--known-secrets` the scan also searches the files byte by byte, copies included, because SQLite keeps deleted text until it uses the page again. A long value is looked for in pieces, so "in part" means that at least 8 characters of it are there.
+
+It does not see the vectors, nor what a database server keeps besides the rows it returns.
+
+### A value that leaked
+
+Change the secret itself first, where it is used. Then take it out of the file it was mined from, or add its form to `secret_patterns`, or the next mine brings it back. After that:
+
+1. Run `mempalace privacy scan --known-secrets FILE --ids`. It prints three lists.
+2. Let an agent delete by id. For each entry of the third list, use `mempalace_delete_by_source` with `source_of_drawer`, or with `source_file` where the list has a path. This deletes **every** drawer of that file. For the first two lists, use `mempalace_delete_drawers`.
+3. Close the sessions, the hub and the daemon, and run `mempalace repair --mode from-sqlite --archive-existing --yes`. A delete alone leaves the text in the files of the database.
+4. Delete the folder `<palace>.pre-rebuild-<timestamp>`: it is the whole old palace.
+5. Run the scan of step 1 again.
+
+The knowledge graph, the events and the write log have no delete, so the scan goes on to show a value there.
 
 ## `mempalace export`
 

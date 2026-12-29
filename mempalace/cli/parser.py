@@ -744,7 +744,7 @@ def _run_command():
         help="Exit 2 when the overall score is below SCORE (for CI or cron checks)",
     )
     p_privacy = sub.add_parser(
-        "privacy", help="Show what redaction does to your transcripts, before you mine them"
+        "privacy", help="Count the secrets in your transcripts, or in a palace that is filled"
     )
     privacy_sub = p_privacy.add_subparsers(dest="privacy_action")
     p_privacy_check = privacy_sub.add_parser(
@@ -787,6 +787,36 @@ def _run_command():
         help="Processes to read with (default: half the cores)",
     )
     p_privacy_check.add_argument("--json", action="store_true", help="Print the report as JSON")
+    p_privacy_scan = privacy_sub.add_parser(
+        "scan",
+        help="Count the secrets a palace holds from before redaction; changes nothing in it and "
+        "prints numbers only",
+    )
+    p_privacy_scan.add_argument(
+        "--palace",
+        default=argparse.SUPPRESS,
+        help="The palace to scan (default: the configured one)",
+    )
+    p_privacy_scan.add_argument(
+        "--ids", action="store_true", help="Also print the ids of the drawers, to delete them by"
+    )
+    p_privacy_scan.add_argument(
+        "--known-secrets",
+        metavar="FILE",
+        action="append",
+        default=[],
+        help="Read a file of secrets (.env, .netrc, one per line) and look for their values in "
+        "every row and, byte by byte, in every file; repeat for more files. Values are never "
+        "printed or written",
+    )
+    p_privacy_scan.add_argument(
+        "--jobs",
+        type=int,
+        default=max(1, (os.cpu_count() or 2) // 2),
+        metavar="N",
+        help="Processes to read with (default: half the cores)",
+    )
+    p_privacy_scan.add_argument("--json", action="store_true", help="Print the report as JSON")
     p_rooms = sub.add_parser(
         "rooms", help="Propose a closed room set for a wing with an LLM, then assign drawers to it"
     )

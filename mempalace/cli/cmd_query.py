@@ -268,6 +268,10 @@ def cmd_status(args):
     for redaction in (off_notice() or problem_notice(), output_off_notice()):
         if redaction:
             print(f"\n  Note: {redaction}")
+    if os.path.isdir(palace_path):
+        from ..privacy_check import last_scan
+
+        print(f"\n  {last_scan.line(palace_path)}")
     _print_what_is_left_out(MempalaceConfig())
 
 

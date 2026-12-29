@@ -259,7 +259,8 @@ def _count(answer):
     if len(blocks) == 1:
         return 0
     said = json.loads(blocks[1]["text"])
-    assert set(said) == {"redacted_on_read"} and blocks[1]["type"] == "text"
+    assert set(said) == {"redacted_on_read", "hint"} and blocks[1]["type"] == "text"
+    assert "`mempalace privacy scan`" in said["hint"]
     return said["redacted_on_read"]
 
 
@@ -938,10 +939,12 @@ def test_what_a_hub_answers(proxy):
     assert value not in json.dumps(answer) and _count(answer) == 1
 
 
-def test_the_counts_of_the_hub_and_of_the_proxy_are_added(proxy):
+@pytest.mark.parametrize("hint", ({}, {"hint": "what a hub of another version says"}))
+def test_the_counts_of_the_hub_and_of_the_proxy_are_added(proxy, hint):
     results = {"results": [{"text": f"pasted {_token()}"}, {"text": f"pasted {_token()}"}]}
-    assert _count(_search(proxy, (results, {"redacted_on_read": 3}))) == 5
-    assert _count(_search(proxy, ({"results": [{"text": "x"}]}, {"redacted_on_read": 3}))) == 3
+    said = {"redacted_on_read": 3, **hint}
+    assert _count(_search(proxy, (results, said))) == 5
+    assert _count(_search(proxy, ({"results": [{"text": "x"}]}, said))) == 3
     assert _count(_search(proxy, ({"results": [{"text": "x"}]},))) == 0
 
 

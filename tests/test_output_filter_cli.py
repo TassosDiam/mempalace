@@ -288,6 +288,7 @@ SHOWS_NONE = {
     "mine": "the names of the files it reads; through a hub or the daemon, the same",
     "palace set-embedder": "names of models",
     "privacy check": "counts and kinds of what is found, never a value",
+    "privacy scan": "the same, and ids and names, which it reads with the detector itself",
     "repair": "ids, counts and paths: it must run also when the detector does not",
     "repair-status": "counts",
     "rules": "fixed text",
@@ -364,6 +365,16 @@ def test_no_command_shows_a_secret_or_a_piece_of_one(
     assert said and terminal.old.planted.left_in(said) == []
     sent = "".join(p for m in model.values() for p in m.prompts)
     assert terminal.old.planted.left_in(sent) == []
+
+
+@pytest.mark.parametrize("gates", ["1", "0"])
+@pytest.mark.parametrize("more", [(), ("--json",)])
+def test_the_scan_shows_none_also_with_the_filter_off(terminal, monkeypatch, gates, more):
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", gates)
+    monkeypatch.setenv("MEMPALACE_REDACT_OUTPUT", gates)
+    done = terminal("privacy", "scan", "--ids", "--jobs", "1", *more)
+    assert done.code == 0 and "[redacted" in done.out, done.err
+    assert terminal.old.planted.left_in(done.out + done.err) == []
 
 
 @pytest.mark.parametrize("command", sorted(set(RUN) - NOTHING_OLD))
