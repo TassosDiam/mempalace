@@ -980,6 +980,48 @@ def test_a_replicated_row_the_detector_would_change_is_refused_whole(tmp_path):
     assert _needle(BARE) not in _graph_text(db)
 
 
+def test_a_name_that_was_redacted_is_clean_in_its_id_too(tmp_path):
+    """An id writes the blanks of a placeholder as underscores. Read as a secret, it would count
+    as one that the palace still holds, and a peer would refuse the row."""
+    import sqlite3
+
+    from mempalace.knowledge_graph import KnowledgeGraph, id_as_spelled
+    from mempalace.privacy_check import judge
+
+    names = [
+        "DB_PASSWORD=hunter2-hunter2",
+        f"token={FAKE['github']}",
+        f"api_key: {FAKE['aws']} of the shop",
+        "password=[redacted env MY_TOKEN]",
+        "password=[redacted code]",
+        "secret=[redacted github]",
+    ]
+    with KnowledgeGraph(db_path=str(tmp_path / "one.sqlite3")) as kg:
+        for name in names:
+            kg.add_triple(name, "opens", "the gate")
+            kg.add_triple("the gate", "is opened by", name)
+        kg._conn().row_factory = sqlite3.Row
+        rows = {
+            table: [dict(row) for row in kg._conn().execute(f"SELECT * FROM {table}")]
+            for table in ("entities", "triples")
+        }
+    assert len(rows["entities"]) == len(names) + 1 and len(rows["triples"]) == 2 * len(names)
+    judge.forget()
+    for table, found in rows.items():
+        for row in found:
+            assert not judge.judge(table, row).values, row["id"]
+    with KnowledgeGraph(db_path=str(tmp_path / "two.sqlite3")) as peer:
+        for table, found in rows.items():
+            assert all(peer.apply_row(table, row) for row in found)
+    assert id_as_spelled("a_[redacted_env_my%5Ftoken]_b") == "a_[redacted env my_token] b"
+    # What stands where a placeholder has its kind is no hiding place.
+    token = FAKE["github"].lower()
+    for value in (f"[redacted_{token}]", f"[redacted_code]%5F{token}", f"[redacted_code]{token}"):
+        row = {"id": f"password={value}", "name": "plain"}
+        with KnowledgeGraph(db_path=str(tmp_path / "two.sqlite3")) as peer:
+            assert peer.apply_row("entities", row) is False
+
+
 def test_replication_writes_nothing_when_the_detector_cannot_load(tmp_path, _config):
     from mempalace.knowledge_graph import KnowledgeGraph
 

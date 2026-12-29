@@ -137,6 +137,14 @@ def test_overrides_the_hub_would_ignore_keep_the_search_local(monkeypatch, env_n
     assert cli._search_args_forwardable(_search_args()) is False
 
 
+def test_a_search_that_shows_stored_text_as_it_is_stays_local(monkeypatch):
+    """A hub hides the secrets in what it answers, whatever the terminal asked for."""
+    monkeypatch.setenv("MEMPALACE_REDACT_OUTPUT", "1")
+    assert cli._search_args_forwardable(_search_args()) is True
+    monkeypatch.setenv("MEMPALACE_REDACT_OUTPUT", "0")
+    assert cli._search_args_forwardable(_search_args()) is False
+
+
 @pytest.mark.parametrize(
     "key, value",
     [("hybrid_rank_vector_weight", 0.9), ("hybrid_rank_bm25_weight", 0.1)],

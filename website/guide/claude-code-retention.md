@@ -71,8 +71,14 @@ modify or delete files inside `~/.claude/`.
 After backing up, mine the current Claude Code transcript directory:
 
 ```bash
-mempalace mine ~/.claude/projects/ --mode convos
+mempalace sweep ~/.claude/projects/
 ```
+
+It files every message in the wing of its project. `mempalace mine` with
+`--mode convos` files pairs of a question and its answer instead. Give it the
+folder of one project and its `--wing`: without one, the sessions of all
+projects go to `wing_api`, where a search from inside a project
+[does not look](/guide/searching#where-a-search-looks).
 
 If you also backed up old transcripts:
 

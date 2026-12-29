@@ -1,6 +1,6 @@
 # Searching Memories
 
-MemPalace uses ChromaDB's semantic vector search to find relevant memories. When you search, you get **verbatim text** — the exact words, never summaries.
+MemPalace uses ChromaDB's semantic vector search to find relevant memories. When you search, you get **verbatim text** — the exact words, never summaries. Only [secrets](/guide/redaction) are hidden.
 
 ## CLI Search
 

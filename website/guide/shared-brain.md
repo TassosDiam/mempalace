@@ -306,6 +306,12 @@ mempalace artifact get art_... | git apply --3way       # explicit, user-visible
 uv run pytest tests/test_searcher.py -q
 ```
 
+A secret in a diff is replaced before the diff is stored, so such a patch does
+not apply as it was written. If the artifact was stored before
+[redaction](/guide/redaction), `artifact get` refuses it instead;
+`--allow-redacted` prints it with a placeholder for each secret, to read and not
+to apply.
+
 **5. Close the loop** — ack with the result, then file the outcome as a
 drawer so the decision is searchable without replaying the event trail:
 
@@ -463,8 +469,9 @@ The same non-negotiables that govern memory govern coordination:
   (`status=superseded`) referencing the old one — never edits or deletes.
   Even `logstream ack` appends an `event.ack` event; it never mutates the
   original.
-- **Verbatim payloads.** Bodies and artifacts are exact — no summarized
-  diffs, no truncated logs. Too big for a body? Store it as an artifact.
+- **Verbatim payloads.** Bodies and artifacts are exact, except for
+  [secrets](/guide/redaction) — no summarized diffs, no truncated logs. Too
+  big for a body? Store it as an artifact.
 - **Close every loop.** Every claimed `task.request` ends in `applied`,
   `failed`, or `blocked`. No dangling `open` tasks.
 - **Never apply a patch silently.** Fetching an artifact is free; applying

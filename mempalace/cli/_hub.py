@@ -30,6 +30,10 @@ def _search_args_forwardable(args) -> bool:
         return False
     if search_settings_overridden(_backend_arg(args)):
         return False
+    from ..redact_gates import output_enabled
+
+    if not output_enabled():
+        return False  # the hub would hide the secrets that the user asked to see
 
     # The MCP tool sanitizes queries longer than its safe passthrough window.
     # Keep any query it would rewrite on the direct CLI path so forwarding

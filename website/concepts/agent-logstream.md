@@ -63,6 +63,12 @@ generated file, a test log, a JSON report. Artifacts are stored verbatim with
 `sha256` and `size_bytes`, so the receiving agent can verify integrity before
 applying anything. v1 artifacts are UTF-8 text, up to 4 MiB.
 
+[Secrets](/guide/redaction) are replaced before an artifact or an event is
+stored, and `sha256` is that of the stored text. An artifact from before that
+can hold some. They are hidden when it is shown, so its text no longer matches
+`sha256`: `mempalace_artifact_get` says so in `redacted`, and
+`mempalace artifact get` refuses it without `--allow-redacted`.
+
 ## The delegation loop
 
 For the common case, use the task interface instead of constructing the raw

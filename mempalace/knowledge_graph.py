@@ -140,10 +140,13 @@ _KEYED_COLUMNS = {
 
 def id_as_spelled(stored_id):
     """An id with the names it was made from as they were written: :func:`entity_id_for_name`
-    escapes an underscore and a percent sign, and ``db%5Fpassword=…`` names no password."""
+    escapes an underscore and a percent sign, and ``db%5Fpassword=…`` names no password. It also
+    writes a blank as an underscore, and ``[redacted_assignment]`` is no placeholder."""
     if not isinstance(stored_id, str):
         return stored_id
-    return stored_id.replace("%5F", "_").replace("%25", "%")
+    from .redact import placeholders_as_written
+
+    return placeholders_as_written(stored_id).replace("%5F", "_").replace("%25", "%")
 
 
 def _redact_ids(*ids) -> list:

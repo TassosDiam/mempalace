@@ -595,6 +595,37 @@ def test_a_preview_keeps_a_placeholder_whole(settings):
         assert shown.endswith("x" * (before - 1))
 
 
+@pytest.mark.parametrize("mark", ["...", "\u2026"])
+@pytest.mark.parametrize(
+    "name", ["DB_PASSWORD=", "DB_PASSWORD: ", "token = ", "- password: ", "  "]
+)
+def test_the_mark_of_a_cut_after_a_placeholder_is_no_value(settings, name, mark):
+    for hidden in ("[redacted assignment]", redact.redact(_token())):
+        for text in (f"{name}{hidden}{mark}", f"a line\n{name}{hidden}{mark}\nand one more"):
+            assert redact.redact(text) == text
+        # What goes on after the mark is a value.
+        assert "x9Kq2" not in redact.redact(f"DB_PASSWORD={hidden}{mark}x9Kq2")
+
+
+@pytest.mark.parametrize("beside", ["", "an old one: "], ids=["alone", "beside a secret"])
+def test_a_preview_keeps_a_placeholder_that_was_stored(settings, beside):
+    """Half of one is no placeholder to whoever reads the answer after the cut, so it would be
+    hidden once more, and counted as a secret that the palace holds."""
+    stored = f"DB_PASSWORD={(mark := '[redacted assignment]')}"
+    for before in range(200 - len(stored) - 4, 204):
+        start = f"{beside}{_token()} " if beside else ""
+        text = f"{start}{_words(before - len(start) - 1)} {stored} {_words(300)}"
+        with redact_gates.counting_hidden() as hidden:
+            shown = redact_gates.output_preview(text, 200)
+            assert redact_gates.output_value(f"{shown}...") == f"{shown}..."
+        assert hidden.count == bool(beside), before
+        assert "[" not in shown or mark in shown.partition("DB_")[2] or beside, before
+        text = f"{_words(300)} {stored} {_words(before - 1)}"
+        with redact_gates.counting_hidden() as hidden:
+            shown = redact_gates.output_tail(text, 200)
+        assert not hidden.count and (mark in shown or "]" not in shown), before
+
+
 # Where these files cut something else than the text of an answer.
 _LIST = "a list"
 _WAL = "for the WAL, which has a gate of its own"

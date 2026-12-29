@@ -576,6 +576,22 @@ _PLACEHOLDER = (
 )
 
 _KEEP = re.compile(_PLACEHOLDER)
+# The same in an id of the knowledge graph, which writes a blank as an underscore, and an underscore
+# as %5F. The blank after it counts too: a value that goes on after a placeholder is no placeholder.
+_KEEP_IN_ID = re.compile(
+    _PLACEHOLDER.replace(" ", "_").replace("[A-Za-z_][A-Za-z0-9_]{0,80}", "(?:%5F|[a-z0-9]){1,81}")
+    + "_?"
+)
+
+
+def placeholders_as_written(stored_id: str) -> str:
+    """An id of the knowledge graph with its placeholders as :func:`redact` writes them, so that it
+    knows them again. The name in one of an exported variable is read for secrets as always."""
+
+    def written(m: re.Match) -> str:
+        return m.group(0).replace("_", " ")
+
+    return _KEEP_IN_ID.sub(written, stored_id)
 
 
 class Pass(NamedTuple):
@@ -3004,7 +3020,8 @@ _NOT_A_VALUE = re.compile(
     r"(?:\$[A-Z_][A-Z0-9_]{0,80}|\$\{[^{}\n]{1,200}\}|\$\{\{[^{}\n]{1,200}\}\}"
     r"|\$\([^()\n]{1,200}\)"
     r"|%\([A-Za-z_][A-Za-z0-9_]{0,80}\)s|\{\{[^{}\n]{1,200}\}\}|<[^<>\n]{1,100}>"
-    r"|" + _PLACEHOLDER + r"|\[(?:REDACTED|redacted)\]|\[REDACTED-[A-Z0-9\-]{1,40}\]\**"
+    r"|" + _PLACEHOLDER + r"(?:\.{3}|\u2026)?"  # with the mark of a text that was cut after it
+    r"|\[(?:REDACTED|redacted)\]|\[REDACTED-[A-Z0-9\-]{1,40}\]\**"
     r"|\*{1,64}|[xX]{3,64}|\.{3,8}|\u2026"
     r"|(?i:changeme|example|redacted|none|null|nil|true|false|undefined|placeholder|dummy"
     r"|your[_\-](?:api[_\-]?key|key|token|secret|password)))"
@@ -3016,6 +3033,7 @@ _LEADING_REFERENCE = re.compile(
     r"\$\{[^{}\n]{1,200}\}|\$\{\{[^{}\n]{1,200}\}\}|\$\([^()\n]{1,200}\)|\{\{[^{}\n]{1,200}\}\}"
     r"|<[^<>\n]{1,100}>|" + _PLACEHOLDER + r"|\[(?:REDACTED|redacted)\]"
 )
+_CUT_MARKS = ("...", "\u2026")
 _DOTTED_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
 
 ASSIGNMENT_PLACEHOLDER = "[redacted assignment]"
@@ -3616,7 +3634,7 @@ _OPEN_SUBSTITUTION = re.compile(r"\$\([^()\s]{0,200}")
 # The shell's working directory, as "env" prints it: "PWD=/home/u/project" (N24, left from N19).
 _PATH_VALUE = re.compile(r"(?:\\?[\"'])?[~/]")
 # Where a whole reference ends outside a config line: "see password: ${DB_PASSWORD} here".
-_REFERENCE_END = re.compile(r"[\s,;)\]}\"'`]|[.:!?](?:\s|$)|$")
+_REFERENCE_END = re.compile(r"[\s,;)\]}\"'`]|(?:[.:!?]|\.{3}|\u2026)(?:\s|$)|$")
 
 
 def _tight_code(text: str, start: int, end: int, name: str) -> bool:
@@ -3670,11 +3688,12 @@ def _value_span(text: str, key: re.Match, anchors: "_Anchors", runs: "_LooseRuns
             return None  # 'PASSWORD=""'
         lead = _LEADING_REFERENCE.match(text, at)
         if lead:
-            if not _BARE_TIGHT.match(text, lead.end()) or _SHELL_OPERATOR.match(text, lead.end()):
-                # The value ends with the reference: same terminators as below, or a shell operator.
-                return _reference_default(text, *lead.span())
             rest = _BARE_TIGHT.match(text, lead.end())
-            return (at, rest.end() if rest else lead.end())
+            if not rest or rest.group(0) in _CUT_MARKS or _SHELL_OPERATOR.match(text, lead.end()):
+                # The value ends with the reference: same terminators as below, a shell operator, or
+                # the mark of a text that was cut there.
+                return _reference_default(text, *lead.span())
+            return at, rest.end()
         v = _BARE_TIGHT.match(text, at)
         if v is None or _tight_code(text, *v.span(), key.group("name")):
             return None

@@ -651,8 +651,9 @@ _BEHIND = 20_000
 @_fail_closed
 def output_preview(text: str, shown: int) -> str:
     """What the first ``shown`` characters of a stored ``text`` become, for an answer that has only
-    those. A value that the cut falls in is there as its whole placeholder. Little more than the
-    part that is shown is read, however long the text."""
+    those. A value that the cut falls in is there as its whole placeholder, and so is a placeholder
+    that was stored: half of one would be hidden again with the rest of the answer. Little more than
+    the part that is shown is read, however long the text."""
     if len(text) <= shown or not output_enabled():
         return text[:shown]  # a whole text is read with the rest of the answer
     end = shown + _AHEAD
@@ -662,11 +663,12 @@ def output_preview(text: str, shown: int) -> str:
     window = text[:end]
     with _redact.reading():
         clean = _redact.redact(window)
+    stored = _redact.first_characters(window, shown)
     if clean == window:
-        return text[:shown]
+        return stored
     out = _redact._cut(window, clean, shown)
-    if out != window[:shown]:
-        _count_hidden(window[:shown], out)
+    if out != stored:
+        _count_hidden(stored, out)
     return out
 
 
@@ -694,13 +696,14 @@ def output_tail(text: str, shown: int) -> str:
     window = text[start:]
     with _redact.reading():
         clean = _redact.redact(window)
+    stored = _redact.last_characters(window, shown)
     if clean == window:
-        return text[-shown:]
+        return stored
     # What was read can begin inside a value, so its first part is never shown.
     unsafe = _AHEAD if start else 0
     out = _redact.last_characters(clean, max(0, min(shown, len(clean) - unsafe)))
-    if out != window[-shown:]:
-        _count_hidden(window[-shown:], out)
+    if out != stored:
+        _count_hidden(stored, out)
     return out
 
 

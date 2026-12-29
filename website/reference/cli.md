@@ -233,6 +233,8 @@ mempalace export ~/palace-export
 mempalace --palace ~/other-palace export ./out
 ```
 
+The files leave the palace, so secrets in stored text are hidden in them, and the command says how many. A drawer's source is the name of its file, without the folders. See [Secret Redaction](/guide/redaction).
+
 | Option | Description |
 |--------|-------------|
 | `<output_dir>` | **Required.** Directory to write the markdown tree into |
@@ -467,7 +469,8 @@ runner's sandbox and approval policy.
 ## `mempalace artifact`
 
 Exact artifact exchange for agent handoffs — unified diffs, files, logs.
-Content is stored verbatim with a SHA-256.
+Content is stored verbatim with a SHA-256. Secrets are the exception: they are
+replaced before it is stored, and `put` returns the SHA-256 of what was stored.
 
 ```bash
 git diff | mempalace artifact put --kind patch --created-by windows --json
@@ -478,4 +481,6 @@ mempalace artifact get art_... --out /tmp/handoff.patch
 | Subcommand | Description |
 |------------|-------------|
 | `put` | Store content (`--kind patch\|file\|log\|json\|note`, `--created-by` required; `--content`, `--file`, or stdin) |
-| `get` | Print exact content to stdout, or `--out FILE`; `--json` for metadata |
+| `get` | Print exact content to stdout, or `--out FILE`; `--json` for metadata. `--allow-redacted` also gives content with hidden secrets |
+
+An artifact stored before [redaction](/guide/redaction) can hold secrets, which are hidden when it is shown. `get` then stops with an error, because a patch with a placeholder in it could be applied without anyone noticing. `--allow-redacted` prints it anyway, with a warning: its size and SHA-256 are not those of the stored content.

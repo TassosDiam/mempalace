@@ -2,7 +2,15 @@
 
 ## Global Config
 
-Located at `~/.mempalace/config.json`:
+`config.json` is in the config folder. That is `~/.config/mempalace` in a new
+install, and `~/.mempalace` where that folder already holds the settings or the
+palace of an older one. `MEMPALACE_CONFIG_DIR` names another folder.
+
+::: warning Do not make a second one
+Edit the file that is there. A new `~/.mempalace/config.json` beside
+`~/.config/mempalace` wins over it, and MemPalace then uses its settings, and
+the palace in that folder, instead of yours.
+:::
 
 ```json
 {
@@ -15,7 +23,7 @@ Located at `~/.mempalace/config.json`:
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `palace_path` | `~/.mempalace/palace` | Where the default local palace stores your drawers |
+| `palace_path` | `palace` in the config folder | Where the default local palace stores your drawers |
 | `collection_name` | `mempalace_drawers` | Default backend collection name |
 | `people_map` | `{}` | Entity name → AAAK code mappings |
 | `max_backups` | `10` | How many timestamped palace backups to keep before the oldest are pruned. Applies to `mempalace migrate` (`<palace>.pre-migrate.*`) and `mempalace repair max-seq-id` (`chroma.sqlite3.max-seq-id-backup-*`), which each write a full copy every run. Set to `0` to keep every backup (e.g. when an external retention policy manages cleanup). |
@@ -23,6 +31,14 @@ Located at `~/.mempalace/config.json`:
 | `convo.keep_tool_output` | `[]` | Tools whose output is stored with `messages` too, such as `["Agent"]`. |
 | `exclude_projects` | `[]` | Folders of the projects nothing is stored of, see [Projects That Are Never Stored](/guide/mining#projects-that-are-never-stored). |
 | `search_scope` | `project` | Where a session looks when it names no wing: `project`, the wings of the project it is in, or `all`, see [Where a Search Looks](/guide/searching#where-a-search-looks). |
+| `redact_secrets` | `true` | Replace secrets with a placeholder before text is stored. This row and the next seven are described in [Secret Redaction](/guide/redaction#settings). |
+| `redact_output` | `true` | Hide secrets in stored text when it is shown. |
+| `redact_private_spans` | `true` | Replace what is between `<private>` and `</private>` before it is stored. |
+| `secret_patterns` | `[]` | Your own patterns of secrets, as regular expressions. |
+| `secret_rules_off` | `[]` | Rules to turn off, by name. |
+| `secret_shapes` | `"hinted"` | Whether long random runs go only near a word such as `key`, or everywhere (`"all"`). |
+| `secret_env` | `true` | Replace the values of exported variables whose name says secret. |
+| `secret_env_names`, `secret_env_ignore` | `[]` | Variables to add to those, and to leave out. |
 | `mine_allowed_roots` | `[]` | Folders, as absolute paths, that `mempalace_mine` stays in. A session in a project mines only its own folder, with or without them; one in no project, such as the home folder, mines nothing else. A hub that other machines can reach needs them, see [Remote Server](/guide/remote-server#operating-notes). |
 | `post_mine_integrity_check` | `scoped` | What a mine that wrote anything checks at its end. `scoped` scans the rows it wrote for a raw NUL or invalid UTF-8 and quick_checks the `embeddings` / `embedding_metadata` tables, in a child process; the whole-database `PRAGMA quick_check` (which checks FTS5 on SQLite 3.44+) runs on the first mine after a writer died mid-write, when the last clean full check is older than `integrity_full_check_interval_hours`, or on demand with `mempalace integrity-check`. `full` restores the whole-database check after every writing mine. |
 | `integrity_full_check_interval_hours` | `24` | How long a clean full check stays fresh before a writing mine runs another. `0` turns the interval off; a batch runner can then run `mempalace integrity-check` once at the end. |
@@ -309,6 +325,9 @@ python -m mempalace.mcp_server --palace /custom/palace
 | `MEMPAL_DIR` | Project directory for auto-mining in hooks |
 | `MEMPALACE_CONVO_CAPTURE` | Override `convo.capture` (`messages` or `all`) |
 | `MEMPALACE_SEARCH_SCOPE` | Override `search_scope` (`project` or `all`) |
+| `MEMPALACE_REDACT_SECRETS` | Override `redact_secrets` (`0` stores secrets as they are), see [Secret Redaction](/guide/redaction#settings) |
+| `MEMPALACE_REDACT_OUTPUT` | Override `redact_output` (`0` shows stored text as it is) |
+| `MEMPALACE_REDACT_PRIVATE_SPANS` | Override `redact_private_spans` |
 | `MEMPALACE_MINE_ALLOWED_ROOTS` | Override `mine_allowed_roots`: absolute paths separated by `:` (`;` on Windows) |
 | `MEMPALACE_MAX_BACKUPS` | Override `max_backups` retention count (`0` disables pruning) |
 | `MEMPALACE_POST_MINE_INTEGRITY_CHECK` | Override `post_mine_integrity_check` (`scoped` or `full`) |

@@ -38,6 +38,11 @@ the system.
 
 Nothing leaves your machine unless you opt in.
 
+Secrets are the one exception to verbatim. Keys, tokens and passwords are
+replaced with a placeholder before text is stored, and hidden again when it is
+shown. Both are on by default and work locally:
+[mempalaceofficial.com/guide/redaction](https://mempalaceofficial.com/guide/redaction.html).
+
 Architecture, concepts, and mining flows:
 [mempalaceofficial.com/concepts/the-palace](https://mempalaceofficial.com/concepts/the-palace.html).
 
@@ -241,7 +246,7 @@ Select with `--backend <name>`, `MEMPALACE_BACKEND=<name>`, or
 ```bash
 # Mine content into the palace
 mempalace mine ~/projects/myapp                    # project files
-mempalace mine ~/.claude/projects/ --mode convos   # Claude Code sessions (scope with --wing per project)
+mempalace sweep ~/.claude/projects/                # Claude Code sessions, each in the wing of its project
 
 # Search
 mempalace search "why did we switch to GraphQL"
@@ -349,7 +354,7 @@ periodically and before context compression:
 If you are installing under time pressure, start with the
 [Claude Code retention setup checklist](https://mempalaceofficial.com/guide/claude-code-retention.html):
 wire the hooks, back up existing JSONL transcripts, and backfill them with
-`mempalace mine ~/.claude/projects/ --mode convos`.
+`mempalace sweep ~/.claude/projects/`.
 
 For per-message recall on top of the file-level chunks the hooks produce,
 run `mempalace sweep <transcript-dir>` periodically — it stores one

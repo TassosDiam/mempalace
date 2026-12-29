@@ -1,6 +1,6 @@
 # Mining Your Data
 
-MemPalace ingests your data by **mining** — scanning files and filing their content as verbatim drawers in the palace.
+MemPalace ingests your data by **mining** — scanning files and filing their content as verbatim drawers in the palace. Only secrets are replaced, see [Secret Redaction](/guide/redaction).
 
 ## Mining Modes
 
@@ -47,6 +47,13 @@ Indexes conversation exports from Claude, ChatGPT, Slack, and other tools. Chunk
 mempalace mine ~/chats/ --mode convos
 ```
 
+`~/.claude/projects/` holds the sessions of every project. Mined whole without `--wing`, they all go to the wing `wing_api`, and a search from inside a project does not look there. To keep them by project, mine the folder of one project into its wing, or let `sweep` find the wing of each:
+
+```bash
+mempalace mine ~/.claude/projects/-home-me-projects-myapp --mode convos --wing myapp
+mempalace sweep ~/.claude/projects/
+```
+
 Repeated runs pick up appended or rewritten transcripts. Files that change or fail
 during reading keep their stored data and are retried on the next run. Existing
 transcripts without a verified source fingerprint are reprocessed once; subsequent
@@ -85,7 +92,7 @@ What applied is in the header of the run, and in `mempalace sweep`, `mempalace s
   Capture: messages only (tool output left out of transcripts)
 ```
 
-The settings are in `~/.mempalace/config.json`:
+The settings are in [`config.json`](/guide/configuration#global-config):
 
 ```json
 {
@@ -126,7 +133,7 @@ Memory types:
 
 ## Projects That Are Never Stored
 
-List the folders of the projects MemPalace should store nothing of in `~/.mempalace/config.json`:
+List the folders of the projects MemPalace should store nothing of in [`config.json`](/guide/configuration#global-config):
 
 ```json
 {
@@ -222,7 +229,7 @@ Mine Slack exports and AI conversations for team history:
 
 ```bash
 mempalace mine ~/exports/slack/ --mode convos --wing driftwood
-mempalace mine ~/.claude/projects/ --mode convos
+mempalace sweep ~/.claude/projects/
 ```
 
 Then search across people and projects:
