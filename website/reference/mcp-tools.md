@@ -194,11 +194,13 @@ Mine a directory into the palace — the MCP equivalent of `mempalace mine`. `mo
 
 Over stdio, where each session has a server of its own, only the folder of the session can be mined, with what is in it, and the same folder of the main checkout when the session is in a git worktree. A `source` outside it is refused with `error_class: "PermissionError"`, also when it is a link inside the folder that leads out. A session in the home folder, in a folder that holds it, or in `/` is in no project, and mines only what you list in [`mine_allowed_roots`](/guide/configuration). With a list, a session in a project needs both: the source is in its folder and under one of the roots. `mempalace mine` in a terminal, the hooks and a client connected to the URL of a hub are not limited to a session's folder.
 
+A mine of a folder in the project, given no `wing`, is filed in the wing of the project, with the rooms and the `exclude_patterns` of its `mempalace.yaml`, as a mine of the whole project files it. A `mempalace.yaml` nearer to the source that names a wing comes first; another git repository in the folder, without one, is a part of the project. When the files go to a wing that a search of the project does not look in, the answer says so in `outside_this_project`.
+
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `source` | string | **Yes** | Directory to mine, or one conversation file with `mode='convos'`. Over stdio a relative path starts from the folder of the session, with or without a hub |
 | `mode` | string | No | `projects` (code/docs, default; leaves session transcripts of Claude Code, Codex, Gemini CLI, Antigravity, Cursor and Pi out and refuses the folders of projects of Claude Code and Cursor, such as `~/.claude/projects`), `convos` (chat transcripts), or `extract` (office docs; needs the `mempalace[extract]` extra) |
-| `wing` | string | No | Target wing (default: source directory name) |
+| `wing` | string | No | Target wing (default over stdio: that of the session's project; elsewhere, and in a session in no project: source directory name) |
 | `agent` | string | No | Recorded on every drawer (default: `mempalace`) |
 | `limit` | integer | No | Max files to process (0 = all; default 0) |
 | `dry_run` | boolean | No | Report what would be filed without writing (default false) |

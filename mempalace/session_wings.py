@@ -14,6 +14,7 @@ Public:
     of_the_nearest_folder(stored) -> SessionWings
     wing_here(given, scoped=True) -> str | SessionWings | None
     project_folder(folder) -> str
+    config_folder(folder, wing) -> Path
 """
 
 from __future__ import annotations
@@ -101,13 +102,13 @@ def of_folder(folder: str, named: bool = False) -> SessionWings:
     names.append(_leaf(folder))
     marked = named
     for start in (folder, in_main_checkout(folder)):
-        for at in _up_to_the_checkout(start) if start else ():
+        for at in up_to_the_checkout(start) if start else ():
             configured, wing = configured_wing(at)
             names.append(wing or "")
             marked = marked or configured or os.path.exists(os.path.join(at, ".git"))
     unique = {}
     for name in names:
-        slug = normalize_wing_name(name).removeprefix("wing_")
+        slug = _slug(name)
         if slug:
             unique.setdefault(slug, slug if f"wing_{slug}" in SHARED_WINGS else name)
     return SessionWings(tuple(unique.values()), marked and bool(unique))
@@ -151,6 +152,22 @@ def wing_here(given: Optional[str], scoped: bool = True) -> Union[str, SessionWi
     return of_this_process()
 
 
+def config_folder(folder: Path, wing: Optional[str]) -> Path:
+    """The folder whose project config a mine of ``folder``, a full path, into ``wing`` goes by: its
+    own, or without one there the nearest folder above it that is the project of that wing."""
+    slug = _slug(wing or "")
+    if slug and not configured_wing(folder)[0]:
+        for at in _below_home(folder.parent):
+            configured, name = configured_wing(at)
+            if configured and _slug(name or at.name) == slug:
+                return at
+    return folder
+
+
+def _slug(wing: str) -> str:
+    return normalize_wing_name(wing).removeprefix("wing_")
+
+
 def _slashes(folder: str) -> str:
     return folder.replace("\\", "/").rstrip("/")
 
@@ -159,13 +176,18 @@ def _leaf(folder: str) -> str:
     return normalize_wing_name(folder.rsplit("/", 1)[-1])
 
 
-def _up_to_the_checkout(folder: str) -> Iterator[str]:
-    """``folder`` and its parents, as far as the root of the checkout it is in. Without one, all below
-    the home folder or the root of the disk: a file there would speak for every project."""
-    here = Path(os.path.normpath(folder))
-    for at in (here, *here.parents):
-        if at.parent == at or is_home(str(at)):
-            return
+def up_to_the_checkout(folder: str) -> Iterator[str]:
+    """``folder`` and its parents, as far as the root of the checkout it is in, if it is in one."""
+    for at in _below_home(Path(os.path.normpath(folder))):
         yield str(at)
         if (at / ".git").exists():
             return
+
+
+def _below_home(folder: Path) -> Iterator[Path]:
+    """``folder`` and its parents, below the home folder or the root of the disk: a config there would
+    speak for every project."""
+    for at in (folder, *folder.parents):
+        if at.parent == at or is_home(str(at)):
+            return
+        yield at

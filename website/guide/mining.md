@@ -21,6 +21,9 @@ Options:
 # Override wing name
 mempalace mine ~/projects/myapp --wing myapp
 
+# One folder of a project, into the wing of the project
+mempalace mine ~/projects/myapp/docs --wing myapp
+
 # Ignore .gitignore rules
 mempalace mine ~/projects/myapp --no-gitignore
 
@@ -33,6 +36,8 @@ mempalace mine ~/projects/myapp --limit 100
 # Preview without filing
 mempalace mine ~/projects/myapp --dry-run
 ```
+
+Without `--wing`, the folder you give is the project: `~/projects/myapp/docs` becomes the wing `docs`, which the `docs` of every other project shares. Into the wing of the project it is in, a folder without a `mempalace.yaml` of its own gets the rooms and the `exclude_patterns` of the project. An agent's `mempalace_mine` finds that wing itself, see [`mempalace_mine`](/reference/mcp-tools#mempalace-mine).
 
 ### Conversations Mode
 

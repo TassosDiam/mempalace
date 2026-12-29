@@ -112,6 +112,7 @@ def test_the_rest_of_the_call_stays(shop):
     (sent,), _ = _through(request)
     assert json.dumps(request) == before
     assert sent["params"]["arguments"].pop("source") == str(shop.resolve() / "docs")
+    assert sent["params"]["arguments"].pop("wing") == "shop"  # see test_session_mine_wing.py
     assert sent == _call("mempalace_mine", mode="convos", dry_run=True)
 
 

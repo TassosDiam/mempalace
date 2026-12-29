@@ -98,6 +98,7 @@ from .palace import (
 )
 from .privacy import redact_private_spans
 from .redact_gates import print_off_notice
+from .session_wings import config_folder
 from .source_identity import identity_metadata, source_directory_identity
 from .timeutil import utc_now_iso
 
@@ -838,9 +839,11 @@ def _mine_formats_impl(
     # Load the project's mempalace.yaml (rooms list + wing override) so
     # detect_room has real categories to route into. Mirrors miner.py:1154.
     # Fall back to a single "documents" room if no config exists — keeps the
-    # detector well-defined without forcing a yaml on every format dir.
+    # detector well-defined without forcing a yaml on every format dir. The config
+    # of a folder that goes into the wing of the project it is in is the project's.
+    config_path = config_folder(format_path, wing)
     try:
-        project_config = load_config(format_dir)
+        project_config = load_config(str(config_path))
         rooms = project_config.get(
             "rooms",
             [
@@ -970,7 +973,7 @@ def _mine_formats_impl(
                 # Route this drawer to a room — same detect_room miner.py
                 # uses (folder match → filename match → content keyword
                 # scoring → fallback "general"). Mirrors miner.py:904.
-                room = detect_room(filepath, text, rooms, format_path)
+                room = detect_room(filepath, text, rooms, config_path)
                 files_with_text += 1
 
                 if dry_run:

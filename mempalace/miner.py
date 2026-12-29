@@ -78,6 +78,7 @@ from .project_config import (  # noqa: F401
 )
 from .redact import SecretPatternsUnavailable, why_unavailable
 from .redact_gates import output_unavailable, output_value, print_off_notice
+from .session_wings import config_folder
 from .source_identity import source_directory_identity
 from .timeutil import utc_now_iso
 
@@ -556,7 +557,11 @@ def is_force_included(path: Path, project_path: Path, include_paths: set) -> boo
 
 
 def _apply_exclude_patterns_to_prescanned_files(
-    files: list, project_path: Path, exclude_patterns: list, include_ignored: list
+    files: list,
+    project_path: Path,
+    exclude_patterns: list,
+    include_ignored: list,
+    exclude_base: Optional[Path] = None,
 ) -> list:
     """Filter a caller-provided (already-scanned) file list by exclude_patterns.
 
@@ -567,7 +572,7 @@ def _apply_exclude_patterns_to_prescanned_files(
     own precedence.
     """
     include_paths = normalize_include_paths(include_ignored)
-    exclude_matcher = GitignoreMatcher.from_patterns(project_path, exclude_patterns)
+    exclude_matcher = GitignoreMatcher.from_patterns(exclude_base or project_path, exclude_patterns)
     if exclude_matcher is None:
         return files
     return [
@@ -1966,11 +1971,15 @@ def scan_project(
     quiet: bool = False,
     transcripts: list = None,
     excluded: list = None,
+    exclude_base: Optional[Path] = None,
 ) -> list:
     """Return list of all readable file paths under ``project_dir``.
 
     Folders in ``exclude_projects`` are left out, and nothing brings them back.
     ``excluded``, a list, receives those that were in the way.
+
+    ``exclude_patterns`` start from ``exclude_base``, the folder of the config they are in, when it
+    is a parent of ``project_dir``.
 
     Session transcripts are left out, with the folders Claude Code keeps beside
     them (see :mod:`mempalace.capture`): they are for ``--mode convos``. An
@@ -2004,7 +2013,9 @@ def scan_project(
     active_matchers = []
     matcher_cache = {}
     include_paths = normalize_include_paths(include_ignored)
-    exclude_matcher = GitignoreMatcher.from_patterns(project_path, exclude_patterns or [])
+    exclude_matcher = GitignoreMatcher.from_patterns(
+        exclude_base or project_path, exclude_patterns or []
+    )
 
     # Honour the repo-level ``.git/info/exclude`` across the whole tree. It is
     # anchored at the project root, so it survives the per-directory pruning
@@ -2228,6 +2239,13 @@ def _project_wing(raw, project_path: Path) -> str:
     return wing
 
 
+def _print_rooms(rooms: list, config_path: Path, project_path: Path) -> None:
+    """The rooms of a mine, and which config they are from when it is not one of the folder itself."""
+    print(f"  Rooms:   {', '.join(r['name'] for r in rooms)}")
+    if config_path != project_path:
+        print(f"  Config:  {os.path.relpath(find_project_config(config_path), project_path)}")
+
+
 def _print_files_skipped(
     other: int, transcripts: int, excluded: int, chunk_capped: int, chunk_cap: int, dry_run: bool
 ) -> None:
@@ -2274,7 +2292,10 @@ def _mine_impl(
 
     writes_at_start = palace_write_serial()
     project_path = Path(project_dir).expanduser().resolve()
-    config = load_config(project_dir)
+    # A folder that goes into the wing of the project it is in is a part of it: the rooms and the
+    # patterns are those of the project, and start from its folder.
+    config_path = config_folder(project_path, wing_override)
+    config = load_config(str(config_path))
     palace_config = MempalaceConfig()
 
     cfg_chunk_size = palace_config.chunk_size
@@ -2295,6 +2316,7 @@ def _mine_impl(
             exclude_patterns=exclude_patterns,
             transcripts=transcripts,
             excluded=excluded,
+            exclude_base=config_path,
         )
     else:
         # The setting may have changed since the caller scanned.
@@ -2302,7 +2324,7 @@ def _mine_impl(
         files = [f for f in files if not excluded_projects.covers(f)]
         if exclude_patterns:
             files = _apply_exclude_patterns_to_prescanned_files(
-                files, project_path, exclude_patterns, include_ignored
+                files, project_path, exclude_patterns, include_ignored, config_path
             )
 
     from .embedding import describe_device
@@ -2314,7 +2336,7 @@ def _mine_impl(
     print("  MemPalace Mine")
     print(f"{'=' * 55}")
     print(f"  Wing:    {wing}")
-    print(f"  Rooms:   {', '.join(r['name'] for r in rooms)}")
+    _print_rooms(rooms, config_path, project_path)
     limit_suffix = f" (limit: {limit} new)" if limit > 0 else ""
     print(f"  Files:   {len(files)}{limit_suffix}")
     print(f"  Palace:  {palace_path}")
@@ -2359,7 +2381,7 @@ def _mine_impl(
             try:
                 drawers, room, skip_reason = process_file(
                     filepath=filepath,
-                    project_path=project_path,
+                    project_path=config_path,
                     collection=collection,
                     wing=wing,
                     rooms=rooms,

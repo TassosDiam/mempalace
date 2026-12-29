@@ -44,7 +44,10 @@ import contextvars
 import os
 from typing import Iterable, Optional
 
+from .config import normalize_wing_name
 from .paths import home_as_tilde
+from .project_config import configured_wing
+from .session_wings import up_to_the_checkout
 
 ALLOWED_ROOTS_ENV = "MEMPALACE_MINE_ALLOWED_ROOTS"
 ALLOWED_ROOTS_KEY = "mine_allowed_roots"
@@ -225,9 +228,7 @@ def full_path(path: str, folder: Optional[str]) -> str:
 
 def session_refusal(source: str, folders: Iterable[str], config) -> Optional[str]:
     """Why a session in ``folders`` may not mine ``source``, a full path, or None when it may."""
-    target, home = _Place(source), _Place("~")
-    # The home folder, and what holds it, is everything the user has.
-    projects = [place for place in map(_Place, folders) if not _contains(place, home)]
+    target, projects = _Place(source), _projects(folders)
     if any(_contains(project, target) for project in projects):
         return None
     if not projects and _roots_setting(config)[2]:
@@ -246,6 +247,35 @@ def session_refusal(source: str, folders: Iterable[str], config) -> Optional[str
         f"refusing to mine {home_as_tilde(source)!r}: {why}. To have it mined, the user can "
         f"{change}run `mempalace mine` in a terminal"
     )
+
+
+def _projects(folders: Iterable[str]) -> list[_Place]:
+    # The home folder, and what holds it, is everything the user has.
+    home = _Place("~")
+    return [place for place in map(_Place, folders) if not _contains(place, home)]
+
+
+def session_wing(source: str, folders: Iterable[str]) -> Optional[str]:
+    """The wing that a session in ``folders`` files ``source``, a full path, in when it names none: that
+    of the project, also for a folder in it. None in no project, where a mine names it by the folder.
+
+    The nearest config that names a wing says which project it is, from the source up. Without one it
+    is the folder of the session, whose searches look in the wing of that name.
+    """
+    projects = _projects(folders)
+    for at in _lineage(source):
+        here = _Place(at)
+        if any(_contains(here, project) and _contains(project, here) for project in projects):
+            named = (configured_wing(up)[1] for up in up_to_the_checkout(at))
+            return next(filter(None, named), None) or _name(at)
+        named = configured_wing(at)[1]
+        if named:
+            return named
+    return None
+
+
+def _name(folder: str) -> str:
+    return normalize_wing_name(os.path.basename(folder)) or "project"
 
 
 def mine_source_refusal(source: str, config, extra_protected: Iterable = ()) -> Optional[str]:

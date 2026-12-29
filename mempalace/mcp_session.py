@@ -10,7 +10,8 @@ decided here, before a hub hears of the call:
 * a tool that reads and is given no wing looks in the wings of the session's project
   (:mod:`mempalace.session_scope`).
 * a mine reads the folder of the session and nothing beside it (:mod:`mempalace.mine_scope`), and
-  the path in a call is made a full one here: a hub was started in some other folder.
+  the path in a call is made a full one here: a hub was started in some other folder. With no wing
+  it is filed in that of the project, since a mine takes any folder it is given for a project.
 
 A client connected straight to the URL of a hub has no such server, and is not checked.
 
@@ -29,7 +30,7 @@ from ._env import env_str
 from .config import MempalaceConfig
 from .exclusion import ExcludeProjectsInvalid
 from .git_worktree import in_main_checkout
-from .session_scope import Scope, _block, _call, _result, _with, described
+from .session_scope import Scope, _blank, _block, _call, _result, _with, described
 from .session_wings import of_this_process
 from .tool_capabilities import MUTATING_TOOLS, TOOL_CAPABILITIES
 
@@ -46,10 +47,18 @@ _SOURCE = (
     "this session or in it, and a relative path starts there. A session in no project mines only "
     "what the user lists in mine_allowed_roots."
 )
-_DESCRIPTIONS = {
-    "mempalace_mine": (("source",), _SOURCE),
-    "palace_exec": (("source",), _SOURCE),  # of the light server
-}
+_WING = (
+    "that of the project this session is in, also for a folder in it, or the one that a "
+    "mempalace.yaml nearer to the source names."
+)
+# In tools/list, one parameter of a tool at a time.
+_DESCRIPTIONS = (
+    {
+        "mempalace_mine": (("source",), _SOURCE),
+        "palace_exec": (("source",), f"{_SOURCE} With no wing it is filed in {_WING}"),  # light
+    },
+    {"mempalace_mine": (("wing",), f"Target wing. Without one: {_WING}")},
+)
 
 
 def _session_folders() -> Tuple[Tuple[str, ...], ...]:
@@ -114,8 +123,8 @@ def refusal(request) -> Optional[dict]:
 
 
 def _with_full_path(request) -> tuple:
-    """``(request, None)`` with the path in it as this session means it, or ``(None, answer)`` when
-    it is not one that the session may give."""
+    """``(request, None)`` with the path in it as this session means it, and the wing of a mine that
+    names none, or ``(None, answer)`` when it is not a path that the session may give."""
     name, arguments = _call(request)
     key = _PATH_OF.get(name)
     given = arguments.get(key) if key else None
@@ -135,7 +144,12 @@ def _with_full_path(request) -> tuple:
     except ValueError as exc:
         why = str(exc)
     if why is None:
-        return _with(request, {**arguments, key: path}), None
+        arguments = {**arguments, key: path}
+        if name == "mempalace_mine" and _blank(arguments):
+            wing = mine_scope.session_wing(path, folders)
+            if wing:
+                arguments["wing"] = wing
+        return _with(request, arguments), None
     refused = {"success": False, "error": why, "error_class": "PermissionError"}
     return None, _result(request, [_block(refused)], True)
 
@@ -149,5 +163,6 @@ def scoped(request, send: Callable[[dict], Optional[dict]]) -> Optional[dict]:
         return refused
     answer = _SCOPE.run(request, send)
     if isinstance(request, dict) and request.get("method") == "tools/list":
-        answer = described(answer, _DESCRIPTIONS)
+        for texts in _DESCRIPTIONS:
+            answer = described(answer, texts)
     return answer

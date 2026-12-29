@@ -33,6 +33,7 @@ _FIND_TUNNELS = "mempalace_find_tunnels"
 _DIARY_READ = "mempalace_diary_read"
 _DIARY_WRITE = "mempalace_diary_write"
 _CHECKPOINT = "mempalace_checkpoint"
+_FILES = ("mempalace_add_drawer", _DIARY_WRITE, _CHECKPOINT, "mempalace_mine")
 
 # These open the older spellings of a wing's name, and so know the "=" that leaves out a shared one.
 _BY_ALIAS = frozenset({_SEARCH, "mempalace_list_drawers", "mempalace_list_rooms", _DIARY_READ})
@@ -90,7 +91,7 @@ class Scope:
         name, arguments = _call(request)
         if name in _MERGE:
             return self._read(request, name, arguments, send)
-        if name in ("mempalace_add_drawer", _DIARY_WRITE, _CHECKPOINT, "mempalace_check_duplicate"):
+        if name in (*_FILES, "mempalace_check_duplicate"):
             return self._write(request, name, arguments, send) if _by_project() else send(request)
         response = send(request)
         listed = isinstance(request, dict) and request.get("method") == "tools/list"
@@ -588,7 +589,8 @@ def _filed(name, result, diary) -> list:
         if isinstance(entry, dict) and entry.get("success"):
             wings.append((diary or {}).get("wing"))
     else:
-        wings = [diary.get("wing")] if result.get("success") else []
+        filed = result.get("success") and not result.get("dry_run")
+        wings = [diary.get("wing")] if filed else []
     return [wing for wing in wings if isinstance(wing, str) and wing.strip()]
 
 
@@ -602,8 +604,9 @@ def _object(value) -> Optional[dict]:
     return value if isinstance(value, dict) else None
 
 
-def _blank(diary: Optional[dict]) -> bool:
-    wing = "?" if diary is None else diary.get("wing")
+def _blank(arguments: Optional[dict]) -> bool:
+    """Whether they name no wing."""
+    wing = "?" if arguments is None else arguments.get("wing")
     return wing is None or (isinstance(wing, str) and not wing.strip())
 
 
