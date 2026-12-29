@@ -427,14 +427,6 @@ def test_cli_reports_global_provider_error_instead_of_zero_success(tmp_path, mon
 
     (tmp_path / "asset.png").write_bytes(b"image")
 
-    class _Config:
-        palace_path = str(tmp_path / "palace")
-        embedding_model = "minilm"
-        exclude_projects = ExcludedProjects()
-
-        def __init__(self, palace_path=None):
-            self.palace_path = palace_path or self.__class__.palace_path
-
     class _KnowledgeGraph:
         def __init__(self, **kwargs):
             pass
@@ -442,8 +434,8 @@ def test_cli_reports_global_provider_error_instead_of_zero_success(tmp_path, mon
         def close(self):
             pass
 
-    monkeypatch.setattr(cli, "MempalaceConfig", _Config)
-    monkeypatch.setattr(config, "MempalaceConfig", _Config)
+    monkeypatch.setattr(config.MempalaceConfig, "palace_path", str(tmp_path / "palace"))
+    monkeypatch.setattr(config.MempalaceConfig, "embedding_model", "minilm")
     monkeypatch.setattr(
         cli, "_resolve_cli_write_routing_or_exit", lambda *a, **k: SimpleNamespace(use_daemon=False)
     )
@@ -483,11 +475,8 @@ def test_store_media_asset_round_trips_through_sqlite_exact(tmp_path, monkeypatc
     path.write_bytes(b"image")
     asset = asset_from_path(path, source_root=tmp_path, media_type="image", project="demo")
     embedder = _FakeEmbedder()
-    monkeypatch.setattr(
-        config,
-        "MempalaceConfig",
-        lambda *args, **kwargs: SimpleNamespace(embedding_model="embeddinggemma2"),
-    )
+    # The rest of the config is read too: by the redaction gate, and for the name of the collection.
+    monkeypatch.setattr(config.MempalaceConfig, "embedding_model", "embeddinggemma2")
     monkeypatch.setattr(embedding, "get_embedding_function", lambda **kwargs: embedder)
     monkeypatch.setattr(
         palace, "get_backend_for_palace", lambda *args, **kwargs: get_backend("sqlite_exact")
