@@ -55,6 +55,7 @@ from .capture import (
 )
 from .fsio import read_source_text
 from .privacy import hide_private_unit
+from .timeutil import later_timestamp
 
 
 class UnparsedCodexTranscriptError(ValueError):
@@ -141,7 +142,7 @@ def _hide_private(text, *, command: bool = False):
 
 
 def hide_split_private(messages: list) -> list:
-    """[(key, text), ...] of one session, read in the open ``recording_transforms`` block, without
+    """[(key, text, ...), ...] of one session, read in the open ``recording_transforms`` block, without
     what lies between the halves of a ``<private>`` pair left in two of them."""
     run = _NORMALIZE_RUN.get()
     marks = run.half_pair_marks if run is not None else None
@@ -158,7 +159,7 @@ def _hide_between(messages, mark):
     """
     halves = [
         [m.group("kind"), m.group("side"), int(m.group("count")), (i, m.start()), (i, m.end())]
-        for i, (_role, text) in enumerate(messages)
+        for i, (_role, text, *_sent) in enumerate(messages)
         for m in mark.finditer(text)
     ]
     cuts = []
@@ -184,7 +185,7 @@ def _hide_between(messages, mark):
             merged[-1][1] = max(merged[-1][1], end)
         else:
             merged.append([start, end])
-    texts, dropped = [text for _role, text in messages], set()
+    texts, dropped = [text for _role, text, *_sent in messages], set()
     for (i, start), (j, end) in reversed(merged):  # last first, so earlier offsets still hold
         if i == j:
             texts[i] = texts[i][:start] + "\n" + texts[i][end:]
@@ -192,8 +193,8 @@ def _hide_between(messages, mark):
             texts[i], texts[j] = texts[i][:start], texts[j][end:]
             dropped.update(range(i + 1, j))
     return [
-        (role, mark.sub("", texts[i]))
-        for i, (role, _text) in enumerate(messages)
+        (role, mark.sub("", texts[i]), *sent)
+        for i, (role, _text, *sent) in enumerate(messages)
         if i not in dropped
     ]
 
@@ -380,18 +381,19 @@ def _split_conversations(content: str, filepath: str) -> list:
         platform or ext in (".json", ".jsonl") or in_cursor_transcripts(filepath)
     )
 
+    # Aider markdown is known by its filename, to avoid false positives. It
+    # holds one conversation. Before the > check: Aider logs its own output as
+    # > lines.
+    if ext == ".md" and Path(filepath).name == ".aider.chat.history.md":
+        normalized = _try_aider_md(content)
+        if normalized:
+            return [normalized]
+
     # Already has > markers — pass through unchanged.
     lines = content.split("\n")
     quoted = sum(1 for line in lines if line.strip().startswith(">"))
     if not session and not records and quoted >= 3:
         return [content]
-
-    # Aider markdown is known by its filename, to avoid false positives. It
-    # holds one conversation.
-    if ext == ".md" and Path(filepath).name == ".aider.chat.history.md":
-        normalized = _try_aider_md(content)
-        if normalized:
-            return [normalized]
 
     # strip_noise is applied inside the Claude Code JSONL parser (the only
     # format that injects system tags/hook chrome); other formats pass through
@@ -411,9 +413,20 @@ def _split_conversations(content: str, filepath: str) -> list:
 
 
 def _try_aider_md(content: str) -> Optional[str]:
-    """Aider chat history markdown (.aider.chat.history.md)."""
+    """Aider chat history markdown (.aider.chat.history.md).
+
+    Aider logs its own output (startup banner, token counts, applied edits) as
+    ``> `` lines that end in two spaces. They get the ``→ `` prefix tool output
+    has in other formats, so they do not read as user turns. A ``> `` line
+    without the two spaces is a quote in the reply and stays as written.
+
+    Prompt lines end in two spaces as well, so where any does, a ``#### `` line
+    without them is a heading in the reply.
+    """
     lines = content.split("\n")
+    hard_breaks = any(line.startswith("#### ") and line.endswith("  ") for line in lines)
     messages = []
+    preamble = []
     prompt_lines = None
     assistant_lines = []
 
@@ -421,12 +434,14 @@ def _try_aider_md(content: str) -> Optional[str]:
         prompt = "\n".join(prompt_lines).strip()
         if prompt:
             messages.append(("user", prompt))
-            assistant_text = "\n".join(assistant_lines).strip()
-            if assistant_text:
-                messages.append(("assistant", assistant_text))
+        # A reply to an empty prompt is still kept.
+        assistant_text = "\n".join(assistant_lines).strip()
+        if assistant_text:
+            messages.append(("assistant", assistant_text))
 
     for line in lines:
-        if line.startswith("#### ") or line == "####":
+        is_prompt = line.startswith("#### ") or line == "####"
+        if is_prompt and (line.endswith("  ") or not hard_breaks):
             # Aider writes each line of a multi-line prompt as its own
             # "#### " line. Lines with no reply between them are one prompt.
             if prompt_lines is not None and not "\n".join(assistant_lines).strip():
@@ -439,13 +454,20 @@ def _try_aider_md(content: str) -> Optional[str]:
             assistant_lines = []
             continue
 
+        if line.startswith("> ") and line.endswith("  "):
+            line = f"→ {line[2:]}"
         if prompt_lines is not None:
             assistant_lines.append(line)
+        else:
+            preamble.append(line)
 
     if prompt_lines is not None:
         flush()
 
     if len(messages) >= 2:
+        opening = "\n".join(preamble).strip()
+        if opening:
+            messages.insert(0, ("assistant", opening))
         return _messages_to_transcript(messages)
     return None
 
@@ -607,16 +629,18 @@ def _try_claude_code_jsonl(
         if message is None:
             continue
         role, text, is_tool_only = message
+        sent = entry.get("timestamp")
         if role == "user" and not is_tool_only:
-            messages.append(("user", text))
+            messages.append(("user", text, sent))
             queued = entry.get("type") == "attachment"
         elif messages and messages[-1][0] == "assistant":
             # Results of tools, and the texts of a multi-turn tool loop, are one reply.
-            messages[-1] = ("assistant", messages[-1][1] + "\n" + text)
+            _role, reply, reply_sent = messages[-1]
+            messages[-1] = ("assistant", reply + "\n" + text, later_timestamp(reply_sent, sent))
         elif role == "assistant" or queued or _messages_only():
             # What is left of a result with "messages" was asked for, so no reply open to
             # add it to is no reason to lose it: a queued prompt can stand between.
-            messages.append(("assistant", text))
+            messages.append(("assistant", text, sent))
         else:
             _record("tool_result_omitted")
 
@@ -661,6 +685,7 @@ def _try_codex_jsonl(content: str, *, session: bool = False) -> Optional[str]:
         if not isinstance(entry, dict):
             continue
 
+        sent = entry.get("timestamp")
         entry_type = entry.get("type", "")
         if entry_type == "session_meta":
             has_session_meta = True
@@ -686,7 +711,7 @@ def _try_codex_jsonl(content: str, *, session: bool = False) -> Optional[str]:
             else:
                 turn = codex_response_message(payload)
                 if turn:
-                    response_messages.append(turn)
+                    response_messages.append((*turn, sent))
             continue
 
         if entry_type != "event_msg":
@@ -701,9 +726,9 @@ def _try_codex_jsonl(content: str, *, session: bool = False) -> Optional[str]:
             continue
 
         if payload_type == "user_message":
-            messages.append(("user", text))
+            messages.append(("user", text, sent))
         elif payload_type == "agent_message":
-            messages.append(("assistant", text))
+            messages.append(("assistant", text, sent))
 
     if session and is_subagent:
         return None
@@ -904,10 +929,8 @@ def _try_gemini_jsonl(content: str) -> Optional[str]:
         if not joined.strip():
             continue
 
-        if entry_type == "user":
-            messages.append(("user", joined))
-        else:  # "gemini"
-            messages.append(("assistant", joined))
+        role = "user" if entry_type == "user" else "assistant"  # "gemini"
+        messages.append((role, joined, entry.get("timestamp")))
 
     if len(messages) >= 2 and has_session_metadata:
         return _messages_to_transcript(messages)
@@ -953,12 +976,12 @@ def _try_antigravity_jsonl(content: str) -> Optional[str]:
         if kind == "USER_INPUT":
             text = _antigravity_request(text)
             if text and source in ANTIGRAVITY_USERS:
-                messages.append(("user", text))
+                messages.append(("user", text, step.get("created_at")))
         elif kind == "PLANNER_RESPONSE":
             if step.get("tool_calls") or step.get("thinking"):
                 _record("conversations.content_block_drop")
             if text.strip():
-                messages.append(("assistant", text.strip()))
+                messages.append(("assistant", text.strip(), step.get("created_at")))
         elif source == "MODEL":
             _record("tool_result_omitted")
 
@@ -1009,10 +1032,8 @@ def _try_pi_jsonl(content: str, *, session: bool = False) -> Optional[str]:
             continue
         text = _extract_content(message.get("content", ""))
 
-        if role == "user" and text:
-            messages.append(("user", text))
-        elif role == "assistant" and text:
-            messages.append(("assistant", text))
+        if role in ("user", "assistant") and text:
+            messages.append((role, text, entry.get("timestamp")))
 
     if len(messages) >= (1 if session else 2) and (has_session_header or session):
         return _messages_to_transcript(messages)
@@ -1816,10 +1837,18 @@ def _cut_tool_result(text: str, tool_name: str) -> str:
 
 class NormalizeRun:
     """What one file's parse inside ``recording_transforms`` did: the RFC 002
-    transformations it applied (``applied``) and the codec its bytes decoded
-    with (``encoding``). Also how many records or blocks were left out as not
+    transformations it applied (``applied``), the codec its bytes decoded
+    with (``encoding``), and when each exchange was written
+    (``exchange_times``). Also how many records or blocks were left out as not
     typed by the user, by reason (``left_out``), and whether the file was, as
-    one of a format no parser knows (``unknown_format``)."""
+    one of a format no parser knows (``unknown_format``).
+
+    ``exchange_times`` holds one ``(start, timestamp)`` per exchange of a
+    JSONL session, in order. ``start`` is the :func:`ink_length` of the
+    transcript before the exchange. ``timestamp`` is the latest one among its
+    messages, as written in the source, or None when none is valid. The list
+    is empty for a source whose messages carry no usable timestamp.
+    """
 
     def __init__(
         self,
@@ -1836,6 +1865,7 @@ class NormalizeRun:
         self.left_out: Counter = Counter()
         self.unknown_format = False
         self.encoding = "utf-8"
+        self.exchange_times: list = []
         self._half_pair = ""  # what every mark of this run starts with, once there is one
 
     def half_pair(self, kind: str, side: str, count: int) -> str:
@@ -1893,8 +1923,20 @@ def recording_transforms(
         _NORMALIZE_RUN.reset(token)
 
 
+def ink_length(text: str) -> int:
+    """How many characters of ``text`` are not whitespace.
+
+    Chunking may trim or join whitespace but keeps every other character, in
+    order, so this count is a position that a transcript and its chunks share.
+    """
+    return sum(map(len, text.split()))
+
+
 def _messages_to_transcript(messages: list, *, hidden: bool = False) -> str:
     """Convert [(role, text), ...] to transcript format with > markers.
+
+    A message may carry the timestamp of its source line as a third item. The
+    running ``recording_transforms`` block then gets each exchange's time.
 
     Turns are kept as written unless the caller opted in to spell correction
     with ``recording_transforms(spellcheck=True)``, which only touches user
@@ -1903,12 +1945,25 @@ def _messages_to_transcript(messages: list, *, hidden: bool = False) -> str:
     """
     run = _NORMALIZE_RUN.get()
     if not hidden:
-        messages = [(role, _hide_private(text)) for role, text in messages]
+        messages = [(role, _hide_private(text), *sent) for role, text, *sent in messages]
     messages = hide_split_private(messages)
     lines = []
+    exchange_times = []
+    ink = 0
+
+    def add(role, text, sent=None):
+        nonlocal ink
+        # An exchange is a user message and all that follows it up to the next.
+        if role == "user" or not exchange_times:
+            exchange_times.append((ink, None))
+        start, latest = exchange_times[-1]
+        exchange_times[-1] = (start, later_timestamp(latest, sent))
+        ink += ink_length(text)
+        lines.append(text)
+
     i = 0
     while i < len(messages):
-        role, text = messages[i]
+        role, text, *sent = messages[i]
         if role == "user":
             if run is not None and run.spellcheck:
                 from mempalace.spellcheck import spellcheck_user_text
@@ -1917,16 +1972,18 @@ def _messages_to_transcript(messages: list, *, hidden: bool = False) -> str:
                 if corrected != text:
                     run.applied.add("spellcheck_user")
                 text = corrected
-            lines.append(f"> {text}")
+            add(role, f"> {text}", *sent)
             if i + 1 < len(messages) and messages[i + 1][0] == "assistant":
-                lines.append(messages[i + 1][1])
+                add(*messages[i + 1])
                 i += 2
             else:
                 i += 1
         else:
-            lines.append(text)
+            add(role, text, *sent)
             i += 1
         lines.append("")
+    if run is not None and any(latest for _, latest in exchange_times):
+        run.exchange_times = exchange_times
     return "\n".join(lines)
 
 

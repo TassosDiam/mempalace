@@ -23,7 +23,12 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Optional
 
-from .config import MempalaceConfig, normalize_wing_name
+from .config import (
+    DEFAULT_HYBRID_RANK_FUSION,
+    InvalidHybridRankFusionError,
+    MempalaceConfig,
+    normalize_wing_name,
+)
 from .output_filter import COUNT_KEY
 from .session_wings import SessionWings
 from .timeutil import recency_key
@@ -361,10 +366,16 @@ def _ranked(hits: list, result: dict) -> list:
         weights = float(config.hybrid_rank_vector_weight), float(config.hybrid_rank_bm25_weight)
     except Exception:
         weights = 0.6, 0.4
+    try:
+        fusion = config.hybrid_rank_fusion
+    except InvalidHybridRankFusionError:
+        # Each search has already answered with an error that names the setting.
+        fusion = DEFAULT_HYBRID_RANK_FUSION
     return hybrid_rank(
         hits,
         str(result.get("query") or ""),
         *weights,
+        fusion=fusion,
         metric=result.get("distance_metric") or "cosine",
         stop_words=_stop_words(config.lang_explicit),
     )

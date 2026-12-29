@@ -80,11 +80,11 @@ from .miner import (
     chunk_text,
     detect_room,
     load_config,
+    should_skip_dir,
 )
 from .palace import (
     MINE_ABORTS,
     NORMALIZE_VERSION,
-    SKIP_DIRS,
     _validate_palace_fts5_after_mine,
     file_already_mined,
     get_collection,
@@ -458,7 +458,8 @@ def scan_formats(directory: Union[Path, str], excluded: Optional[list] = None) -
     """Walk ``directory`` recursively and return supported files, sorted.
 
     Skips:
-      - Hidden / build directories listed in ``palace.SKIP_DIRS``
+      - Directories ``miner.should_skip_dir`` skips (``palace.SKIP_DIRS``,
+        Python environments recognised by their contents, ...)
       - Filenames listed in ``_SKIP_FILENAMES`` (.DS_Store etc.)
       - Symlinks (prevents circular links / processing the same file via
         multiple paths; mirrors ``miner.py`` and ``convo_miner.py``)
@@ -483,14 +484,16 @@ def scan_formats(directory: Union[Path, str], excluded: Optional[list] = None) -
         excluded.append(root)
         return []
     for dirpath, dirnames, filenames in os.walk(root):
-        # Mutate dirnames in place to prune the walk. Uses the shared
-        # palace.SKIP_DIRS constant so this stays in sync with the other
-        # miners' skip set.
+        # Mutate dirnames in place to prune the walk. Uses the project
+        # miner's should_skip_dir so both mine modes skip the same
+        # directories.
         # os.walk does not follow symlinked directories, but on Windows it
         # descends into NTFS junctions (os.path.islink is False for them), so
         # prune those too.
         dirnames[:] = [
-            d for d in dirnames if d not in SKIP_DIRS and not _is_junction(Path(dirpath) / d)
+            d
+            for d in dirnames
+            if not should_skip_dir(Path(dirpath) / d) and not _is_junction(Path(dirpath) / d)
         ]
         excluded_projects.prune(dirpath, dirnames, excluded)
         for name in filenames:
@@ -563,6 +566,7 @@ def _register_skip_sentinel_if_appropriate(
     source_mtime: Optional[float] = None,
     *,
     aaak_col=None,
+    palace_path: Optional[str] = None,
 ) -> None:
     """Write the ``file_already_mined`` sentinel ONLY when the skip is durable.
 
@@ -578,7 +582,14 @@ def _register_skip_sentinel_if_appropriate(
         return
     empty = status in (ExtractionStatus.OK, ExtractionStatus.SKIP_EMPTY)
     _register_file(
-        collection, source_file, wing, agent, source_mtime, empty=empty, aaak_col=aaak_col
+        collection,
+        source_file,
+        wing,
+        agent,
+        source_mtime,
+        empty=empty,
+        aaak_col=aaak_col,
+        palace_path=palace_path,
     )
 
 
@@ -591,6 +602,7 @@ def _register_file(
     *,
     empty: bool = False,
     aaak_col=None,
+    palace_path: Optional[str] = None,
 ) -> None:
     """Write a sentinel so file_already_mined() returns True for 0-chunk files.
 
@@ -632,6 +644,7 @@ def _register_file(
             prune=empty,
             aaak_col=aaak_col,
             owner="format",
+            palace_path=palace_path,
         )
 
 
@@ -646,6 +659,7 @@ def _file_chunks_locked(
     content: Optional[str] = None,
     source_dir_ino: Optional[str] = None,
     aaak_col=None,
+    palace_path: Optional[str] = None,
 ):
     """Lock the source file and replace its format drawers with fresh chunks.
 
@@ -736,6 +750,7 @@ def _file_chunks_locked(
             extract_mode="format",
             aaak_col=aaak_col,
             owner="format",
+            palace_path=palace_path,
         )
     return drawers_added, False
 
@@ -939,6 +954,7 @@ def _mine_formats_impl(
                             status,
                             source_mtime,
                             aaak_col=aaak_col,
+                            palace_path=palace_path,
                         )
                     print(f"  - [{i:4}/{len(files)}] {filepath.name[:50]:50} {status.name}")
                     continue
@@ -966,6 +982,7 @@ def _mine_formats_impl(
                             source_mtime,
                             empty=True,
                             aaak_col=aaak_col,
+                            palace_path=palace_path,
                         )
                     print(f"  - [{i:4}/{len(files)}] {filepath.name[:50]:50} EMPTY_AFTER_CHUNK")
                     continue
@@ -995,6 +1012,7 @@ def _mine_formats_impl(
                     content=text,
                     source_dir_ino=source_directory_identity(filepath),
                     aaak_col=aaak_col,
+                    palace_path=palace_path,
                 )
                 if skipped:
                     files_skipped += 1

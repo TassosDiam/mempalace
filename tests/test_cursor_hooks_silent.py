@@ -57,6 +57,8 @@ class Cursor:
             found = next(p for d in ("/usr/bin", "/bin") if (p := Path(d) / tool).exists())
             (self.bin / tool).symlink_to(found)
         self._script("sleep", f'echo "$1" >> "{self.pauses}"')
+        # One that only reads the input: with ``mempalace`` in it, that one would run.
+        self._script("python-of-the-hooks", f'exec "{sys.executable}" -S "$@"')
         self.answers()
 
     def _script(self, name, body):
@@ -99,7 +101,7 @@ class Cursor:
             env={
                 "HOME": str(self.home),
                 "PATH": str(self.bin),
-                "MEMPAL_PYTHON": sys.executable,
+                "MEMPAL_PYTHON": str(self.bin / "python-of-the-hooks"),
                 "MEMPAL_STATE_DIR": str(self.state),
                 **(env or {}),
             },
@@ -128,8 +130,11 @@ class Cursor:
 
     @property
     def mines(self):
+        """How each mine was called, less what they all have: they go the way of the other hooks."""
         lines = self.calls.read_text().splitlines() if self.calls.exists() else []
-        return [line[len("start ") :] for line in lines if line.startswith("start ")]
+        started = [line[len("start ") :] for line in lines if line.startswith("start ")]
+        assert all(line.startswith("mine --hook-routing ") for line in started)
+        return [line.replace(" --hook-routing", "", 1) for line in started]
 
     @property
     def log(self):
@@ -210,6 +215,31 @@ def _no_program(cursor):
 
 def _no_file(cursor):
     cursor.transcript.unlink()
+
+
+@pytest.mark.parametrize("said", ["", "Usage: mempalace [command]"])
+def test_a_mine_that_does_not_say_what_it_stored(cursor, said):
+    """The exit code alone does not tell that there was one."""
+    cursor.answers((said, 0))
+    cursor.stop()
+    assert "did not say what it stored" in cursor.log
+
+
+def test_the_program_may_be_in_the_python_of_the_hooks_alone(cursor):
+    """An install in an environment of its own, which is not on the PATH."""
+    program = cursor.bin / "mempalace"
+    program.rename(cursor.bin / "installed")
+    cursor._script(
+        "python-of-the-hooks",
+        'case "$2" in\n'
+        '*"import mempalace") exit 0 ;;\n'
+        f'*run_module*) shift 2; exec "{cursor.bin}/installed" "$@" ;;\n'
+        "esac\n"
+        f'exec "{sys.executable}" -S "$@"',
+    )
+    assert cursor.stop() == {}
+    assert cursor.mines == [f"mine {cursor.transcript} --mode convos --wing my_shop"]
+    assert "Drawers filed: 2" in cursor.log
 
 
 CANNOT = [

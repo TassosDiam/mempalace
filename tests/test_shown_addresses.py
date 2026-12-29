@@ -433,6 +433,30 @@ def test_an_overview_that_fails(mined, name, monkeypatch):
     _names_the_palace(_ask(name))
 
 
+@pytest.mark.parametrize("name", ["create", "delete"])
+def test_a_file_of_tunnels_that_cannot_be_written(mined, name, monkeypatch, home):
+    refused = OSError(f"cannot replace {home}/work/palace/tunnels.json: Permission denied")
+    monkeypatch.setattr(mcp_server, f"{name}_tunnel", _raises(refused))
+    places = {
+        "create": dict(source_wing="a", source_room="b", target_wing="c", target_room="d"),
+        "delete": {"tunnel_id": "t1"},
+    }
+    answer = _result(_ask(f"mempalace_{name}_tunnel", **places[name]))
+    assert "~/work/palace/tunnels.json" in answer["error"] and str(home) not in str(answer)
+
+
+def test_a_search_that_cannot_open_the_index(mined, monkeypatch, home):
+    said = {
+        "error": f"no index in {home}/work/palace",
+        "details": f"{home}/work/palace/chroma.sqlite3 is damaged",
+        "vector_disabled_reason": f"see {home}/work/palace",
+    }
+    monkeypatch.setattr(mcp_server, "search_memories", lambda *_a, **_k: dict(said))
+    answer = _result(_ask("mempalace_search", query="lantern"))
+    assert str(home) not in str(answer)
+    assert {k: answer[k] for k in said} == {k: v.replace(str(home), "~") for k, v in said.items()}
+
+
 def test_why_the_palace_did_not_open(mined, monkeypatch):
     told = {"error": "Unknown backend", "details": f"{mined}/x is not one", "tried": 2}
     monkeypatch.setattr(mcp_server, "_collection_open_error", told)

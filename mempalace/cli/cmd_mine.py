@@ -5,6 +5,24 @@ if __name__ != "mempalace.cli":
 from typing import Optional
 
 
+def _mine_write_routing(args, payload: dict):
+    """How this mine reaches the palace, and what else a daemon job of it is submitted with."""
+    if not getattr(args, "hook_routing", False):
+        return _resolve_cli_write_routing_or_exit(args, "mine"), {}
+    # Editor hooks use the hooks policy, including its bounded probe and
+    # no-auto-start decision. Never re-resolve a direct route as a CLI write.
+    from ..hooks_cli import _current_hook_write_routing, _daemon_mine_dedupe_key
+
+    if args.daemon or args.direct or args.background or args.palace:
+        sys.exit("--hook-routing cannot override the route, wait mode or palace")
+    routing = _current_hook_write_routing()
+    if routing.blocked:
+        print(routing.notice, file=sys.stderr)
+        sys.exit(1)
+    dedupe_key = _daemon_mine_dedupe_key(payload["source"], payload["mode"], args.wing)
+    return routing, {"timeout": 60.0, "dedupe_key": dedupe_key}
+
+
 def cmd_mine(args):
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
     mode = getattr(args, "mode", None) or "projects"
@@ -37,6 +55,7 @@ def cmd_mine(args):
             False,
         ),
         "include_subagents": bool(getattr(args, "include_subagents", False)),
+        "keep_wing": bool(getattr(args, "keep_wing", False)),
         "related_drawer_id": getattr(args, "related_drawer_id", None),
         # The daemon names the palace in every job, so it cannot tell on its
         # own whether --palace was given; the graph path depends on that.
@@ -45,10 +64,7 @@ def cmd_mine(args):
     if source_adapter:
         payload["source_adapter"] = source_adapter
 
-    routing = _resolve_cli_write_routing_or_exit(
-        args,
-        "mine",
-    )
+    routing, daemon_options = _mine_write_routing(args, payload)
     if routing.use_daemon:
         _submit_daemon_cli_job(
             "mine",
@@ -56,6 +72,7 @@ def cmd_mine(args):
             args,
             background=bool(getattr(args, "background", False)),
             auto_start=routing.decision.auto_start_daemon,
+            **daemon_options,
         )
         return
 
@@ -69,6 +86,7 @@ def cmd_mine(args):
     from ..embedding import (
         EmbeddingAPIError,
         EmbeddingFunctionUnavailableError,
+        EmbeddingModelDownloadError,
         UnknownEmbeddingModelError,
     )
     from ..media import MediaAssetError, MediaAssetSetupError
@@ -111,7 +129,7 @@ def cmd_mine(args):
         except MineAlreadyRunning as exc:
             print(f"mempalace: {exc}", file=sys.stderr)
             sys.exit(1)
-        except (*model_errors, EmbeddingAPIError) as exc:
+        except (*model_errors, EmbeddingAPIError, EmbeddingModelDownloadError) as exc:
             print(f"mempalace: {exc}", file=sys.stderr)
             sys.exit(1)
         suffix = " would be written" if args.dry_run else " written"
@@ -148,7 +166,14 @@ def cmd_mine(args):
             llm_provider=None,
         )
 
+    lock_stack = contextlib.ExitStack()
     try:
+        if not args.dry_run:
+            # A mine spawned by a hook waits a bounded time for a held palace
+            # lock instead of failing fast; a manual mine is unaffected.
+            from ..hooks_cli import hold_palace_lock_for_hook_mine
+
+            hold_palace_lock_for_hook_mine(lock_stack, palace_path, args.dir, mode)
         if mode == "convos":
             from ..convo_miner import mine_convos
 
@@ -161,6 +186,7 @@ def cmd_mine(args):
                 dry_run=args.dry_run,
                 extract_mode=args.extract,
                 include_subagents=getattr(args, "include_subagents", False),
+                keep_wing=payload["keep_wing"],
             )
         elif mode == "extract":
             from ..format_miner import mine_formats
@@ -208,9 +234,10 @@ def cmd_mine(args):
         # instead of a traceback.
         print(f"mempalace: {exc}", file=sys.stderr)
         sys.exit(1)
-    except EmbeddingAPIError as exc:
+    except (EmbeddingAPIError, EmbeddingModelDownloadError) as exc:
         # The openai-compat endpoint refused the connection, failed, or sent
-        # something other than embeddings. The miner has already printed its
+        # something other than embeddings; or the first embed of an offline
+        # machine could not fetch MiniLM. The miner has already printed its
         # "Mine aborted" summary (drawers filed so far are kept, and a re-run
         # resumes); the cause needs one line, not a traceback.
         print(f"mempalace: {exc}", file=sys.stderr)
@@ -238,6 +265,8 @@ def cmd_mine(args):
             file=sys.stderr,
         )
         sys.exit(1)
+    finally:
+        lock_stack.close()
 
 
 def _exit_on_excluded_folder(folder: Optional[str] = None) -> None:

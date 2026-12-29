@@ -629,6 +629,20 @@ def test_the_weights_and_the_language_of_the_settings_count(two, session, monkey
         assert order == [h["text"] for h in _ask("mempalace_search", **asked)["results"]]
 
 
+def test_so_does_the_way_the_two_rankings_are_put_together(two, session, monkeypatch):
+    def notes(asker):
+        # The entries of the diaries share no word with the query and are all as far from it.
+        found = asker("mempalace_search", query="again the harbour", limit=50)["results"]
+        return [hit["text"] for hit in found if hit["text"].startswith("Note")]
+
+    ask, orders = session("shop_site", "feat_x"), {}
+    for fusion in ("weighted_linear", "rrf"):
+        monkeypatch.setenv("MEMPALACE_HYBRID_FUSION", fusion)
+        orders[fusion] = notes(ask)
+        assert orders[fusion] == notes(_ask) and len(orders[fusion]) == 14
+    assert orders["rrf"] != orders["weighted_linear"]
+
+
 @pytest.mark.parametrize("sort", ["storage", "recent"])
 def test_pages_of_two_wings_hold_every_drawer_once(two, session, sort):
     ask = session("shop_site", "feat_x")

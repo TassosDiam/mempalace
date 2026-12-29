@@ -220,7 +220,24 @@ def _run_command():
             "no --source preserves legacy projects-mode mining."
         ),
     )
-    p_mine.add_argument("--wing", default=None, help="Wing name (default: directory name)")
+    p_mine.add_argument(
+        "--wing",
+        default=None,
+        help=(
+            "Wing name (default: directory name; a conversation file already "
+            "filed in another wing stays there)"
+        ),
+    )
+    p_mine.add_argument(
+        "--keep-wing",
+        action="store_true",
+        default=False,
+        help=(
+            "With --mode convos --wing: file only new conversation files into that "
+            "wing, and update those already filed elsewhere where they are, instead "
+            "of filing a second copy. The save hooks pass it."
+        ),
+    )
     p_mine.add_argument(
         "--related-drawer-id",
         default=None,
@@ -258,6 +275,7 @@ def _run_command():
         "--dry-run", action="store_true", help="Show what would be filed without filing"
     )
     add_cli_write_routing_flags(p_mine)
+    p_mine.add_argument("--hook-routing", action="store_true", help=argparse.SUPPRESS)
     p_mine.add_argument(
         "--extract",
         choices=["exchange", "general"],
@@ -350,6 +368,16 @@ def _run_command():
     )
     p_search.add_argument("--room", default=None, help="Limit to one room")
     p_search.add_argument("--results", type=int, default=5, help="Number of results")
+    p_search.add_argument(
+        "--max-distance",
+        type=float,
+        default=None,
+        help=(
+            "Drop results further than this distance on the cosine scale "
+            "(0=identical, 2=opposite); lower = stricter, may return no results. "
+            "Default: no cutoff"
+        ),
+    )
     p_search.add_argument(
         "--include-media",
         action="store_true",
@@ -491,6 +519,16 @@ def _run_command():
         help=(
             "Tool names in the block: 'full' (default, the 47-tool mempalace-mcp) or "
             "'light' (palace_query / palace_exec / palace_coordinate)"
+        ),
+    )
+    p_rules.add_argument(
+        "--coordination",
+        choices=["inline", "skill"],
+        default="inline",
+        help=(
+            "Where the logstream rules live: 'inline' (default, in the block) or "
+            "'skill' (the block keeps the memory rules and points at the "
+            "mempalace-logstream skill, loaded only when coordination starts)"
         ),
     )
 
@@ -1372,6 +1410,10 @@ def _run_command():
         raise
     except KeyboardInterrupt:
         exit_code = 130
+        raise
+    except RuntimeError as exc:
+        exit_code = 1
+        _exit_on_refused_index(exc)
         raise
     except BaseException:
         exit_code = 1

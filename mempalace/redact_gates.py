@@ -381,6 +381,7 @@ SCALAR_ARGUMENTS = frozenset(
         "include_media",
         "include_source_bytes",
         "include_subagents",
+        "keep_wing",
         "last_n",
         "limit",
         "max_distance",

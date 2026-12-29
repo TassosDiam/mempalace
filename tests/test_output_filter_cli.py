@@ -889,9 +889,21 @@ def test_what_a_layer_says_when_it_fails(terminal, monkeypatch, layer, reads):
     value = _password()
     name = "_query_drawer_rows" if reads == "_query" else reads
     monkeypatch.setattr(layers, name, _fails(OSError, f"cannot read DB_PASSWORD={value}"))
+    monkeypatch.setattr(layers, "_keyword_hits", lambda *_: None)  # they cannot answer either
     stack = layers.MemoryStack(palace_path=str(terminal.old.folder / "palace"))
     said = stack.recall(wing="shop") if layer == "recall" else stack.search("lantern")
     assert said.endswith(" error: cannot read DB_PASSWORD=[redacted assignment]")
+
+
+@pytest.mark.parametrize("query", ["lantern", "wing with a long name", "note of the shop"])
+def test_the_keyword_matches_of_a_broken_index(terminal, monkeypatch, query):
+    """What a search falls back to is read from the same drawers, in the same wings and rooms."""
+    monkeypatch.setattr(layers, "_query_drawer_rows", _fails(OSError, "the index is gone"))
+    stack = layers.MemoryStack(palace_path=str(terminal.old.folder / "palace"))
+    said = stack.search(query, n_results=50)
+    assert "Keyword matches only" in said and "[1] " in said and "[redacted" in said
+    assert terminal.old.planted.left_in(said) == []
+    assert str(terminal.old.folder) not in said
 
 
 @pytest.mark.parametrize(

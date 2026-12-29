@@ -151,6 +151,9 @@ def _with_full_path(request) -> tuple:
             wing = mine_scope.session_wing(path, folders, excludes=projects)
             if wing:
                 arguments["wing"] = wing
+                if not projects:
+                    # As in a mine with no wing: a conversation filed in another one stays there.
+                    arguments["keep_wing"] = True
         return _with(request, arguments), None
     refused = {"success": False, "error": why, "error_class": "PermissionError"}
     return None, _result(request, [_block(refused)], True)

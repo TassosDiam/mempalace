@@ -36,6 +36,35 @@ MEMPAL_STATE_DIR="${MEMPAL_STATE_DIR:-$HOME/.mempalace/hook_state}"
 mkdir -p "$MEMPAL_STATE_DIR" 2>/dev/null
 MEMPAL_CURSOR_LOG="$MEMPAL_STATE_DIR/cursor_hook.log"
 
+# Run mempalace with $MEMPAL_PYTHON when it can import it, else with the
+# installed CLI. MEMPAL_PYTHON is documented as the interpreter that parses
+# Cursor's input, so it may not have MemPalace installed. Same order as
+# hooks/mempal_hook_run.sh.
+mempal_python_has_mempalace() {
+    [ -n "${MEMPAL_PYTHON:-}" ] && "$MEMPAL_PYTHON" -c 'import sys
+if sys.path and sys.path[0] == "": del sys.path[0]
+import mempalace' </dev/null >/dev/null 2>&1
+}
+
+mempal_has_mempalace() {
+    mempal_python_has_mempalace || command -v mempalace >/dev/null 2>&1
+}
+
+mempal_run_mempalace() {
+    if mempal_python_has_mempalace; then
+        "$MEMPAL_PYTHON" -c 'import sys
+if sys.path and sys.path[0] == "": del sys.path[0]
+import runpy
+runpy.run_module("mempalace", run_name="__main__", alter_sys=True)' "$@"
+    else
+        mempalace "$@"
+    fi
+}
+
+mempal_cursor_mine() {
+    mempal_run_mempalace mine --hook-routing "$@"
+}
+
 # ── Python interpreter resolution ─────────────────────────────────────
 #
 # Same contract as the Claude Code hooks:
@@ -199,7 +228,7 @@ mempal_in_excluded_project() {
         [ $? -eq 1 ] || named="1"
     done
     [ -n "$named" ] || return 1
-    answer="$(printf '%s' "$input" | mempalace hook excluded ${how:+"$how"} 2>/dev/null)"
+    answer="$(printf '%s' "$input" | mempal_run_mempalace hook excluded ${how:+"$how"} 2>/dev/null)"
     case "$answer" in
         allowed) return 1 ;;
         excluded)
@@ -623,7 +652,7 @@ mempal_is_valid_transcript() {
 
 # Print why the conversation cannot even be tried, or fail when it can.
 mempal_nothing_to_mine() {
-    if ! command -v mempalace >/dev/null 2>&1; then
+    if ! mempal_has_mempalace; then
         printf 'mempalace CLI not on PATH'
     elif [ -z "$MEMPAL_TRANSCRIPT" ]; then
         printf 'Cursor gave no transcript'
@@ -663,8 +692,8 @@ mempal_mine_transcript() {
         return 1
     fi
     # The wing the wake hook tells the next session to search.
-    said="$(mempalace mine "$MEMPAL_TRANSCRIPT" --mode convos \
-        --wing "$(mempal_infer_wing "$MEMPAL_WORKSPACE")" 2>&1)" || code=$?
+    said="$(mempal_cursor_mine "$MEMPAL_TRANSCRIPT" --mode convos \
+        --wing "$(mempal_infer_wing "$MEMPAL_WORKSPACE")" 2>&1 </dev/null)" || code=$?
     printf '%s\n' "$said" >> "$MEMPAL_CURSOR_LOG" 2>/dev/null
     if [ "$code" -ne 0 ]; then
         mempal_says_busy "$said" && return 2
@@ -672,10 +701,13 @@ mempal_mine_transcript() {
     else
         case "$said" in
             *"unknown format, not stored"*) why="unknown transcript format" ;;
-            *)
+            # The summary of a mine that came to its end, in this process, a
+            # daemon or a hub. An exit code alone does not say that one ran.
+            *"Drawers filed:"*)
                 rm -f "$note" 2>/dev/null
                 return 0
                 ;;
+            *) why="mempalace mine did not say what it stored" ;;
         esac
     fi
     ( umask 077; : > "$note" ) 2>/dev/null

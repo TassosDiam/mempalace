@@ -390,6 +390,8 @@ def script(home, tmp_path, monkeypatch):
     python.write_text(
         "#!/bin/bash\n"
         'if [ "$1" = "-m" ]; then shift 2; exec mempalace "$@"; fi\n'
+        # It has the program as long as there is a stand-in to run.
+        'case "$2" in *"import mempalace") command -v mempalace >/dev/null; exit ;; esac\n'
         'case "$2" in *run_module*) shift 2; exec mempalace "$@" ;; esac\n'
         f'exec "{sys.executable}" "$@"\n'
     )

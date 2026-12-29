@@ -113,7 +113,16 @@ def test_the_rest_of_the_call_stays(shop):
     assert json.dumps(request) == before
     assert sent["params"]["arguments"].pop("source") == str(shop.resolve() / "docs")
     assert sent["params"]["arguments"].pop("wing") == "shop"  # see test_session_mine_wing.py
+    # As in a mine with no wing, a conversation filed in another wing stays there.
+    assert sent["params"]["arguments"].pop("keep_wing") is True
     assert sent == _call("mempalace_mine", mode="convos", dry_run=True)
+
+
+def test_only_conversations_keep_the_wing_they_were_filed_in(shop):
+    (sent,), _ = _through(_call("mempalace_mine", source="docs"))
+    assert "keep_wing" not in sent["params"]["arguments"]
+    (sent,), _ = _through(_call("mempalace_mine", source="docs", mode="convos", wing="other"))
+    assert "keep_wing" not in sent["params"]["arguments"]  # the wing that was asked for
 
 
 @pytest.mark.parametrize(

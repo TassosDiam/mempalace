@@ -92,6 +92,8 @@ def _search_one_wing(args, palace_path):
         experimental["include_media"] = True
     if getattr(args, "query_task", "search") != "search":
         experimental["query_task"] = args.query_task
+    if getattr(args, "max_distance", None) is not None:
+        experimental["max_distance"] = args.max_distance
     try:
         search(
             query=args.query,
@@ -177,7 +179,7 @@ def cmd_migrate_wings(args):
 
 def cmd_hallways(args):
     """List within-wing entity hallways (the auto-built associative graph)."""
-    from ..hallways import list_hallways
+    from ..hallways import hallway_count, list_hallways
 
     _check_shown()
     palace_path = (
@@ -241,7 +243,7 @@ def cmd_hallways(args):
     if not rows:
         print("No hallways yet -- they are built from drawer entities when you mine.")
         return
-    rows.sort(key=lambda h: h.get("co_occurrence_count", 0), reverse=True)
+    rows.sort(key=hallway_count, reverse=True)
     print(f"  {len(rows)} hallway(s):")
     for h in rows[: max(0, args.limit)]:
         label = h.get("label") or f"{h.get('entity_a', '?')} <-> {h.get('entity_b', '?')}"

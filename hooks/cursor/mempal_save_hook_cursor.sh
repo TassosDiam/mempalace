@@ -232,8 +232,8 @@ fi
     fi
     mempal_save_transcript "$NEXT" "$MINE_INTERVAL"
     if [ -n "$ASK_NOW" ] && [ -n "$MEMPAL_DIR" ] && [ -d "$MEMPAL_DIR" ] \
-        && command -v mempalace >/dev/null 2>&1; then
-        mempalace mine "$MEMPAL_DIR" --mode projects >> "$MEMPAL_CURSOR_LOG" 2>&1
+        && mempal_has_mempalace; then
+        mempal_cursor_mine "$MEMPAL_DIR" --mode projects >> "$MEMPAL_CURSOR_LOG" 2>&1
     fi
 ) </dev/null >/dev/null 2>&1 &
 

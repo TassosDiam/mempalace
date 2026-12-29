@@ -8,13 +8,15 @@ keeps them out.
 """
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from mempalace import capture, convo_miner
-from mempalace.convo_miner import _extract_authored_at, scan_convos
+from mempalace.convo_miner import _extract_authored_at, mine_convos, scan_convos
 from mempalace.normalize import normalize_conversations, recording_transforms
+from mempalace.palace import get_collection
 
 STDOUT, NOTICE, SUMMARY, THINKING, ARGUMENT, PAGED, EDITOR = (
     "quincunx",
@@ -240,6 +242,23 @@ def test_the_date_is_the_last_steps(tmp_path):
     early = {**ANSWER, "created_at": "2026-12-02T23:00:00Z"}
     path = _write(tmp_path / "transcript.jsonl", [QUESTION, late, early])
     assert _extract_authored_at(path) == "2026-12-03T09:30:00Z"
+
+
+def test_each_exchange_keeps_its_own_date(tmp_path):
+    steps = []
+    for day in (1, 2, 3):
+        asked = _asked(f"What happened to the magnolia deploy on day {day}?")
+        answer = {**ANSWER, "content": f"It stopped {day} times. {ANSWERED}"}
+        for minute, step in enumerate((asked, CALL, answer)):
+            steps.append({**step, "created_at": f"2026-12-0{day}T10:0{minute}:00Z"})
+    path = _write(tmp_path / "logs" / "transcript.jsonl", steps)
+    mine_convos(str(path), str(tmp_path / "palace"), wing="test")
+    stored = get_collection(str(tmp_path / "palace")).get(where={"ingest_mode": "convos"})
+    dates = {
+        re.search(r"on day (\d)", text)[1]: meta["authored_at"]
+        for text, meta in zip(stored["documents"], stored["metadatas"])
+    }
+    assert dates == {str(day): f"2026-12-0{day}T10:02:00Z" for day in (1, 2, 3)}
 
 
 # ── The folder around it ────────────────────────────────────────────────

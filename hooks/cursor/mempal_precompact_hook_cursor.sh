@@ -95,17 +95,21 @@ mempal_log "preCompact" "$MEMPAL_CONV_ID" \
 # another writer has the palace.
 mempal_mine_transcript "preCompact"
 SAVED=$?
-if [ -n "$MEMPAL_DIR" ] && [ -d "$MEMPAL_DIR" ] && command -v mempalace >/dev/null 2>&1; then
-    mempalace mine "$MEMPAL_DIR" --mode projects \
-        >> "$MEMPAL_CURSOR_LOG" 2>&1 || \
+if [ -n "$MEMPAL_DIR" ] && [ -d "$MEMPAL_DIR" ] && mempal_has_mempalace; then
+    mempal_cursor_mine "$MEMPAL_DIR" --mode projects \
+        >> "$MEMPAL_CURSOR_LOG" 2>&1 < /dev/null || \
         mempal_log "preCompact" "$MEMPAL_CONV_ID" \
             "WARN: mempalace mine projects returned non-zero"
 fi
 
 # ── Drop the pending-save marker ──────────────────────────────────
-mempal_set_pending "$MEMPAL_CONV_ID" || \
+MEMPAL_NUDGE_QUEUED=false
+if mempal_set_pending "$MEMPAL_CONV_ID"; then
+    MEMPAL_NUDGE_QUEUED=true
+else
     mempal_log "preCompact" "$MEMPAL_CONV_ID" \
         "WARN: could not write pending-save marker"
+fi
 
 # Surface a short user-visible note that compaction is about to
 # happen, and whether the verbatim text is stored. user_message
@@ -116,7 +120,11 @@ else
     NOTE="MemPalace: the conversation is not saved yet, the next agent turn tries again. See $MEMPAL_CURSOR_LOG"
 fi
 if mempal_should_ask; then
-    NOTE="$NOTE A diary nudge is queued for the next agent turn."
+    if [ "$MEMPAL_NUDGE_QUEUED" = "true" ]; then
+        NOTE="$NOTE A diary nudge is queued for the next agent turn."
+    else
+        NOTE="$NOTE The diary reminder could not be queued; save a diary manually if needed."
+    fi
 fi
 "$MEMPAL_PYTHON_BIN" -c '
 import sys
