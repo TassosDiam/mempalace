@@ -200,7 +200,7 @@ def _run_pass_zero(project_dir, palace_dir, llm_provider) -> dict:
 
     from .. import redact_gates
     from ..fsio import atomic_write_json
-    from ..redact import SecretPatternsUnavailable
+    from ..redact import SecretPatternsUnavailable, why_unavailable
     from ..timeutil import utc_now_iso
 
     files = _origin_sample_files(project_dir)
@@ -239,9 +239,7 @@ def _run_pass_zero(project_dir, palace_dir, llm_provider) -> dict:
         try:
             model_samples = _model_origin_samples(files)
         except SecretPatternsUnavailable as exc:
-            print(
-                f"  Skipping the LLM corpus-origin tier: secret redaction is unavailable ({exc})."
-            )
+            print(f"  Skipping the LLM corpus-origin tier: {why_unavailable(exc)}.")
     if model_samples:
         try:
             llm_result = detect_origin_llm(model_samples, llm_provider)
@@ -285,10 +283,7 @@ def _run_pass_zero(project_dir, palace_dir, llm_provider) -> dict:
             }
         )
     except SecretPatternsUnavailable as exc:
-        print(
-            f"  Not writing {origin_path}: secret redaction is unavailable ({exc})",
-            file=sys.stderr,
-        )
+        print(f"  Not writing {origin_path}: {why_unavailable(exc)}", file=sys.stderr)
         return None
 
     try:

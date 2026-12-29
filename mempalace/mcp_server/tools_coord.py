@@ -277,11 +277,13 @@ def tool_artifact_get(artifact_id: str):
         return {"error": str(e)}
     if artifact is None:
         return {"error": f"artifact {artifact_id!r} not found"}
+    from ..logstream import patch_placeholder_warning
     from ..redact_gates import output_value
 
     content = output_value(artifact["content"])
     if content == artifact["content"]:
-        return {"artifact": artifact}
+        replaced = patch_placeholder_warning(artifact["kind"], content)
+        return {"artifact": {**artifact, "warnings": [replaced]} if replaced else artifact}
     return {"artifact": {**artifact, "content": content}, "redacted": _ARTIFACT_REDACTED}
 
 

@@ -97,6 +97,7 @@ from .palace import (
     write_file_drawers,
 )
 from .privacy import redact_private_spans
+from .redact import error_text
 from .redact_gates import print_off_notice
 from .session_wings import config_folder
 from .source_identity import identity_metadata, source_directory_identity
@@ -1033,7 +1034,7 @@ def _mine_formats_impl(
                     "mine_formats: error processing %s — %s: %s",
                     source_file,
                     type(exc).__name__,
-                    str(exc)[:200],
+                    error_text(exc)[:200],
                 )
                 print(
                     f"  ! [{i:4}/{len(files)}] {filepath.name[:50]:50} ERROR: {type(exc).__name__}"
@@ -1059,10 +1060,10 @@ def _mine_formats_impl(
                 logger.warning(
                     "mine_formats: topic tunnel computation skipped — %s: %s",
                     type(exc).__name__,
-                    str(exc)[:200],
+                    error_text(exc)[:200],
                 )
                 print(
-                    f"\n  WARNING: topic tunnel computation skipped — {exc}",
+                    f"\n  WARNING: topic tunnel computation skipped — {error_text(exc)}",
                     file=sys.stderr,
                 )
 

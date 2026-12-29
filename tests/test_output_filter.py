@@ -607,6 +607,21 @@ def test_the_mark_of_a_cut_after_a_placeholder_is_no_value(settings, name, mark)
         assert "x9Kq2" not in redact.redact(f"DB_PASSWORD={hidden}{mark}x9Kq2")
 
 
+@pytest.mark.parametrize("copied", ["...", "\u2026", ".", "..", "......", "\u2026..."])
+def test_a_preview_that_was_copied_can_be_cut_inside_its_mark(settings, copied):
+    # An agent stores a preview it saw; a later preview ends inside its dots and gets its own.
+    from mempalace.redact_gates import counting_hidden, output_value
+
+    text = f"DB_PASSWORD=[redacted assignment]{copied}"
+    for value in (text, f"{text}...", f"{text} and the lantern"):
+        assert redact.redact(value) == value
+        with counting_hidden() as hidden:
+            assert output_value({"content_preview": value})["content_preview"] == value
+        assert hidden.count == 0
+    # What goes on after the dots is no mark.
+    assert "kettle9" not in redact.redact(f"{text}kettle9orchard")
+
+
 @pytest.mark.parametrize("beside", ["", "an old one: "], ids=["alone", "beside a secret"])
 def test_a_preview_keeps_a_placeholder_that_was_stored(settings, beside):
     """Half of one is no placeholder to whoever reads the answer after the cut, so it would be
@@ -785,6 +800,19 @@ def test_and_says_nothing_when_it_is(clean):
     put = _json(_call("mempalace_artifact_put", dict(kind="note", content=WORDS, created_by="a")))
     got = _json(_call("mempalace_artifact_get", {"artifact_id": put["artifact"]["id"]}))
     assert got["artifact"]["content"] == WORDS and "redacted" not in got
+
+
+def test_a_patch_that_lost_a_secret_when_it_was_stored_says_what_applying_it_does(clean):
+    text = f"--- a/c.py\n+++ b/c.py\n@@ -1 +1,2 @@\n a\n+KEY = '{_token()}'\n"
+    for kind in ("patch", "note"):
+        put = _json(_call("mempalace_artifact_put", dict(kind=kind, content=text, created_by="a")))
+        answer = _call("mempalace_artifact_get", {"artifact_id": put["artifact"]["id"]})
+        got = _json(answer)
+        assert "KEY = '[redacted github" in got["artifact"]["content"] and "redacted" not in got
+        assert _count(answer) == 0
+        said = got["artifact"].get("warnings", [])
+        assert said == put["artifact"].get("warnings", []) and len(said) == (kind == "patch")
+        assert all("1 placeholder" in line and "git apply" in line for line in said)
 
 
 # ── A detector that does not work ────────────────────────────────────────

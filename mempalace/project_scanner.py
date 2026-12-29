@@ -806,17 +806,14 @@ def discover_entities(
     corpus = None
     if llm_provider is not None:
         from mempalace.llm_refine import collect_corpus_text
-        from mempalace.redact import SecretPatternsUnavailable
+        from mempalace.redact import SecretPatternsUnavailable, why_unavailable
 
         try:
             corpus = collect_corpus_text(str(project_dir))
         except SecretPatternsUnavailable as exc:
             import sys as _sys
 
-            print(
-                f"  LLM refine skipped: secret redaction is unavailable ({exc})",
-                file=_sys.stderr,
-            )
+            print(f"  LLM refine skipped: {why_unavailable(exc)}", file=_sys.stderr)
     if corpus is not None:
         from mempalace.llm_refine import refine_entities
 

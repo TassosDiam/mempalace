@@ -301,19 +301,25 @@ def test_init_end_to_end_sends_no_secret_to_a_local_model(tmp_path, fake, monkey
 # ── When the detector fails, nothing goes to the model ─────────────────────
 
 
-@pytest.mark.parametrize("how", ["raises", "unavailable"])
+WHY = {
+    "raises": "the secret detector raised ValueError",
+    "unavailable": "secret redaction is unavailable",
+}
+
+
+@pytest.mark.parametrize("how", WHY)
 def test_no_origin_question_when_the_detector_fails(tmp_path, fake, monkeypatch, capsys, how):
     project = _project(tmp_path, fake)
     _break_detector(monkeypatch, how)
     model = _Recorder()
     _pass_zero(project, tmp_path / "palace", model)
     assert model.prompts == []
-    assert "secret redaction is unavailable" in capsys.readouterr().out
+    assert f"origin tier: {WHY[how]}" in capsys.readouterr().out
     origin = tmp_path / "palace" / ".mempalace" / "origin.json"
     assert not origin.exists() or not fake.leaked(origin.read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("how", ["raises", "unavailable"])
+@pytest.mark.parametrize("how", WHY)
 def test_no_refinement_when_the_detector_fails(tmp_path, fake, monkeypatch, capsys, how):
     from mempalace.project_scanner import discover_entities
 
@@ -322,7 +328,7 @@ def test_no_refinement_when_the_detector_fails(tmp_path, fake, monkeypatch, caps
     model = _Recorder()
     discover_entities(str(project), llm_provider=model, show_progress=False)
     assert model.prompts == []
-    assert "secret redaction is unavailable" in capsys.readouterr().err
+    assert f"LLM refine skipped: {WHY[how]}" in capsys.readouterr().err
 
 
 # ── What is kept of the reply ─────────────────────────────────────────────

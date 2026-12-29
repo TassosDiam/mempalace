@@ -71,6 +71,7 @@ from .fsio import decode_source, encoding_metadata
 from .normalize import ClaudeCodeReader, NormalizeRun, hide_split_private, recording_transforms
 from .palace import get_collection
 from .privacy import redact_private_json, redact_private_text
+from .redact import error_text
 from .source_identity import source_directory_identity
 from .timeutil import utc_now_iso
 
@@ -515,9 +516,10 @@ def sweep_directory(dir_path: str, palace_path: str) -> dict:
                 str(f), palace_path, source_label=str(f), excluded_projects=excluded_projects
             )
         except Exception as exc:
-            logger.error("sweeper: sweep failed on %s: %s", f, exc)
-            print(f"  WARNING: sweep failed on {f}: {exc}", file=sys.stderr)
-            failures.append({"file": str(f), "error": str(exc)})
+            why = error_text(exc)
+            logger.error("sweeper: sweep failed on %s: %s", f, why)
+            print(f"  WARNING: sweep failed on {f}: {why}", file=sys.stderr)
+            failures.append({"file": str(f), "error": why})
             continue
         if result.get("excluded"):
             excluded += 1

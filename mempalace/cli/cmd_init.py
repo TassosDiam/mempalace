@@ -409,5 +409,5 @@ def _maybe_run_mine_after_init(args, cfg) -> None:
         # shell still sees a clean interrupt rather than a swallowed one.
         raise
     except Exception as e:
-        print(f"\n  ERROR: mine failed: {e}", file=sys.stderr)
+        print(f"\n  ERROR: mine failed: {_error_text(e)}", file=sys.stderr)
         sys.exit(1)

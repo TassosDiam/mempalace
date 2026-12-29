@@ -77,7 +77,7 @@ from .project_config import (  # noqa: F401
     PROJECT_CONFIG_FILENAMES,
     find_project_config,
 )
-from .redact import SecretPatternsUnavailable, why_unavailable
+from .redact import SecretPatternsUnavailable, error_text, why_unavailable
 from .redact_gates import output_unavailable, output_value, print_off_notice
 from .session_wings import config_folder, up_to_the_checkout
 from .source_identity import source_directory_identity
@@ -2111,7 +2111,7 @@ def process_file(
                 before_complete=rebuild_closets,
             )
         except (StaleDrawerPurgeFailed, CollisionError) as exc:
-            print(f"  ! [error] {filepath.name[:50]:50} {exc}", file=sys.stderr)
+            print(f"  ! [error] {filepath.name[:50]:50} {error_text(exc)}", file=sys.stderr)
             return 0, room, "purge_failed"
 
     return drawers_added, room, None
@@ -2518,7 +2518,7 @@ def _compute_hallways_after_mine(wing, collection, graph_config) -> None:
         print(f"\n  {e}")
     except Exception as e:
         print(
-            f"\n  WARNING: hallway computation skipped — {e}",
+            f"\n  WARNING: hallway computation skipped — {error_text(e)}",
             file=sys.stderr,
         )
 
@@ -2696,7 +2696,7 @@ def _mine_impl(
             except Exception as e:
                 # Tunnel computation must never fail a mine — degrade quietly.
                 print(
-                    f"\n  WARNING: topic tunnel computation skipped — {e}",
+                    f"\n  WARNING: topic tunnel computation skipped — {error_text(e)}",
                     file=sys.stderr,
                 )
 
@@ -2714,7 +2714,7 @@ def _mine_impl(
                     print(f"\n  Entity tunnels: +{entity_tunnels_added} cross-wing entity link(s)")
             except Exception as e:
                 print(
-                    f"\n  WARNING: entity tunnel computation skipped — {e}",
+                    f"\n  WARNING: entity tunnel computation skipped — {error_text(e)}",
                     file=sys.stderr,
                 )
 
@@ -2771,7 +2771,7 @@ def _mine_impl(
         print(f"    files_processed: {files_processed}/{len(files)}")
         print(f"    drawers_filed:   {total_drawers}")
         print(f"    last_file:       {last_file or '<none>'}")
-        print(f"    error:           {type(exc).__name__}: {exc}")
+        print(f"    error:           {type(exc).__name__}: {error_text(exc)}")
         print(
             f"\n  Re-run `mempalace mine {shlex.quote(project_dir)}` after addressing "
             "the cause — already-filed\n  drawers are upserted idempotently and will "

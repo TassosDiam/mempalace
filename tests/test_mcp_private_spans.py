@@ -17,7 +17,12 @@ from _mcp_server_helpers import _patch_mcp_server
 
 from mempalace import hub_client, mcp_server, redact
 from mempalace.privacy import hide_private_text, redact_private_text
-from mempalace.redact_gates import CONTENT_ARGUMENTS, HIDES_PRIVATE_SPANS, redact_tool_arguments
+from mempalace.redact_gates import (
+    CONTENT_ARGUMENTS,
+    HIDES_PRIVATE_SPANS,
+    redact_tool_arguments,
+    redact_value,
+)
 
 _rng = random.Random(912026)
 
@@ -145,14 +150,24 @@ def test_a_hub_and_the_queue_of_the_daemon_hear_nothing_of_it(span):
 
 
 def test_hiding_the_spans_leaves_the_secrets_to_the_gate(monkeypatch):
-    """The gate reads a value by its key after it, and a text goes through the detector once."""
+    """The gate reads a value by its key after it, and then once more beside the other fields: a
+    long one by a stand-in there, so the text of a drawer goes through the detector once."""
     secret = f"password={SECOND}"
     assert hide_private_text(f"<private>{FIRST}</private> {secret}") == f"[private] {secret}"
     read = []
-    monkeypatch.setattr(redact, "redact", lambda text, **_: read.append(text) or text)
+    for name in ("redact", "redact_fields"):
+        monkeypatch.setattr(redact, name, lambda text, **_: read.append(text) or text)
     assert redact_private_text(f"<private>{FIRST}</private> {secret}") == f"[private] {secret}"
     redact_tool_arguments("mempalace_add_drawer", {"content": f"<private>{FIRST}</private> x"})
-    assert read == [f"[private] {secret}", "[private] x"]
+    assert read == [f"[private] {secret}", "[private] x", '{\n "content": "[private] x"\n}']
+    read.clear()
+    redact_tool_arguments("mempalace_add_drawer", {"content": f"<private>a</private> {'x ' * 200}"})
+    assert read == [f"[private] {'x ' * 200}", '{\n "content": "text-1"\n}']
+    read.clear()  # and a record in a list only beside its own fields
+    redact_value(given := {"results": [{"text": "a"}, {"text": "b"}]})
+    assert read[-3:] == ['{\n "results": [\n  null,\n  null\n ]\n}'] + [
+        f'{{\n "text": "{entry["text"]}"\n}}' for entry in given["results"]
+    ]
 
 
 # ── What stays as it was ─────────────────────────────────────────────────

@@ -309,3 +309,35 @@ def test_filed_wing_prefers_the_registry_row_while_its_wing_has_drawers():
     assert wing(("a", "convos"), ("b", "convos"), ("b", "convos")) == "b"
     # Rows another producer filed for the same path do not place the transcript.
     assert wing(("notes", None), ("notes", "sweep")) is None
+
+
+def test_the_wing_a_session_is_kept_in_is_printed_without_its_secret(sessions, monkeypatch, capsys):
+    # A wing of a palace that was filled before the gates can be named by a token.
+    token = "gh" + "p_" + "aB3" * 12
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(sessions.root / "settings"))
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "0")
+    path = sessions.write("shop", 0, 3)
+    sessions.hook(path, token)
+    monkeypatch.delenv("MEMPALACE_REDACT_SECRETS")
+    sessions.write("shop", 3, 6)
+    capsys.readouterr()
+    for dry_run in (True, False):
+        sessions.hook(path, "harbour", dry_run=dry_run)
+        out = capsys.readouterr().out
+        assert "-> [redacted github" in out and token.lower() not in out.lower()
+
+
+def test_a_kept_wing_is_not_named_when_it_cannot_be_read_for_secrets(sessions, monkeypatch, capsys):
+    settings = sessions.root / "settings"
+    settings.mkdir()
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(settings))
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "0")
+    path = sessions.write("shop", 0, 3)
+    sessions.hook(path, "atlas")
+    sessions.write("shop", 3, 6)
+    (settings / "config.json").write_text('{"secret_shapes": "some"}')
+    capsys.readouterr()
+    sessions.hook(path, "harbour")
+    out = capsys.readouterr().out
+    assert "-> the wing it is in" in out and "atlas" not in out
+    assert set(sessions.wings()) == {"atlas"} and len(sessions.rows()) > 3

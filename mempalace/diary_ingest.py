@@ -306,4 +306,7 @@ if __name__ == "__main__":
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
 
-    ingest_diaries(args.dir, args.palace, wing=args.wing, force=args.force)
+    from .redact import naming_the_cause
+
+    with naming_the_cause():
+        ingest_diaries(args.dir, args.palace, wing=args.wing, force=args.force)

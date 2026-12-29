@@ -309,9 +309,11 @@ mempalace artifact get art_... | git apply --3way       # explicit, user-visible
 uv run pytest tests/test_searcher.py -q
 ```
 
-A secret in a diff is replaced before the diff is stored, so such a patch does
-not apply as it was written. If the artifact was stored before
-[redaction](/guide/redaction), `artifact get` refuses it instead;
+A secret in a diff is replaced before the diff is stored. `git apply` takes the
+placeholder for text and writes it into the file, without an error. So
+`artifact put` and `artifact get` warn on stderr when a patch holds one (with
+`--json` also in `warnings`): put the value in by hand after applying. If the
+artifact was stored before [redaction](/guide/redaction), `artifact get` refuses it instead;
 `--allow-redacted` prints it with a placeholder for each secret, to read and not
 to apply.
 

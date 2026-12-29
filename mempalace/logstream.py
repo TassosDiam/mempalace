@@ -82,6 +82,20 @@ _EVENT_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 _MAX_ROUTING_LENGTH = 256
 
 
+def patch_placeholder_warning(kind: str, content: str) -> Optional[str]:
+    """What to say of a patch that holds the placeholder of a secret, or None. ``git apply`` takes
+    it for text and writes it into the file, without an error."""
+    from .redact import count_placeholders
+
+    count = count_placeholders(content) if kind == "patch" else 0
+    if not count:
+        return None
+    return (
+        f"patch content holds {count} placeholder(s) of secrets that were hidden; git apply writes "
+        "a placeholder into the file as it is — put the values in by hand after applying"
+    )
+
+
 def _utc_now_iso() -> str:
     """Canonical UTC timestamp, second precision: YYYY-MM-DDTHH:MM:SSZ.
 
@@ -873,7 +887,8 @@ class Logstream:
                 "git apply often rejects CRLF diffs — generate the diff with "
                 "LF endings"
             )
-        return warnings
+        replaced = patch_placeholder_warning(kind, content)
+        return [*warnings, replaced] if replaced else warnings
 
     def put_artifact(
         self,
@@ -887,8 +902,9 @@ class Logstream:
         Returns the artifact record without echoing ``content`` back —
         callers already hold the content; readers use :meth:`get_artifact`.
         For ``kind=patch``, a ``warnings`` list is included when the diff
-        looks unappliable (missing trailing newline, CRLF endings); the
-        content itself is still stored verbatim.
+        looks unappliable (missing trailing newline, CRLF endings) or a
+        secret in it was replaced; the content itself is otherwise stored
+        verbatim.
         """
         if not isinstance(kind, str) or kind not in ARTIFACT_KINDS:
             allowed = ", ".join(sorted(ARTIFACT_KINDS))

@@ -164,6 +164,18 @@ def sync_with_peer(ls, url: str, token: str = "") -> dict:
     }
 
 
+def _shown(said) -> str:
+    """An error or a name for the log and the state of the peers, without its secrets: both can
+    hold the address of a peer, and the address a password."""
+    from .redact import SecretPatternsUnavailable, error_text
+    from .redact_gates import output_value
+
+    try:
+        return output_value(error_text(said) if isinstance(said, Exception) else str(said))
+    except SecretPatternsUnavailable as exc:
+        return f"{type(said).__name__}, not shown: {error_text(exc)}"
+
+
 def sync_all(ls, palace_path: str, transport=None) -> list[dict]:
     """One round against every peer in the transport's membership snapshot;
     per-peer errors are reported, never raised — one dead peer must not
@@ -171,7 +183,7 @@ def sync_all(ls, palace_path: str, transport=None) -> list[dict]:
     transport = transport or get_transport(palace_path)
     results = []
     for peer in transport.peers():
-        name = peer.get("name") or peer.get("url") or "?"
+        name = peer.get("name") or _shown(peer.get("url") or "?")
         try:
             stats = sync_with_peer(ls, peer["url"], peer_token(peer))
             stats["peer_name"] = name
@@ -179,6 +191,7 @@ def sync_all(ls, palace_path: str, transport=None) -> list[dict]:
         except Exception as exc:
             # Anything a peer can provoke, a malformed reply included, is
             # that peer's error: the round goes on to the next one.
-            logger.warning("logstream sync with %s failed: %s", name, exc)
-            results.append({"peer_name": name, "peer_url": peer.get("url"), "error": str(exc)})
+            why = _shown(exc)
+            logger.warning("logstream sync with %s failed: %s", name, why)
+            results.append({"peer_name": name, "peer_url": peer.get("url"), "error": why})
     return results

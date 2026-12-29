@@ -562,6 +562,26 @@ def test_an_artifact_with_nothing_to_hide_is_exact(terminal, tmp_path):
         assert document["content"].encode() == exact and "redacted" not in document
 
 
+def test_a_patch_that_lost_a_secret_when_it_was_stored_says_so(terminal, tmp_path):
+    # It is exact as stored, so nothing is hidden now, and git apply writes the placeholder.
+    value, patch = _token(), tmp_path / "in.patch"
+    patch.write_text(f"--- a/c.py\n+++ b/c.py\n@@ -1 +1,2 @@\n a\n+KEY = '{value}'\n")
+    put = ("artifact", "put", "--created-by", "a", "--file", patch, "--json")
+    stored = terminal(*put, "--kind=patch")
+    record = json.loads(stored.out)
+    assert stored.code == 0 and "1 placeholder" in record["warnings"][0]
+    assert "Warning: " + record["warnings"][0] in stored.err
+    got = terminal("artifact", "get", record["id"])
+    assert got.code == 0 and "KEY = '[redacted github" in got.out and value not in got.out
+    assert hashlib.sha256(got.bytes).hexdigest() == record["sha256"]
+    assert got.err == f"Warning: {record['warnings'][0]}\n"
+    shown = json.loads(terminal("artifact", "get", record["id"], "--json").out)
+    assert shown["warnings"] == record["warnings"] and shown["content"] == got.out
+    # A note is read, not applied.
+    note = json.loads(terminal(*put, "--kind=note").out)
+    assert "warnings" not in note and terminal("artifact", "get", note["id"]).err == ""
+
+
 # ── A palace with nothing to hide ────────────────────────────────────────
 
 READS = [
@@ -698,6 +718,86 @@ def test_a_command_says_which_setting_to_fix(
                 assert done.out == "", argv
     assert not (tmp_path / "exported").exists()
     assert not [prompt for sent in model.values() for prompt in sent.prompts]
+
+
+# These store text or read files, so they stop, or leave a part out, and say why in their own words.
+STORES = {
+    "mine": [("mine", "NOTES"), ("mine", "NOTES", "--dry-run")],
+    "mine --mode convos": [("mine", "CHATS", "--mode", "convos")],
+    "mine --mode extract": [("mine", "NOTES", "--mode", "extract")],
+    "sweep": [("sweep", "CHATS")],
+    "init": [("init", "NOTES", "--yes", "--no-llm", "--auto-mine")],
+}
+
+
+@pytest.fixture
+def folders(tmp_path):
+    notes, chats = tmp_path / "notes", tmp_path / "chats"
+    notes.mkdir(), chats.mkdir()
+    text = "The harbour lantern was moved near the old stone bridge by Alice.\n"
+    (notes / "notes.md").write_text(text * 30)
+    (notes / "plan.docx").write_bytes(b"PK")
+    turn = {"sessionId": "s1", "cwd": str(notes), "timestamp": "2026-12-01T10:00:00Z"}
+    lines = [
+        {**turn, "type": who, "uuid": f"u{n}", "message": {"role": who, "content": text * 3}}
+        for n, who in enumerate(("user", "assistant") * 2)
+    ]
+    (chats / "s1.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+    return {"NOTES": notes, "CHATS": chats}
+
+
+@pytest.mark.parametrize("command", STORES)
+def test_a_command_that_stores_never_quotes_a_configured_pattern(
+    terminal, folders, settings, tmp_path, monkeypatch, caplog, command
+):
+    palace = tmp_path / "own"
+    monkeypatch.setenv("MEMPALACE_PALACE_PATH", str(palace))
+    monkeypatch.setattr("mempalace.format_miner._extract_via_markitdown", lambda _: "A line. " * 99)
+    settings(**BROKEN["secret_patterns"])
+    for argv in STORES[command]:
+        done = terminal(*(folders.get(word, word) for word in argv))
+        said = done.out + done.err + caplog.text
+        assert "hunter2" not in said, argv
+        assert "fix secret_patterns in config.json" in said, argv
+
+
+@pytest.mark.parametrize(
+    "module, argv",
+    [
+        ("closet_llm", ("--palace", "PALACE", "--dry-run", "--model", "m")),
+        ("diary_ingest", ("--palace", "PALACE", "--dir", "NOTES")),
+        ("layers", ("wake-up", "--palace=PALACE")),
+        ("entity_detector", ("NOTES",)),
+        ("project_scanner", ("NOTES",)),
+        ("normalize", ("CHATS/s1.jsonl",)),
+        ("fact_checker", ("Alice moved the lantern.", "--palace", "PALACE")),
+        ("dialect", ("NOTES/2026-12-01.md",)),
+        ("general_extractor", ("NOTES/2026-12-01.md",)),
+        ("split_mega_files", ("--source", "NOTES", "--dry-run")),
+        ("repair", ("status", "--palace", "PALACE")),
+    ],
+)
+def test_nor_does_a_module_that_is_run_alone(filled, folders, settings, module, argv):
+    import subprocess
+
+    (folders["NOTES"] / "notes.md").rename(folders["NOTES"] / "2026-12-01.md")
+    settings(**BROKEN["secret_patterns"])
+    places = {**{k: str(v) for k, v in folders.items()}, "PALACE": str(filled.folder / "palace")}
+    argv = [re.sub("NOTES|CHATS|PALACE", lambda m: places[m[0]], word) for word in argv]
+    env = {**os.environ, "MEMPALACE_LLM_ENDPOINT": "http://127.0.0.1:1/v1"}
+    done = subprocess.run(
+        [sys.executable, "-m", f"mempalace.{module}", *argv],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=100,
+    )
+    said = done.stdout + done.stderr
+    assert "hunter2" not in said and "SecretPatternsUnavailable" not in said
+    if module in ("closet_llm", "diary_ingest"):
+        assert done.returncode == 1 and "Traceback" not in said
+        assert "secret redaction is unavailable (fix secret_patterns in config.json)" in said
 
 
 def test_the_status_still_counts(terminal, settings):
@@ -1031,6 +1131,7 @@ def test_closets_made_by_a_model(tmp_path, settings, capsys, monkeypatch):
         closet_llm.regenerate_closets(str(tmp_path / "p"), dry_run=dry_run, cfg=config)
         assert "[redacted github" in capsys.readouterr().out
     assert len(sent) == 1 and sent[0].count("[redacted github") == 3
+    assert "/srv" not in sent[0]
     monkeypatch.setattr(closet_llm, "post_json", _fails(OSError, "no model"))
     closet_llm.regenerate_closets(str(tmp_path / "p"), cfg=config)
     said = capsys.readouterr().out
@@ -1041,7 +1142,81 @@ def test_closets_made_by_a_model(tmp_path, settings, capsys, monkeypatch):
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.parametrize(
+    "source, name",
+    [
+        ("/home/alice/Private Folder/plan.md", "plan.md"),
+        ("C:\\Users\\Alice\\Private Folder\\plan.md", "plan.md"),
+        ("diary", "diary"),
+        ("", ""),
+    ],
+)
+def test_the_model_of_the_closets_is_given_the_name_of_the_file_alone(
+    settings, monkeypatch, source, name
+):
+    sent = []
+    monkeypatch.setattr(closet_llm, "post_json", lambda _u, body, *_a, **_k: sent.append(body))
+    config = closet_llm.LLMConfig(endpoint="http://127.0.0.1:1/v1", model="m")
+    closet_llm._call_llm(config, source, "ops", "general", "The lantern.")
+    prompt = sent[0]["messages"][0]["content"]
+    assert f"Source: {name}\n" in prompt and "lice" not in prompt and "Private" not in prompt
+
+
 # ── The rest ─────────────────────────────────────────────────────────────
+
+
+def test_a_peer_that_fails_does_not_give_away_the_password_of_its_address(
+    terminal, tmp_path, monkeypatch, caplog
+):
+    from mempalace import logsync
+
+    value, palace = _password(), tmp_path / "own"
+    palace.mkdir()
+    address = f"http://sync:{value}@peer.example:9"
+    peers = [{"name": "harbour", "url": address}, {"url": address}]
+    (palace / "peers.json").write_text(json.dumps({"peers": peers}))
+    monkeypatch.setenv("MEMPALACE_PALACE_PATH", str(palace))
+    monkeypatch.setattr(logsync, "_peer_get", _fails(OSError, f"{address}/sync: refused"))
+    for more in ((), ("--json",)):
+        done = terminal("logstream", "sync", *more)
+        assert done.code == 1 and value not in done.out + done.err + caplog.text
+        assert done.out.count("refused") == 2 and "harbour" in done.out
+        assert "peer.example" in done.out and caplog.text.count("refused") >= 2
+
+
+def test_a_round_of_peers_ends_when_the_detector_cannot_work(settings, monkeypatch, caplog):
+    # What the hub runs in the background: no line of it is read by a filter.
+    from mempalace import logsync
+
+    value = _password()
+    address = f"http://sync:{value}@peer.example:9"
+    peers = [{"name": "harbour", "url": address}, {"url": address}]
+    monkeypatch.setattr(logsync, "_peer_get", _fails(OSError, f"{address}/sync: refused"))
+    settings(**BROKEN["secret_patterns"])
+    results = logsync.sync_all(None, "unused", SimpleNamespace(peers=lambda: peers))
+    assert len(results) == 2 and results[0]["peer_name"] == "harbour"
+    for stats in results:
+        assert stats["error"].startswith("OSError, not shown: secret redaction is unavailable")
+        assert value not in stats["peer_name"] + stats["error"]
+    assert value not in caplog.text and "hunter2" not in caplog.text
+
+
+def test_a_model_that_helps_init_is_not_asked_and_the_pattern_not_quoted(
+    folders, settings, tmp_path, capsys
+):
+    from mempalace.cli import _run_pass_zero
+    from mempalace.project_scanner import discover_entities
+
+    provider = SimpleNamespace(classify=_fails(AssertionError, "the model was asked"))
+    settings(**BROKEN["secret_patterns"])
+    notes = str(folders["NOTES"])
+    assert _run_pass_zero(notes, str(tmp_path / "own"), provider) is None
+    discover_entities(notes, llm_provider=provider, show_progress=False)
+    captured = capsys.readouterr()
+    why = "secret redaction is unavailable (fix secret_patterns in config.json)"
+    assert "hunter2" not in captured.out + captured.err
+    assert f"Skipping the LLM corpus-origin tier: {why}" in captured.out
+    assert f"origin.json: {why}" in captured.err and f"LLM refine skipped: {why}" in captured.err
 
 
 def test_a_search_that_includes_pictures(terminal, monkeypatch):

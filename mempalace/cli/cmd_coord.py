@@ -468,6 +468,7 @@ def cmd_logstream(args):
                             as_json,
                         )
                     results = sync_all(ls, palace_path)
+                results = _shown(results)
             except Exception as exc:
                 _logstream_fail(exc, as_json)
             if as_json:
@@ -702,6 +703,8 @@ def _artifact_content(artifact: dict, args, as_json: bool) -> tuple[str, bool]:
 def cmd_artifact(args):
     import json
 
+    from ..logstream import patch_placeholder_warning
+
     as_json = getattr(args, "json", False)
     ls = _open_to_show(args, as_json)
     try:
@@ -737,6 +740,9 @@ def cmd_artifact(args):
             if artifact is None:
                 _logstream_fail(f"artifact {args.artifact_id!r} not found", as_json)
             content, redacted = _artifact_content(artifact, args, as_json)
+            replaced = None if redacted else patch_placeholder_warning(artifact["kind"], content)
+            if replaced:
+                print(f"Warning: {replaced}", file=sys.stderr)
             exact = content.encode("utf-8")
             if args.out:
                 # write_bytes, not write_text: on Windows the text layer
@@ -747,6 +753,8 @@ def cmd_artifact(args):
                 artifact = {**_shown({**artifact, "content": ""}), "content": content}
                 if redacted:
                     artifact["redacted"] = _CONTENT_REDACTED
+                if replaced:
+                    artifact["warnings"] = [replaced]
                 if args.out:
                     artifact = {**artifact, "content_written_to": args.out}
                     artifact.pop("content")

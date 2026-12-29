@@ -15,6 +15,7 @@ Both are on by default. They run on your machine, without a model and without th
 | `password: kettle9orchard` | `password: [redacted assignment]` |
 | `postgres://app:kettle9orchard@db.example.com/shop` | `postgres://app:[redacted assignment]@db.example.com/shop` |
 | `Authorization: Bearer kettle9orchardkettle9orchard` | `Authorization: Bearer [redacted assignment]` |
+| `{"name": "DB_PASSWORD", "value": "kettle9orchard"}` | `{"name": "DB_PASSWORD", "value": "[redacted assignment]"}` |
 | `Your Google verification code is 482913` | `Your Google verification code is [redacted code]` |
 | `The plan is ready. <private>Maria is ill.</private>` | `The plan is ready. [private]` |
 | `API_KEY=${API_KEY}` | `API_KEY=${API_KEY}` |
@@ -118,6 +119,7 @@ Your machine takes secrets out before it sends text to a hub, and hides them in 
 ## What It Does Not Do
 
 - **A password alone.** `kettle9orchard` in a sentence looks like any other word. It goes only beside a name such as `password`, in a URL, in a login such as `curl -u`, or between `<private>` tags.
+- **A number in a data field.** `{"pin": 4821}` stays, `{"pin": "4821"}` does not.
 - **Personal data.** Names, e-mail addresses, phone numbers and card numbers stay.
 - **What the assistant already read.** The output of a tool went to the provider of your model during the session. MemPalace changes only what it stores and shows.
 - **Long secrets that are already stored.** A key longer than one drawer, stored before redaction, can still be shown in parts. `mempalace privacy scan` finds those.

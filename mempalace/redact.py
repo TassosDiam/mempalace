@@ -563,6 +563,25 @@ def why_unavailable(exc: SecretPatternsUnavailable) -> str:
     return f"secret redaction is unavailable ({fix})"
 
 
+def error_text(exc: BaseException) -> str:
+    """What ``exc`` says, for a line that is printed, logged or kept: an error of the detector's own
+    by its cause (:func:`why_unavailable`), any other as it is."""
+    return why_unavailable(exc) if isinstance(exc, SecretPatternsUnavailable) else str(exc)
+
+
+@contextlib.contextmanager
+def naming_the_cause() -> Iterator[None]:
+    """For a module that is run alone: when the detector cannot work, the cause and exit code 1 in
+    place of a traceback, whose last line can quote a configured pattern."""
+    try:
+        yield
+    except SecretPatternsUnavailable as exc:
+        why = why_unavailable(exc)
+    else:
+        return
+    raise SystemExit(f"mempalace: {why}; the command stopped there")
+
+
 # A placeholder this module wrote. Every pass matches it first and keeps it as it is, so a later
 # pass never rewrites an earlier one's work, and redaction is idempotent even when a configured
 # pattern would match its hex. An env placeholder's name is scanned before that (_redact_env_names).
@@ -905,7 +924,8 @@ class _Judge:
 
     ``anywhere`` takes every run (``"secret_shapes": "all"``); None takes none and collects every
     one in ``left``; ``_COMMAND`` takes those that are no name and no public id, as in a shell
-    command (``redact_command``). The words of a line are read once,
+    command (``redact_command``); ``_NAMED`` reads the text as if a word for a secret stood right
+    before it. The words of a line are read once,
     when its first run is met, whatever the number of runs in it. ``left`` collects the runs that
     stay only because no word stands near them."""
 
@@ -939,6 +959,8 @@ class _Judge:
             return True
         if self._hinted(start, end):
             return True
+        if self.anywhere == _NAMED and self._lo == 0 and self._place(start) <= _HINT_REACH:
+            return True
         if self.left is not None:
             self.left.append((start, end))
         return False
@@ -956,7 +978,7 @@ class _Judge:
         ]
         self._starts, self._ends = [a for a, _ in words], [b for _, b in words]
         self._fillers, self._saved, saved = [], [], 0
-        if words:
+        if words or self.anywhere == _NAMED:
             for m in _HINT_FILLER.finditer(text, self._lo, self._hi):
                 saved += len(m.group(0)) - 1
                 self._fillers.append(m.end())
@@ -1201,6 +1223,8 @@ def unhinted_runs(text: str) -> List[Tuple[int, int]]:
 # a path or a name with a date. "0x" and 64 hex digits goes too, also beside a word for a hash: a
 # private key looks the same.
 _COMMAND = "command"  # a value of ``anywhere``
+_FIELDS = "fields"  # one more: the strings of a record, each of them read before
+_NAMED = "named"  # and another: the name that text stands under, or beside, says it is a secret
 # Ids that say what they are, alone or in a longer run ("pod-<uuid>"): a UUID, a git commit, an
 # address and an id of the Claude API.
 _PUBLIC_ID = re.compile(
@@ -1658,17 +1682,36 @@ def _placeholder(kind: str, value: str) -> str:
     return f"[redacted {kind} hmac:{digest}]"
 
 
-def redact(text: str, skip_hex: bool = False, skip_shapes: bool = False) -> str:
+def names_secret(name: str) -> bool:
+    """Whether a word of ``name`` says that a random-looking run beside it may be a secret."""
+    return _HINT.search(f"{name}:") is not None
+
+
+def redact(
+    text: str, skip_hex: bool = False, skip_shapes: bool = False, named: bool = False
+) -> str:
     """``text`` with every secret-shaped run replaced by its placeholder. ``skip_hex=True`` skips
     only the prefix-free ``hex`` shape, and is used only for a whole-hex value under a metadata key that
     names a digest or an id (a content hash for dedup); every other rule still applies.
     ``skip_shapes=True`` skips the broad prefix-free shapes (token, hex, quoted) and nothing else; it is
-    used only for one identifier in an identity metadata field (``_redact_metadata``)."""
+    used only for one identifier in an identity metadata field (``_redact_metadata``).
+    ``named=True`` says that the name ``text`` stands under holds such a word (``names_secret``)."""
+    return _tallied(text, skip_hex, skip_shapes, _NAMED if named else False)
+
+
+def redact_fields(text: str) -> str:
+    """The JSON of a record whose strings were read one by one, less what only a name or a field
+    beside a string gives away. The shapes and the configured patterns know a value by itself, so
+    they are left out: a pattern could match what stands for a long string here, and take all of it."""
+    return _tallied(text, False, True, _FIELDS)
+
+
+def _tallied(text: str, skip_hex: bool, skip_shapes: bool, anywhere: Union[bool, str]) -> str:
     trial = _TRIAL.get()
     if trial is None:
-        return _redact(text, skip_hex, skip_shapes)
+        return _redact(text, skip_hex, skip_shapes, None, anywhere)
     tally: Counter[str] = collections.Counter()
-    clean = _redact(text, skip_hex, skip_shapes, tally)
+    clean = _redact(text, skip_hex, skip_shapes, tally, anywhere)
     trial.hidden.update(+tally)  # below zero: a placeholder the text already held went away
     return clean
 
@@ -1919,7 +1962,7 @@ def _redact_as_it_is(
     anywhere: Union[bool, str],
 ) -> str:
     passes, settings = _state()
-    command = anywhere == _COMMAND
+    command, fields = anywhere == _COMMAND, anywhere == _FIELDS
     anywhere = settings.shapes_anywhere or anywhere
     if not text:
         return text
@@ -1939,7 +1982,9 @@ def _redact_as_it_is(
 
         def replace(m: re.Match, scan=scan) -> str:
             kind = _kind_at(scan, m)
-            return m.group(0) if kind is None else _placeholder(kind, m.group(0))
+            if kind is None or (fields and kind == "custom"):
+                return m.group(0)
+            return _placeholder(kind, m.group(0))
 
         clean = done("custom", scan.combined.sub(replace, clean))
     for rule, rewrite in (
@@ -3020,7 +3065,9 @@ _NOT_A_VALUE = re.compile(
     r"(?:\$[A-Z_][A-Z0-9_]{0,80}|\$\{[^{}\n]{1,200}\}|\$\{\{[^{}\n]{1,200}\}\}"
     r"|\$\([^()\n]{1,200}\)"
     r"|%\([A-Za-z_][A-Za-z0-9_]{0,80}\)s|\{\{[^{}\n]{1,200}\}\}|<[^<>\n]{1,100}>"
-    r"|" + _PLACEHOLDER + r"(?:\.{3}|\u2026)?"  # with the mark of a text that was cut after it
+    # With the marks of a text that was cut after it, once or more: a preview that was copied and
+    # then cut inside its dots holds four of them, or five.
+    r"|" + _PLACEHOLDER + r"[.\u2026]{0,64}"
     r"|\[(?:REDACTED|redacted)\]|\[REDACTED-[A-Z0-9\-]{1,40}\]\**"
     r"|\*{1,64}|[xX]{3,64}|\.{3,8}|\u2026"
     r"|(?i:changeme|example|redacted|none|null|nil|true|false|undefined|placeholder|dummy"
@@ -3033,7 +3080,7 @@ _LEADING_REFERENCE = re.compile(
     r"\$\{[^{}\n]{1,200}\}|\$\{\{[^{}\n]{1,200}\}\}|\$\([^()\n]{1,200}\)|\{\{[^{}\n]{1,200}\}\}"
     r"|<[^<>\n]{1,100}>|" + _PLACEHOLDER + r"|\[(?:REDACTED|redacted)\]"
 )
-_CUT_MARKS = ("...", "\u2026")
+_CUT_MARKS = re.compile(r"[.\u2026]{1,64}")
 _DOTTED_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
 
 ASSIGNMENT_PLACEHOLDER = "[redacted assignment]"
@@ -3689,7 +3736,11 @@ def _value_span(text: str, key: re.Match, anchors: "_Anchors", runs: "_LooseRuns
         lead = _LEADING_REFERENCE.match(text, at)
         if lead:
             rest = _BARE_TIGHT.match(text, lead.end())
-            if not rest or rest.group(0) in _CUT_MARKS or _SHELL_OPERATOR.match(text, lead.end()):
+            if (
+                not rest
+                or _CUT_MARKS.fullmatch(rest.group(0))
+                or _SHELL_OPERATOR.match(text, lead.end())
+            ):
                 # The value ends with the reference: same terminators as below, a shell operator, or
                 # the mark of a text that was cut there.
                 return _reference_default(text, *lead.span())

@@ -41,6 +41,7 @@ added to pyproject — uses stdlib urllib.
 import contextlib
 import json
 import os
+import re
 import time
 import urllib.parse
 from typing import Optional
@@ -61,6 +62,7 @@ from .palace import (
     purge_file_closets,
     upsert_closet_lines,
 )
+from .redact import naming_the_cause
 from .redact_gates import check_output, output_excerpt, output_value
 from .search_util import palace_wing_aliases
 from .secret_env import read_secret_env
@@ -150,6 +152,11 @@ class LLMConfig:
         )
 
 
+def _file_name(source: str) -> str:
+    """The name of a drawer's source without its folders, of a Windows path too."""
+    return re.split(r"[/\\]", source or "")[-1]
+
+
 def _call_llm(cfg: LLMConfig, source_file: str, wing: str, room: str, content: str):
     """Request a closet object via OpenAI-compatible /chat/completions.
 
@@ -167,7 +174,7 @@ def _call_llm(cfg: LLMConfig, source_file: str, wing: str, room: str, content: s
         lang_instruction = ""
 
     # Secrets are hidden before the text is cut and the prompt is built, for every endpoint.
-    shown = output_value({"source_file": source_file, "wing": wing, "room": room})
+    shown = output_value({"source_file": _file_name(source_file), "wing": wing, "room": room})
     prompt = PROMPT_TEMPLATE.format(
         source_file=shown["source_file"][:100],
         wing=shown["wing"],
@@ -362,7 +369,7 @@ def _regenerate_closets_owned(
         w = meta.get("wing", "")
         r = meta.get("room", "")
         entities = meta.get("entities", "")
-        name = output_value({"source_file": os.path.basename(source)})["source_file"]
+        name = output_value({"source_file": _file_name(source)})["source_file"]
 
         if dry_run:
             print(f"  [{i}/{len(sources)}] {name} ({len(content)} chars)")
@@ -468,6 +475,7 @@ if __name__ == "__main__":
         model=args.model,
         accept_external=True if args.accept_external_llm else None,
     )
-    regenerate_closets(
-        args.palace, wing=args.wing, sample=args.sample, dry_run=args.dry_run, cfg=cfg
-    )
+    with naming_the_cause():
+        regenerate_closets(
+            args.palace, wing=args.wing, sample=args.sample, dry_run=args.dry_run, cfg=cfg
+        )

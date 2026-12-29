@@ -61,7 +61,7 @@ import inspect
 import json
 import re
 import threading
-from typing import Any, Callable, Iterator, Optional, Tuple
+from typing import Any, Callable, Iterator, NamedTuple, Optional, Tuple
 
 from . import redact as _redact
 from ._env import env_flag, env_str
@@ -428,29 +428,40 @@ def _lookup_string(key: str, value: str) -> str:
 # is empty, a reference or a placeholder, or another rule already replaced it whole (which keeps
 # its kind). A PIN name takes 4 or more digits only, as in text. The items of a list under such a
 # key go the same way. Lookup keys keep their own rule; none of them names a secret.
-def _key_rules(key: str) -> Tuple[bool, bool, bool]:
-    """What a key's name says of the strings under it: whether it names an id or a digest, a
-    secret, a PIN. Worked out once for all the items of a list under the key: reading a long name
-    again for each item cost its length times their number."""
-    id_field = bool(_redact._ID_FIELD.search(key))
+class _KeyRules(NamedTuple):
+    """What a key's name says of the strings under it."""
+
+    digest: bool  # it names an id or a digest
+    secret: bool
+    pin: bool
+    word: bool  # a word of it stands beside secrets, so a random-looking run under it is one
+
+
+def _key_rules(key: str) -> _KeyRules:
+    """Worked out once for all the items of a list under the key: reading a long name again for each
+    item cost its length times their number."""
     if not key:
-        return id_field, False, False
+        return _KeyRules(False, False, False, False)
     words = _redact._FIELD_NAME_SEP.sub("_", key).strip("_")
-    return id_field, bool(_redact._SECRET_NAME.search(words)), bool(_redact._PIN_NAME.search(words))
+    return _KeyRules(
+        bool(_redact._ID_FIELD.search(key)),
+        bool(_redact._SECRET_NAME.search(words)),
+        bool(_redact._PIN_NAME.search(words)),
+        _redact.names_secret(key),
+    )
 
 
-def _secret_key_value(rules: Tuple[bool, bool, bool], value: str, out: str) -> bool:
+def _secret_key_value(rules: _KeyRules, value: str, out: str) -> bool:
     if not value.strip():
         return False
-    _, secret, pin = rules
-    if secret:
+    if rules.secret:
         out = out.strip()
         # A reference is kept, unless it holds a default: "${PG_PW:-x}" stores x as the password.
         return (
             not _redact._placeholder_value(out)
             or _redact._reference_default(out, 0, len(out)) is not None
         )
-    return bool(pin and _redact._PIN_DIGITS.fullmatch(value.strip()))
+    return bool(rules.pin and _redact._PIN_DIGITS.fullmatch(value.strip()))
 
 
 def _key_names(value: dict) -> dict:
@@ -478,10 +489,18 @@ def _key_names(value: dict) -> dict:
     return names
 
 
-def _keyed(key, value, rules: Optional[Tuple[bool, bool, bool]] = None, spans: bool = False):
+_LONGEST_NAME = 200  # of a string that can say what the one beside it is
+
+
+def _says_secret(name) -> bool:
+    return isinstance(name, str) and len(name) <= _LONGEST_NAME and _redact.names_secret(name)
+
+
+def _keyed(key, value, rules: Optional[_KeyRules] = None, spans: bool = False, named: bool = False):
     """``value`` found under ``key``, redacted by that key's rule, at any depth. ``rules`` is
     ``_key_rules(key)`` when the caller has it already. ``spans`` hides ``<private>`` spans first,
-    in what is no lookup value."""
+    in what is no lookup value. ``named`` says that a key above, or the string beside ``value``,
+    has a word for a secret: a run in it that looks random is taken then, as one is in text."""
     if isinstance(value, str):
         if key in LOOKUP_KEYS:
             return _lookup_string(key, value)
@@ -490,11 +509,26 @@ def _keyed(key, value, rules: Optional[Tuple[bool, bool, bool]] = None, spans: b
         if rules is None:
             rules = _key_rules(key)
         # A digest or an id by name keeps its hex (a content hash for dedup).
-        skip_hex = bool(rules[0] and _redact._WHOLE_HEX.fullmatch(value))
-        out = _redact.redact(value, skip_hex=skip_hex)
-        return _redact.ASSIGNMENT_PLACEHOLDER if _secret_key_value(rules, value, out) else out
+        hexes = _redact._WHOLE_HEX.fullmatch(value) is not None
+        skip_hex = rules.digest and hexes
+        named = (named or rules.word) and not (hexes and _redact._hex_name_says(key))
+        # Under "password" all of it goes, as in text, so no run in it is looked for before that.
+        out = _redact.redact(value, skip_hex=skip_hex, named=named and not rules.secret)
+        if _secret_key_value(rules, value, out):
+            return _redact.ASSIGNMENT_PLACEHOLDER
+        if named and rules.secret:  # a reference, or a command that gives the value
+            return _redact.redact(out, skip_hex=skip_hex, named=True)
+        return out
     if isinstance(value, dict):
-        out = {k: _keyed(k if isinstance(k, str) else "", v, spans=spans) for k, v in value.items()}
+        named = named or (rules or _key_rules(key)).word
+        out = {}
+        for k, v in value.items():
+            name = k if isinstance(k, str) else ""
+            # {"key": "API_SECRET", "value": "…"}: what the other fields say, "value" is.
+            beside = name.lower() == "value" and any(
+                _says_secret(other) for at, other in value.items() if at != k
+            )
+            out[k] = _keyed(name, v, spans=spans, named=named or beside)
         names = _key_names(value)
         if names:
             return {names.get(k, k): v for k, v in out.items()}
@@ -503,7 +537,11 @@ def _keyed(key, value, rules: Optional[Tuple[bool, bool, bool]] = None, spans: b
         # Items of a list keep the key they sit under ("ids": [...] is a list of identifiers).
         if rules is None:
             rules = _key_rules(key)
-        out = [_keyed(key, v, rules, spans) for v in value]
+        out, beside = [], False
+        for v in value:
+            out.append(_keyed(key, v, rules, spans, named or beside))
+            # ["API_SECRET", "…"]: a name says what the next item is, a sentence does not.
+            beside = _says_secret(v) and _ONE_IDENTIFIER.fullmatch(v) is not None
         if all(a is b for a, b in zip(out, value)):
             return value
         # A changed tuple comes back as a plain one: a subclass may not rebuild from one iterable.
@@ -511,14 +549,129 @@ def _keyed(key, value, rules: Optional[Tuple[bool, bool, bool]] = None, spans: b
     return value
 
 
+# ── Fields that say what the one beside them is ──────────────────────────
+
+# Some rules need more than one string: {"name": "DB_PASSWORD", "value": "…"}, a list of arguments
+# (["--password", "…"]), a header, a Kubernetes Secret, a recovery phrase of one word to an item.
+# They read text. So after each string was read alone, a record is written as JSON, one string to a
+# line, and read as text; what that hides is hidden in the record. The shapes are left out of it:
+# they go by the words on a line, which _keyed looks for in the names around a value.
+# A string of more characters, or with a line break, is there as a stand-in, which goes whole like any
+# value. Of a header only a part goes, so it is read as it is, up to what a browser sends.
+_SHEET_LONGEST, _SHEET_LONGEST_HEADER = 200, 8_000
+_SHEET_HEADER = re.compile(r"(?i)authorization|cookie")
+_SHEET_BREAK = re.compile(r"[\n\r]")
+# A placeholder that took a value with no quotes around it (a list of numbers).
+_SHEET_BARE = re.compile(rf'(?m)^( *(?:"(?:[^"\\]|\\.)*": )?)({_redact._PLACEHOLDER})(?=,?$)')
+
+
+_sheet_text = json.JSONEncoder(ensure_ascii=False, indent=1).encode
+
+
+class _Pairs(list):
+    """An object of a sheet that was read back: its members in order, two of one name too."""
+
+
+def _on_sheet(value, stand_ins: dict, longest: int = _SHEET_LONGEST):
+    """``value`` as its sheet holds it. A record in a list has a sheet of its own, so no name in it
+    speaks for the next one."""
+    if isinstance(value, str):
+        if len(value) <= longest and not _SHEET_BREAK.search(value):
+            return value
+        return stand_ins.setdefault(value, f"text-{len(stand_ins) + 1}")
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            name = k if isinstance(k, str) else str(k)
+            header = isinstance(v, str) and _SHEET_HEADER.search(name)
+            out[name] = _on_sheet(v, stand_ins, _SHEET_LONGEST_HEADER if header else _SHEET_LONGEST)
+            if isinstance(v, str) and v.startswith("-"):
+                # A flag takes what comes after it, which is the next name here and not its value.
+                out[name] = stand_ins.setdefault(v, v.lstrip("-"))
+        return out
+    if isinstance(value, (list, tuple)):
+        return [None if isinstance(v, dict) else _on_sheet(v, stand_ins) for v in value]
+    return value if value is None or isinstance(value, (bool, int, float)) else None
+
+
+def _read_together(value):
+    """``value``, whose strings were read one by one, less those that the fields beside them give
+    away; the same object when there is none."""
+    if not isinstance(value, (dict, list, tuple)) or not value:
+        return value
+    stand_ins: dict = {}
+    sheet = _sheet_text(_on_sheet(value, stand_ins))
+    clean = _redact.redact_fields(sheet)
+    if clean == sheet:
+        return _each_within(value)
+    try:
+        read = json.loads(_SHEET_BARE.sub(r'\1"\2"', clean), object_pairs_hook=_Pairs)
+    except ValueError:
+        read = None  # a quote or a bracket went with a value, as after a string that ends in ":"
+
+    def gone(text: str) -> bool:
+        forms = {_sheet_text(text), _sheet_text(stand_ins.get(text, text))}
+        return any(clean.count(form) < sheet.count(form) for form in forms)
+
+    def merged(key, was, now):
+        if isinstance(was, str):
+            if key in LOOKUP_KEYS or not was.strip():
+                return was
+            if not isinstance(now, str):
+                return _redact.ASSIGNMENT_PLACEHOLDER if gone(was) else was
+            return was if now in (was, stand_ins.get(was)) else now
+        if isinstance(was, (dict, list, tuple)) and isinstance(now, str):
+            return now  # one placeholder for all of a list
+        if isinstance(was, dict):
+            same = isinstance(now, _Pairs) and len(now) == len(was)
+            items = [n for _, n in now] if same else [None] * len(was)
+            out = {
+                k: merged(k if isinstance(k, str) else "", v, n)
+                for (k, v), n in zip(was.items(), items)
+            }
+            return was if all(out[k] is was[k] for k in was) else out
+        if isinstance(was, (list, tuple)):
+            same = isinstance(now, list) and len(now) == len(was)
+            out = [
+                _read_together(v) if isinstance(v, dict) else merged(key, v, n)
+                for v, n in zip(was, now if same else [None] * len(was))
+            ]
+            if all(a is b for a, b in zip(out, was)):
+                return was
+            return tuple(out) if isinstance(was, tuple) else out
+        return was
+
+    out = merged("", value, read)
+    return _each_within(out, _read_together) if read is None else out
+
+
+def _each_within(value, read=None):
+    """:func:`_read_together` for each record in a list of ``value``, or for all that is in it."""
+    read = read or _each_within
+    if isinstance(value, dict):
+        out = {k: read(v) for k, v in value.items()}
+        return value if all(out[k] is value[k] for k in value) else out
+    if isinstance(value, (list, tuple)):
+        out = [_read_together(v) if isinstance(v, dict) else read(v) for v in value]
+        if all(a is b for a, b in zip(out, value)):
+            return value
+        return tuple(out) if isinstance(value, tuple) else out
+    return value
+
+
+def _structured(value, spans: bool = False):
+    return _read_together(_keyed("", value, spans=spans))
+
+
 @_fail_closed
 def redact_value(value):
     """``value`` with its strings redacted at any depth, each by the rule of the key it sits
-    under (``LOOKUP_KEYS``); the same object when nothing changed."""
+    under (``LOOKUP_KEYS``) and by what the fields beside it say; the same object when nothing
+    changed."""
     if not enabled():
         return value
     _redact.patterns()
-    return _keyed("", value)
+    return _structured(value)
 
 
 @_fail_closed
@@ -536,13 +689,13 @@ def redact_tool_arguments(tool_name: str, arguments):
         return arguments
     with _redact.reading() if tool_name in READ_TOOLS else contextlib.nullcontext():
         _redact.patterns()
-        return _keyed("", arguments, spans=tool_name in HIDES_PRIVATE_SPANS)
+        return _structured(arguments, spans=tool_name in HIDES_PRIVATE_SPANS)
 
 
 def _redact_metadata(meta):
     if not isinstance(meta, dict):
         return meta
-    return _keyed("", meta)
+    return _structured(meta)
 
 
 @_fail_closed
@@ -633,7 +786,7 @@ def output_value(value):
         return value
     with _redact.reading():
         _redact.patterns()
-        out = _keyed("", value)
+        out = _structured(value)
     if out is value or out == value:
         return value
     _count_hidden(value, out)

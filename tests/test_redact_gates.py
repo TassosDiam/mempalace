@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 
 import pytest
@@ -418,6 +419,251 @@ def test_a_reference_or_a_key_that_names_no_secret_keeps_its_value(value):
     from mempalace.redact_gates import redact_value
 
     assert redact_value(value) is value
+
+
+# ── Values that only the field beside them names ─────────────────────────
+
+_RANDOM = "q7" + "RtW2xZ9b" * 2 + "Lm4Kp8Vc3N"  # a key's shape, with nothing in it that says so
+_B64 = "Y2ZnIGh1bnRlcjI" + "gb3R0ZXI="
+_PHRASE = "legal winner thank year wave sausage worth useful orbit brisk zebra yellow".split()
+_BYTES = [(7 * i + 11) % 256 for i in range(64)]
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ({"name": "DB_PASSWORD", "value": WEAK}, {"name": "DB_PASSWORD", "value": A}),
+        ({"value": WEAK, "name": "DB_PASSWORD"}, {"value": A, "name": "DB_PASSWORD"}),
+        (
+            {"env": [{"name": "LANG", "value": "C"}, {"name": "API Key", "value": WEAK}]},
+            {"env": [{"name": "LANG", "value": "C"}, {"name": "API Key", "value": A}]},
+        ),
+        # A vault's hidden field, and the notes of its item.
+        (
+            {"name": "Recovery", "value": WEAK, "type": 1},
+            {"name": "Recovery", "value": A, "type": 1},
+        ),
+        ({"object": "item", "notes": WEAK}, {"object": "item", "notes": A}),
+        (["mysql", "--password", WEAK, "shop"], ["mysql", "--password", A, "shop"]),
+        (("run", 3, "--token", WEAK), ("run", 3, "--token", A)),
+        (
+            {"kind": "Secret", "metadata": {"name": "db"}, "data": {"cfg": _B64}},
+            {"kind": "Secret", "metadata": {"name": "db"}, "data": {"cfg": A}},
+        ),
+        ({"Authorization": "Basic YTpiMTIz"}, {"Authorization": "Basic " + A}),
+        ({"Cookie": "sid=ab12; theme=dark"}, {"Cookie": f"sid={A}; theme={A}"}),
+        ({"cookie": f"a=b7; sid={'ab1-' * 300}; Path=/"}, {"cookie": f"a={A}; sid={A}; Path=/"}),
+        # The value has line breaks, or is too long to be read again beside its name.
+        ({"name": "DB_PASSWORD", "value": "a\nb"}, {"name": "DB_PASSWORD", "value": A}),
+        ({"name": "DB_PASSWORD", "value": "a b" * 3000}, {"name": "DB_PASSWORD", "value": A}),
+        (
+            {"kind": "Secret", "stringData": {"cfg": "[db]\nname = shop"}},
+            {"kind": "Secret", "stringData": {"cfg": A}},
+        ),
+        # A record in a list of a record that has one of its own.
+        (
+            {"object": "item", "notes": WEAK, "fields": [{"name": "API Key", "value": "kettle9"}]},
+            {"object": "item", "notes": A, "fields": [{"name": "API Key", "value": A}]},
+        ),
+        (
+            {"note": "--token", "args": ["--token", WEAK]},
+            {"note": "--token", "args": ["--token", A]},
+        ),
+    ],
+)
+def test_a_value_that_the_field_beside_it_names_is_hidden(value, expected):
+    from mempalace.redact_gates import output_value, redact_metadatas, redact_value
+
+    before = repr(value)
+    for gate in (redact_value, output_value, lambda v: redact_metadatas([{"m": v}])[0]["m"]):
+        out = gate(value)
+        assert out == expected
+        assert gate(out) == out
+    assert repr(value) == before
+
+
+def test_a_configured_pattern_reads_a_text_and_not_what_stands_for_it(tmp_path, monkeypatch):
+    # A long text has a stand-in beside the other fields. A pattern that took that took the text.
+    from mempalace.redact_gates import redact_value
+
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(tmp_path))
+    patterns = [r"[a-z]+-\d+", r"text"]
+    (tmp_path / "config.json").write_text(json.dumps({"secret_patterns": patterns[:1]}))
+    given = {"content": "the lantern was moved " * 20, "name": "DB_PASSWORD", "value": "a b " * 99}
+    assert redact_value(given) == {**given, "value": A}
+    given["content"] += "to shop-12"
+    assert redact_value(given)["content"] == given["content"].replace(
+        "shop-12", "[redacted custom]"
+    )
+    (tmp_path / "config.json").write_text(json.dumps({"secret_patterns": patterns[1:]}))
+    assert redact_value({"content": "a \n b"}) == {"content": "a \n b"}
+
+
+def test_a_header_keeps_what_is_no_secret_when_its_value_ends_as_a_label_does():
+    from mempalace.redact_gates import redact_value
+
+    assert redact_value({"Authorization": "Basic YTpiMTIzNA=="}) == {"Authorization": f"Basic {A}"}
+
+
+def test_the_arguments_of_a_tool_are_read_with_the_fields_beside_them():
+    from mempalace.redact_gates import redact_tool_arguments
+
+    given = {"metadata": {"name": "DB_PASSWORD", "value": WEAK}, "event_type": "task.reply"}
+    out = redact_tool_arguments("mempalace_event_append", given)
+    assert out == {**given, "metadata": {"name": "DB_PASSWORD", "value": A}}
+
+
+def test_a_recovery_phrase_and_a_key_pair_in_a_list_are_hidden():
+    from mempalace.redact_gates import redact_value
+
+    out = redact_value({"words": ["mine:", *_PHRASE, "the"], "pair": _BYTES, "n": 3})
+    assert [w for w in _PHRASE if w in repr(out)] == []
+    assert out["words"][0] == "mine:" and out["words"][-1] == "the"
+    assert "[redacted keypair " in str(out["pair"]) and str(_BYTES[5]) + ", " not in str(
+        out["pair"]
+    )
+    assert out["n"] == 3
+    assert redact_value(out) == out
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda v: {"secrets": {"prod": v}},
+        lambda v: {"api_keys": [{"owner": "ops", "v": v}]},
+        lambda v: {"session": v},
+        lambda v: {"key": "API_SECRET", "value": v},
+        lambda v: {"Name": "stripe token", "Value": v},
+        lambda v: {"key": "API_SECRET", "value": {"prod": [v]}},
+        lambda v: ["API_SECRET", v],
+        lambda v: {"secrets": f"prod {v}, dev {v[::-1]}"},
+        lambda v: {"key": "dbpw", "value": v},  # a name that no list knows
+        lambda v: {"session": f"{'/' * 300} {v}"},  # filler counts as one character
+    ],
+)
+def test_a_random_run_goes_when_a_name_around_it_says_secret(make):
+    from mempalace.redact_gates import redact_value
+
+    out = redact_value(make(_RANDOM))
+    assert _RANDOM not in repr(out) and _RANDOM[::-1] not in repr(out)
+    assert redact_value(out) == out
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"name": "Color", "value": "blue"},
+        {"name": "DB_PASSWORD", "value": "${DB_PASSWORD}"},
+        {"name": "DB_PASSWORD", "value": None},
+        {"name": "DB_PASSWORD", "value": 1234},
+        {"name": "DB_PASSWORD", "value": " "},
+        {"name": "DB_PASSWORD", "other": {"value": WEAK}},
+        # Each entry of a list is read alone: the name in one says nothing of the next.
+        [{"name": "DB_PASSWORD"}, {"value": WEAK}],
+        [{"body": "kubectl get secrets"}, {"data": {"state": "ready"}}],
+        ["--password", "--verbose", WEAK],
+        ["--no-token", WEAK],
+        {"object": "list", "notes": WEAK},
+        {"kind": "ConfigMap", "data": {"cfg": "blue"}},
+        {"password": True, "token": None, "pin": 4821},
+        # With a word for a secret around it: no key's shape, a name, a path, or a digest by name.
+        {"session": {"id": _UUID, "commit": "3f2a" * 10, "branch": "fix/session-token-2026"}},
+        {"tokens": {"input": 4000, "model": "claude-opus-4-1-20250805"}},
+        {"auth": {"content_hash": "9f86d081" * 8, "txHash": "9f86d081" * 8}},
+        {"credentials": {"commit": hashlib.sha256(b"a lantern").hexdigest()}},
+        {"session": f"{'the lantern ' * 30}{_RANDOM}"},  # too far from the name
+        {"password": f"{A}...."},  # a preview that was cut in its dots
+        {"password": " "},
+        {"password": " ", "note": "--token", "args": ["--token", "--verbose"]},
+        {"repo": "auth-service", "build": _RANDOM},
+        ["the api key was rotated by the ops team", _RANDOM],
+        {"words": _PHRASE[:8], "sizes": _BYTES[:40], "zeros": [0] * 64},
+    ],
+)
+def test_a_value_that_no_field_beside_it_names_stays(value):
+    from mempalace.redact_gates import redact_value
+
+    assert redact_value(value) is value
+
+
+@pytest.mark.parametrize("key", ["password", "api_key", "db_secret"])
+def test_a_value_under_the_name_of_a_secret_goes_as_it_does_in_text(key):
+    # Whole, with the placeholder of an assignment, also when a name further out says secret too.
+    from mempalace.redact_gates import redact_value
+
+    for value in (_RANDOM, WEAK, f"the old one was {_RANDOM}"):
+        assert redact_value({"secrets": {key: value}}) == {"secrets": {key: A}}
+        assert json.loads(redact(json.dumps({key: value}))) == {key: A}
+    # What gives the value stays, and a random run in it is no part of that.
+    assert redact_value({key: "$(pass show db)"}) == {key: "$(pass show db)"}
+    assert _RANDOM not in redact_value({key: f"$(unlock {_RANDOM})"})[key]
+
+
+def test_a_lookup_value_stays_whatever_stands_beside_it():
+    from mempalace.redact_gates import redact_value
+
+    value = {"secrets": {"session_id": _RANDOM, "source_file": f"/srv/{_RANDOM}/a.md"}}
+    assert redact_value(value) is value
+    value = {"object": "item", "notes": WEAK, "wing": "ops", "ids": ["--password", _RANDOM]}
+    assert redact_value(value) == {**value, "notes": A}
+
+
+@pytest.mark.parametrize(
+    "beside",
+    """password:|token =|API key: |--password|--password=|--token|-p|mysql -p|Bearer|Authorization:
+    export X=|IDENTIFIED BY|say "password:|C:\\|'|"|{|[|the end\\""".replace("\n    ", "|").split(
+        "|"
+    ),
+)
+def test_no_string_shields_a_value_that_a_field_names(beside):
+    # In text one opens a value, takes the next word or closes a quote.
+    from mempalace.redact_gates import redact_value
+
+    records = (
+        {"name": "DB_PASSWORD", "value": WEAK},
+        {"object": "item", "notes": WEAK},
+        {"args": ["mysql", "--password", WEAK, "shop"]},
+        {"env": {"name": "API Key", "value": WEAK}},
+        {"env": [{"name": "API Key", "value": WEAK}]},
+        {"name": "DB_PASSWORD", "value": f"{WEAK}\nblue"},
+    )
+    for record in records:
+        for more in ({"ask": beside}, {"ask": [beside, beside]}, {"ask": beside, "n": 3}):
+            for value in ({**more, **record}, {**record, **more}):
+                out = redact_value(value)
+                assert WEAK not in repr(out), value
+                assert out["ask"] == value["ask"] and redact_value(out) == out
+
+
+def test_a_string_that_ends_as_a_label_does_not_shield_the_rest_of_its_record():
+    # In text the quote that closes "password:" reads as the one that opens its value.
+    from mempalace.redact_gates import redact_value
+
+    env = {"name": "API Key:", "value": WEAK}
+    out = redact_value({"ask": "password:", "next": "blue", "pair": _BYTES, "env": env})
+    assert out == {
+        "ask": "password:",
+        "next": "blue",
+        "pair": out["pair"],
+        "env": {"name": "API Key:", "value": A},
+    }
+    assert "[redacted keypair " in str(out["pair"])
+
+
+def test_a_record_that_no_longer_reads_as_json_loses_what_was_hidden_in_it(monkeypatch):
+    from mempalace import redact_gates
+
+    real = redact_gates._redact.redact_fields
+
+    def eats_quotes(text):
+        clean = real(text)
+        return clean.replace(f'"{A}"', A[:-1]) if '"value"' in text else clean
+
+    monkeypatch.setattr(redact_gates._redact, "redact_fields", eats_quotes)
+    value = {"name": "DB_PASSWORD", "value": WEAK, "note": "blue", "n": 1, "pair": _BYTES}
+    out = redact_gates.redact_value(value)
+    assert out == {**value, "value": A, "pair": out["pair"]}
+    assert "[redacted keypair " in str(out["pair"])
 
 
 @pytest.mark.parametrize(

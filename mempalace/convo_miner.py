@@ -68,7 +68,8 @@ from .palace import (
 )
 from .privacy import PRIVATE_MARKER, redact_private_spans, redact_private_text
 from .project_config import MEMPALACE_PROJECT_FILES
-from .redact_gates import print_off_notice
+from .redact import SecretPatternsUnavailable, error_text
+from .redact_gates import output_value, print_off_notice
 from .source_identity import identity_metadata, source_directory_identity
 from .timeutil import parse_timestamp, utc_now_iso
 
@@ -1115,6 +1116,15 @@ def _is_unchanged_since_last_mine(source_file: str, mined_fingerprints: dict) ->
         return False
 
 
+def _kept_wing_note(wing: str) -> str:
+    """What is printed of the wing that a transcript is already filed in: stored text, which can be
+    older than the gates."""
+    try:
+        return f" -> {output_value({'wing': wing})['wing']}"
+    except SecretPatternsUnavailable:
+        return " -> the wing it is in"  # the gates are off, so the mine goes on
+
+
 def _target_wing(
     collection,
     source_file: str,
@@ -1277,7 +1287,7 @@ def _compute_hallways_for_wing_safe(wing, collection, drawers_filed, config=None
         # One line per mine: the wing, the cap setting and the rebuild command.
         print(f"  {exc}")
     except Exception as exc:
-        print(f"  (hallways skipped: {exc})")
+        print(f"  (hallways skipped: {error_text(exc)})")
 
 
 def _normalize_convo_conversations(
@@ -1313,7 +1323,9 @@ def _normalize_convo_conversations(
         # No verified snapshot was read. Keep retrying, including size-limit
         # failures: a later pass can succeed after permissions or limits change
         # even when the source metadata has not changed. Never mark it as filed.
-        logger.warning("Skipping %s: %s; source remains eligible for retry", filepath, exc)
+        logger.warning(
+            "Skipping %s: %s; source remains eligible for retry", filepath, error_text(exc)
+        )
         return None
     except ValueError:
         if not dry_run:
@@ -1551,7 +1563,9 @@ def _mine_convos_impl(
             except OSError as exc:
                 # Unreadable since the scan. Same contract as a failed read:
                 # warn, keep it eligible for retry, never count it as filed.
-                logger.warning("Skipping %s: %s; source remains eligible for retry", filepath, exc)
+                logger.warning(
+                    "Skipping %s: %s; source remains eligible for retry", filepath, error_text(exc)
+                )
                 continue
 
             # Not registered as read either: the path of the file names the project.
@@ -1562,7 +1576,7 @@ def _mine_convos_impl(
             file_wing = _target_wing(
                 collection, source_file, wing, extract_mode, filed_wings, requests_ran
             )
-            wing_note = f" -> {file_wing}" if file_wing != wing else ""
+            wing_note = _kept_wing_note(file_wing) if file_wing != wing else ""
             source_metadata: dict = {}
             with recording_transforms(
                 spellcheck=spellcheck, redact_private=redact_private, capture=capture
@@ -1668,7 +1682,10 @@ def _mine_convos_impl(
             raise
         except Exception as exc:
             files_failed.append(source_file)
-            print(f"  ! [error] {filepath.name}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            print(
+                f"  ! [error] {filepath.name}: {type(exc).__name__}: {error_text(exc)}",
+                file=sys.stderr,
+            )
             continue
 
     if not dry_run:
