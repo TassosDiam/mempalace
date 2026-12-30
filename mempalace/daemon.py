@@ -1315,8 +1315,11 @@ class DaemonClient:
         except json.JSONDecodeError as exc:
             # A 2xx response with a non-JSON body (empty 200, truncated write,
             # proxy HTML) shouldn't surface as a bare JSONDecodeError to callers
-            # that only know how to handle DaemonError.
-            raise DaemonError(f"daemon returned non-JSON response: {raw[:200]!r}") from exc
+            # that only know how to handle DaemonError. Its start is not quoted: it can
+            # hold stored text, and a cut leaves half a secret, which no rule knows.
+            raise DaemonError(
+                f"daemon returned non-JSON response of {len(raw)} characters"
+            ) from exc
 
     def _verified_connection(self, timeout: float) -> http.client.HTTPConnection:
         """An open connection to the daemon, after it proved it holds this run's key."""

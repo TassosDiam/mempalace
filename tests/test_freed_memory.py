@@ -1,5 +1,6 @@
 """Memory that a process frees must not reach an index file of a palace it writes later."""
 
+import ast
 import contextlib
 import ctypes
 import os
@@ -73,14 +74,20 @@ def free_old_text(size):
 if WAY != "off":
     assert _freed_memory.overwrite_freed_memory()
 index = next(p for p in write("first") if p.name == "data_level0.bin").stat().st_size
-held = 0
-for n in range(8):
+for n in range(1, PALACES + 1):
     paused = _freed_memory.paused_for(["a", "b"]) if WAY == "paused" else contextlib.nullcontext()
     with paused:
         free_old_text(index)
-    held += any(b"palimpsest" in p.read_bytes() for p in write(f"palace{n}"))
-print(held)
+    if any(b"palimpsest" in p.read_bytes() for p in write(f"palace{n}")):
+        print(f"old text in palace {n}")
+        break
+else:
+    print("none")
 """
+
+# Without the setting the first palaces of a process are often clean, up to nine on a busy machine,
+# and then nearly each of the next ten holds old text. So the other two ways write that many too.
+_PALACES = {"off": 60, "on": 20, "paused": 20}
 
 
 @needs_glibc
@@ -88,11 +95,12 @@ print(held)
 def test_an_index_file_holds_no_old_text_of_the_process(tmp_path, way):
     """``paused``: the text was freed while a model ran, so it was not overwritten at that time."""
     # One arena, so that the threads of ChromaDB get the blocks that this one freed.
-    held = _child(tmp_path, f"WAY = {way!r}\n{_A_PALACE_AFTER_OLD_TEXT}", MALLOC_ARENA_MAX="1")
+    given = f"WAY, PALACES = {way!r}, {_PALACES[way]}\n"
+    found = _child(tmp_path, given + _A_PALACE_AFTER_OLD_TEXT, MALLOC_ARENA_MAX="1")
     if way == "off":
-        assert int(held) > 0, "nothing leaks without it, so the two other ways prove nothing"
+        assert found != "none", "nothing leaks without it, so the two other ways prove nothing"
     else:
-        assert held == "0"
+        assert found == "none"
 
 
 # ── Where it is turned on ───────────────────────────────────────────────
@@ -115,6 +123,11 @@ ENTRY_POINTS = {
     "closet_llm.py": _module("mempalace.closet_llm", "--help"),
     "diary_ingest.py": _module("mempalace.diary_ingest", "--help"),
     "layers.py": _module("mempalace.layers"),
+    # The console scripts, by the function that pyproject.toml names.
+    "cli.main": "from mempalace.cli import main; sys.argv = ['x', '--version']; main()",
+    "mcp_light_server.main": (
+        "from mempalace.mcp_light_server import main; sys.argv = ['x', '--help']; main()"
+    ),
     # Behind a hub the full server is not started; without it this process opens the palace.
     "mcp_proxy.main": (
         "from mempalace import mcp_proxy\n"
@@ -129,8 +142,9 @@ ENTRY_POINTS = {
     "bridge.py": f"import runpy; runpy.run_path({str(BRIDGE)!r}, run_name='__main__')",
 }
 
-# Modules that can be run and that write to no palace.
+# What can be run and writes no index file.
 NO_PALACE = {
+    "integrity_check._child_main",  # it repairs the full-text index, with sqlite3 alone
     *("_mine_exit_watchdog.py", "dialect.py", "entity_detector.py", "fact_checker.py"),
     *("general_extractor.py", "normalize.py", "project_scanner.py", "split_mega_files.py"),
 }
@@ -161,16 +175,32 @@ def test_importing_the_package_leaves_the_memory_of_the_host_alone(tmp_path):
     assert _child(tmp_path, code) == "False False"
 
 
-def test_every_module_that_can_be_run_is_known_here():
-    """A new one goes to ``ENTRY_POINTS``, or to ``NO_PALACE`` if it writes to no palace."""
-    can_run = {
-        path.relative_to(PACKAGE).as_posix()
-        for path in PACKAGE.rglob("*.py")
-        if path.name == "__main__.py"
-        or re.search(r"^if __name__ == .__main__.:", path.read_text("utf-8"), re.M)
-    }
-    known = {name for name in ENTRY_POINTS if (PACKAGE / name).is_file()}
-    assert can_run == known | NO_PALACE
+def _run_as_a_module(path):
+    return path.name == "__main__.py" or re.search(
+        r"^if __name__ == .__main__.:", path.read_text("utf-8"), re.M
+    )
+
+
+def _run_by_a_child(source):
+    """``module.function`` of each program for ``python -c`` that calls one of the package."""
+    tree = ast.parse(source)
+    said = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}  # docstrings
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in said:
+            call = r"from mempalace\.([\w.]+) import (\w+)\b.*\b\2\("
+            yield from (".".join(found) for found in re.findall(call, node.value, re.S))
+
+
+def test_everything_that_can_be_run_is_known_here():
+    """A new one goes to ``ENTRY_POINTS``, or to ``NO_PALACE`` if it writes no index file."""
+    paths = list(PACKAGE.rglob("*.py"))
+    can_run = {p.relative_to(PACKAGE).as_posix() for p in paths if _run_as_a_module(p)}
+    can_run |= {name for p in paths for name in _run_by_a_child(p.read_text("utf-8"))}
+    settings = (ROOT / "pyproject.toml").read_text("utf-8")
+    lines = settings.split("\n[project.scripts]\n", 1)[1].split("\n[", 1)[0].split("\n")
+    scripts = [re.fullmatch(r'[\w-]+ = "mempalace\.([\w.]+):(\w+)"', x) for x in lines if x]
+    can_run |= {".".join(script.groups()) for script in scripts}
+    assert can_run | {"bridge.py"} == set(ENTRY_POINTS) | NO_PALACE
 
 
 # ── Whether it works is tried, not assumed ──────────────────────────────

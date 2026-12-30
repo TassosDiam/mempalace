@@ -102,6 +102,19 @@ def test_the_messages_the_page_quotes_are_the_ones_that_are_printed():
     assert output_filter._HINT in text
 
 
+def test_the_logs_that_keep_an_input_as_it_came_are_named_as_a_limit():
+    """The page says that some logs are redacted. These are not, for as long as the hooks write them."""
+    limits = _guide().split("## What It Does Not Do", 1)[1]
+    scripts = {
+        "cursor_last_input.log": "hooks/cursor/lib/common.sh",
+        "antigravity_last_input.log": "hooks/antigravity/mempal_save_hook_antigravity.sh",
+    }
+    for log, script in scripts.items():
+        kept = f'head -c 4096 > "$MEMPAL_STATE_DIR/{log}"' in _doc(script)
+        assert kept == (f"`{log}`" in limits), log
+    assert "own logs" not in _guide()
+
+
 def test_an_artifact_with_a_hidden_secret_is_described_where_patches_are_handed_over():
     for page in (
         "website/reference/cli.md",

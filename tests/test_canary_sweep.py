@@ -824,6 +824,71 @@ def _run_precompact_hook(env: SweepEnv) -> None:
     assert sorted(ran) == ["mine --mode convos", "mine --mode projects"], ran
 
 
+def _codex_message(role: str, text: str) -> str:
+    kind = "input_text" if role == "user" else "output_text"
+    payload = {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}
+    return json.dumps({"type": "response_item", "payload": payload})
+
+
+def _run_codex_stop_hook(env: SweepEnv) -> None:
+    """The Stop hook on a Codex session whose turns are only ``response_item`` records. What was
+    asked is cut short for the checkpoint, and each cut falls inside a secret."""
+    from mempalace import hooks_cli
+
+    c = env.canaries
+    fill = "Deploy the staging service again and tell me when the whole release is done"
+    asks = []
+    for secret in (c["github"], c["aws"], c["loose"]):
+        # The checkpoint takes 80 characters of a message, here with the first ten of the value:
+        # enough to find, too few for a rule.
+        start = 80 - 10 - secret.text.index(secret.runs[0])
+        asks.append(f"{fill[: start - 1]} {secret.text} please.")
+    lines = [json.dumps({"type": "session_meta", "payload": {"id": "canary-codex"}})]
+    for i in range(hooks_cli.SAVE_INTERVAL + 1):
+        lines.append(_codex_message("user", asks[i % len(asks)]))
+        lines.append(_codex_message("assistant", f"Step {i} ran with {c['assignment'].text}."))
+    transcript = env.write_input("hook/rollout-canary.jsonl", "\n".join(lines) + "\n")
+    with _held_children() as spawned:
+        hooks_cli.hook_stop(
+            {"session_id": "canary-codex", "transcript_path": str(transcript)}, "codex"
+        )
+        env.payload_leaks = env.sweep()
+        ran = _run_held(spawned)
+    assert sorted(ran) == ["checkpoint", "mine --mode convos"], ran
+
+
+def _run_moved_drawer_mine(env: SweepEnv) -> None:
+    """A second mine of a file with a drawer that someone moved: its text is compared with the
+    source, and filed again where the drawer is now."""
+    from mempalace.miner import mine
+    from mempalace.palace import get_collection
+
+    c = env.canaries
+    sections = [
+        f"## Section {i}\n\n" + f"The harbour service has step {i}. " * 25 for i in range(4)
+    ]
+    sections[1] += f"\nThe token is {c['github'].text} and its {c['loose'].text} for now."
+    notes = env.write_input("moved/notes.md", "\n\n".join(sections) + "\n")
+
+    def stored():
+        col = get_collection(str(env.palace), create=False)
+        got = col.get(where={"source_file": str(notes)}, include=["documents", "metadatas"])
+        return list(zip(got["ids"], got["documents"], got["metadatas"]))
+
+    def mined():
+        mine(str(notes.parent), str(env.palace), wing_override="canary")
+
+    mined()
+    [moved] = [drawer for drawer, text, _ in stored() if "The token is" in text]
+    arguments = {"drawer_id": moved, "wing": "archive", "room": "kept"}
+    assert _call("mempalace_update_drawer", arguments)["success"]
+    asked = f"\n## Section 9\n\nSince yesterday {c['assignment'].text} and {c['aws'].text}.\n"
+    env.write_input("moved/notes.md", notes.read_text("utf-8") + asked + "It works. " * 30)
+    mined()
+    [(_, text, _)] = [row for row in stored() if row[2]["wing"] == "archive"]
+    assert "The token is" in text and any("Section 9" in row[1] for row in stored())
+
+
 def _hermes_provider(env: SweepEnv):
     """The Hermes memory provider, loaded by file path the way Hermes loads it."""
     import importlib.util
@@ -1104,6 +1169,7 @@ PATHS = {
     "convo_mine": _run_convo_mine,
     "convo_mine_cut": _run_convo_mine_cut,
     "project_mine": _run_project_mine,
+    "moved_drawer_mine": _run_moved_drawer_mine,
     "mcp_drawers": _run_mcp_drawers,
     "mcp_diary": _run_mcp_diary,
     "mcp_kg": _run_mcp_kg,
@@ -1111,6 +1177,7 @@ PATHS = {
     "mcp_logstream": _run_mcp_logstream,
     "session_end_hook": _run_session_end_hook,
     "stop_hook": _run_stop_hook,
+    "codex_stop_hook": _run_codex_stop_hook,
     "precompact_hook": _run_precompact_hook,
     "format_mine": _run_format_mine,
     "diary_ingest": _run_diary_ingest,

@@ -33,7 +33,7 @@ The eight digits after `hmac:` are made from the value with a key that only your
 
 ## Where It Applies
 
-**When stored:** mines, `sweep`, the hooks, the diary, every MCP tool that writes, the knowledge graph, events, artifacts and MemPalace's own logs. The whole text is read before it is cut into drawers and before anything is sent out: to a hub, to an embedding endpoint or to a model you configured.
+**When stored:** mines, `sweep`, the hooks, the diary, every MCP tool that writes, the knowledge graph, events, artifacts, the log of writes, the journal of replaced drawers and the job queue of the daemon. The whole text is read before it is cut into drawers and before anything is sent out: to a hub, to an embedding endpoint or to a model you configured.
 
 **When shown:** the answers of the MCP servers, what commands print, `wake-up`, what hooks give an agent, and the files of `mempalace export`. What is stored does not change. An MCP answer with something hidden says so in a second block:
 
@@ -123,6 +123,7 @@ Your machine takes secrets out before it sends text to a hub, and hides them in 
 - **Personal data.** Names, e-mail addresses, phone numbers and card numbers stay.
 - **What the assistant already read.** The output of a tool went to the provider of your model during the session. MemPalace changes only what it stores and shows.
 - **Long secrets that are already stored.** A key longer than one drawer, stored before redaction, can still be shown in parts. `mempalace privacy scan` finds those.
+- **Logs of errors.** `hook.log` and the other logs of hooks and servers get no stored text, but an error can quote what caused it. When a Cursor or Antigravity hook cannot parse its input, it keeps the first 4,096 bytes as they came, in `cursor_last_input.log` or `antigravity_last_input.log` under `~/.mempalace/hook_state`. Only you can read those files.
 - **Every form there is.** A provider can change the form of its tokens. When a secret did leak, change it where it is used.
 
 It can also take out something that is no secret, such as a random-looking id beside the word `key`. The original is not kept. Turn that rule off, or read the source again after the change.

@@ -295,7 +295,7 @@ SHOWS_NONE = {
     "serve": "the address and the token of the server, for whoever starts it",
     "split": "names of transcript files, which are not stored text",
     "sweep": "counts and names of transcript files",
-    "task launch": "the id and the agent of a task",
+    "task launch": "the id and the agent of a task, hidden here and not in the prompt it starts",
     "update check": "versions",
     "update configure": "a setting",
     "update plan": "commands",
@@ -960,6 +960,33 @@ def test_what_a_command_says_when_it_fails(terminal, model, monkeypatch, failure
     assert "cannot read DB_PASSWORD=[redacted assignment] here" in said and value not in said
 
 
+def test_an_answer_of_the_daemon_that_breaks_off(terminal, monkeypatch):
+    """What it held of old jobs is not quoted: a cut in it leaves half a value, which no rule knows."""
+    from mempalace import daemon
+
+    value = _token()
+    body = json.dumps({"jobs": [{"note": f"{_words(150)} pasted {value} there"}]})[:-3].encode()
+    at = body.index(value.encode())
+    assert at < 200 < at + len(value)
+    answer = SimpleNamespace(status=200, read=lambda: body)
+    line = SimpleNamespace(
+        request=lambda *_, **__: None, getresponse=lambda: answer, close=lambda: None
+    )
+    client = daemon.DaemonClient.__new__(daemon.DaemonClient)
+    client.token = "t"
+    monkeypatch.setattr(client, "_verified_connection", lambda _timeout: line)
+    with pytest.raises(DaemonError, match="non-JSON") as raised:
+        client.request("GET", "/jobs")
+
+    def fail(*_, **__):
+        raise raised.value
+
+    monkeypatch.setattr("mempalace.daemon.submit_job", fail)
+    done = terminal("sync", "--daemon")
+    assert done.code == 1 and "non-JSON" in done.err
+    assert not any(value[i : i + 6] in done.err for i in range(len(value) - 5))
+
+
 @pytest.mark.parametrize("state", ["failed", "queued"])
 def test_a_job_of_the_daemon_that_does_not_end_well(terminal, monkeypatch, state):
     value = _password()
@@ -1027,7 +1054,8 @@ def test_what_was_just_stored_is_shown_as_it_will_be(terminal, monkeypatch, argv
 
 
 def test_the_launch_of_a_task(terminal, monkeypatch, tmp_path):
-    """Its agent is a name out of the log."""
+    """Its agent is a name out of the log. The line that is printed hides the secret in it. The agent
+    that is launched gets the name and the id as they are stored, or it could not claim the task."""
     value, ran = _token(), []
     task = {"correlation_id": "c1", "to_agent": f"{value}-claude"}
     file = tmp_path / "task.json"
@@ -1039,6 +1067,8 @@ def test_the_launch_of_a_task(terminal, monkeypatch, tmp_path):
     asked = ("task", "launch", "--task-file", file, "--runner", "claude", "--workspace", tmp_path)
     done = terminal(*asked)
     assert ran and "as [redacted github" in done.out and value not in done.out
+    [(command, *_)] = ran
+    assert any(f"task c1 as {value}-claude." in word for word in command)
 
 
 def test_every_line_of_an_import_that_needs_a_review(terminal, monkeypatch):

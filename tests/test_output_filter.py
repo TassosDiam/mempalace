@@ -341,6 +341,41 @@ def test_the_handshake_is_the_same(server, monkeypatch):
     assert mcp_server.handle_request({"jsonrpc": "2.0", "method": "notifications/x"}) is None
 
 
+def test_the_handshake_says_nothing_of_the_palace(server, monkeypatch, tmp_path):
+    """No filter reads it, also when a hub gives it: a client has to connect while the detector does
+    not work. So it is the same whatever the palace holds, and whatever was asked before."""
+    monkeypatch.setattr(mcp_server, "_hub_proxy_target", lambda: None)
+    doors = (
+        mcp_server.handle_request,
+        mcp_server._dispatch_stdio_request,
+        light.handle_light_request,
+        light.dispatch_light_stdio_request,
+    )
+
+    def said():
+        for tool in ("mempalace_status", "mempalace_get_taxonomy", "mempalace_kg_stats"):
+            _json(_call(tool))
+        methods = ("initialize", "ping", "tools/list")
+        ask = lambda method: {"jsonrpc": "2.0", "id": 1, "method": method}  # noqa: E731
+        return {(n, m): door(ask(m)) for n, door in enumerate(doors) for m in methods}
+
+    of_the_full_one = said()
+    folder = tmp_path / "empty"
+    (folder / "palace-config").mkdir(parents=True)
+    (folder / "palace").mkdir()
+    settings = {"palace_path": str(folder / "palace")}
+    (folder / "palace-config" / "config.json").write_text(json.dumps(settings))
+    monkeypatch.setenv("MEMPALACE_PALACE_PATH", str(folder / "palace"))
+    kg = _serve(monkeypatch, folder)
+    try:
+        assert _json(_call("mempalace_status")).get("total_drawers", 0) == 0
+        assert said() == of_the_full_one
+    finally:
+        _close(kg)
+    assert all("result" in answer for answer in of_the_full_one.values())
+    assert server.planted.left_in(of_the_full_one[0, "initialize"]) == []
+
+
 def test_an_answer_that_is_no_json(server):
     value = _token()
     block = lambda text: {"result": {"content": [{"type": "text", "text": text}]}}  # noqa: E731
@@ -639,113 +674,6 @@ def test_a_preview_keeps_a_placeholder_that_was_stored(settings, beside):
         with redact_gates.counting_hidden() as hidden:
             shown = redact_gates.output_tail(text, 200)
         assert not hidden.count and (mark in shown or "]" not in shown), before
-
-
-# Where these files cut something else than the text of an answer.
-_LIST = "a list"
-_WAL = "for the WAL, which has a gate of its own"
-_SHOWN = "after the filter"
-CUTS = {
-    "cli/cmd_query.py": {"names[:50]": _SHOWN},
-    "cli/cmd_tunnels.py": {"plan['tunnels'][:30]": _LIST},
-    "cli/cmd_wings.py": {"list(plan_targets(plan).items())[:25]": _LIST},
-    "closet_llm.py": {
-        "os.path.basename(source)[:30]": "part of an id",
-        "shown['source_file'][:100]": _SHOWN,
-        "sources[:sample]": _LIST,
-        "summary[:200]": "a model wrote it, of a prompt after the filter",
-    },
-    "integrations/hermes/__init__.py": {
-        "' '.join(label.split())[:MAX_NAME_LENGTH]": _SHOWN,
-        "(self._read_legacy_diary(n) + drawers)[-n:]": _LIST,
-        "metas[:cap]": _LIST,
-        "scored[:max_drawers]": _LIST,
-    },
-    "layers.py": {
-        "' '.join(label.split())[:MAX_NAME_LENGTH]": _SHOWN,
-        "docs[:n]": _LIST,
-        "docs[:n_results]": _LIST,
-        "kept[:n]": _LIST,
-        "metas[:n]": _LIST,
-        "metas[:n_results]": _LIST,
-        "scored[:n]": _LIST,
-    },
-    "mcp_server/tools_diary.py": {"entry[:200]": _WAL},
-    "mcp_server/tools_write.py": {
-        "content[:200]": _WAL,
-        "record['content'][:200]": _WAL,
-        "new_doc[:200]": _WAL,
-        "_result.failed_files[:20]": _LIST,
-    },
-    "palace_graph.py": {
-        "results[:50]": _LIST,
-        "scored[:n]": _LIST,
-        "tunnels[:50]": _LIST,
-    },
-    "rooms.py": {
-        "' '.join(output_value(docs.get(drawer_id) or '').split())[:chars]": _SHOWN,
-        "pairs[:per_room]": _LIST,
-        "raw_rooms[:max_rooms]": _LIST,
-        "slug[:60]": "a model wrote it, of a prompt after the filter",
-    },
-    "searcher/candidates.py": {
-        "_fold_copies_across_sources(_dedupe_rendered_hits(ranked),"
-        " _search_hit_source, _search_hit_ref)[:n_results]": _LIST,
-    },
-    "searcher/cli_search.py": {"hits[:n_results]": _LIST},
-    "searcher/media_search.py": {"candidates[:n_results]": _LIST},
-    "searcher/query.py": {"scored[:pre_enrichment_limit]": _LIST},
-    "searcher/ranking.py": {"ids[:document_count]": _LIST},
-    "session_scope.py": {
-        "content[:at]": _LIST,
-        "names[:_NAMED]": _LIST,
-        "part['drawers'][:missing]": _LIST,
-    },
-    "searcher/sqlite_bm25.py": {
-        "_fold_copies_across_sources(candidates,"
-        " _search_hit_source, _search_hit_ref)[:n_results]": _LIST,
-    },
-}
-
-
-def _slices(path):
-    """The source of each ``x[:n]`` and ``x[-n:]`` in a file, with ``n`` a number or a constant."""
-    import ast
-
-    def limit(node):
-        node = node.operand if isinstance(node, ast.UnaryOp) else node
-        name = isinstance(node, (ast.Name, ast.Attribute))
-        return name or (isinstance(node, ast.Constant) and (node.value or 0) >= 20)
-
-    def nothing(node):
-        return node is None or (isinstance(node, ast.Constant) and node.value == 0)
-
-    source = path.read_text("utf-8")
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
-            low, high = node.slice.lower, node.slice.upper
-            from_the_end = isinstance(low, ast.UnaryOp) and high is None and limit(low)
-            if from_the_end or (nothing(low) and limit(high)):
-                yield ast.unparse(node)
-
-
-def test_no_new_cut_of_stored_text():
-    """A cut before the filter leaves half a value, which no rule knows. Use output_preview, or
-    say above why the text does not leave."""
-    from pathlib import Path
-
-    root = Path(mcp_server.__file__).parents[1]
-    files = [*root.glob("mcp_server/tools_*.py"), *root.glob("searcher/*.py")]
-    files += [root / "palace_graph.py", root / "mcp_light_server.py", *root.glob("cli/*.py")]
-    files += [root / f"{name}.py" for name in ("layers", "exporter", "rooms", "closet_llm")]
-    files += [root / "session_scope.py"]
-    files += [root / "kg_normalize.py", root / "integrations" / "hermes" / "__init__.py"]
-    listed = {f: set(cuts) for f, cuts in CUTS.items()}
-    found = {}
-    for path in files:
-        if cuts := set(_slices(path)):
-            found[str(path.relative_to(root)).replace(os.sep, "/")] = cuts
-    assert found == listed
 
 
 # ── The bytes of a file ──────────────────────────────────────────────────
