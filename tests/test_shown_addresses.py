@@ -517,6 +517,16 @@ def test_a_file_in_no_project_and_one_written_in_two_ways(home):
     assert sync.shown_report({"scanned": 0}) == {"scanned": 0}
 
 
+def test_a_root_that_holds_the_home_folder(home):
+    """From there the path names the home folder too."""
+    for root in (Path(home.anchor), home.parent, home):
+        report = _report(by_source={f"{home}/q/x.md": 4}, project_roots=[str(root)])
+        assert sync.shown_report(report)["by_source"] == {"~/q/x.md": 4}
+        report["project_roots"].append(str(home / "p"))
+        report["by_source"] = {f"{home}/q/x.md": 4, f"{home}/p/a.md": 1}
+        assert sync.shown_report(report)["by_source"] == {"~/q/x.md": 4, "p/a.md": 1}
+
+
 def test_a_project_that_was_mined_through_a_link(home):
     (home / "p").mkdir()
     (home / "link").symlink_to(home / "p", target_is_directory=True)

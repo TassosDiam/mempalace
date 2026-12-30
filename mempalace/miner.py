@@ -24,6 +24,7 @@ from . import paths
 from ._env import env_str, parse_number
 from .capture import (
     TRANSCRIPT_EXTENSIONS,
+    is_aider_history,
     is_session_folder,
     is_transcript_file,
     is_transcript_text,
@@ -1966,7 +1967,9 @@ def process_file(
     if read_result is None:
         return 0, "general", None
     content, read_mtime, source_encoding = read_result
-    if is_transcript_text(content, jsonl=filepath.suffix.lower() == ".jsonl"):
+    if is_aider_history(filepath) or is_transcript_text(
+        content, jsonl=filepath.suffix.lower() == ".jsonl"
+    ):
         return 0, "general", "transcript"
     content = redact_private_text(content)
 
@@ -2460,8 +2463,13 @@ def left_out(project: Path, exclude_patterns: list, folder: Path) -> Optional[Pa
 def _print_rooms(rooms: list, config_path: Path, project_path: Path) -> None:
     """The rooms of a mine, and which config they are from when it is not one of the folder itself."""
     print(f"  Rooms:   {', '.join(r['name'] for r in rooms)}")
-    if config_path != project_path:
-        print(f"  Config:  {os.path.relpath(find_project_config(config_path), project_path)}")
+    if config_path == project_path:
+        return
+    config = find_project_config(config_path)
+    if config_path in project_path.parents:
+        print(f"  Config:  {os.path.relpath(config, project_path)}")
+    else:  # of the main checkout, and the way there can go through the home folder
+        print(f"  Config:  {paths.home_as_tilde(config)}")
 
 
 def _print_files_skipped(
@@ -2535,13 +2543,13 @@ def _mine_impl(
     files: list = None,
     max_chunks_per_file: Optional[int] = None,
 ):
-    from .config import MempalaceConfig
+    from .config import MempalaceConfig, normalize_wing_name
 
     writes_at_start = palace_write_serial()
     project_path = Path(project_dir).expanduser().resolve()
     # A folder that goes into the wing of the project it is in is a part of it: the rooms and the
-    # patterns are those of the project, and start from its folder.
-    config_path = config_folder(project_path, wing_override)
+    # patterns are those of the project, and start from its folder, in the checkout that is mined.
+    config_path, config_base = config_folder(project_path, wing_override)
     config = load_config(str(config_path))
     palace_config = MempalaceConfig()
 
@@ -2549,6 +2557,8 @@ def _mine_impl(
     cfg_chunk_overlap = palace_config.chunk_overlap
     cfg_min_chunk_size = palace_config.min_chunk_size
 
+    if config_path != config_base:  # its wing is that of the main checkout
+        config["wing"] = normalize_wing_name(project_path.name)
     wing = wing_override or _project_wing(config.get("wing"), project_path)
     rooms = config.get("rooms", [{"name": "general", "description": "All project files"}])
     exclude_patterns = config.get("exclude_patterns", [])
@@ -2563,7 +2573,7 @@ def _mine_impl(
             exclude_patterns=exclude_patterns,
             transcripts=transcripts,
             excluded=excluded,
-            exclude_base=config_path,
+            exclude_base=config_base,
         )
     else:
         # The setting may have changed since the caller scanned.
@@ -2571,7 +2581,7 @@ def _mine_impl(
         files = [f for f in files if not excluded_projects.covers(f)]
         if exclude_patterns:
             files = _apply_exclude_patterns_to_prescanned_files(
-                files, project_path, exclude_patterns, include_ignored, config_path
+                files, project_path, exclude_patterns, include_ignored, config_base
             )
 
     from .embedding import describe_device
@@ -2629,7 +2639,7 @@ def _mine_impl(
             try:
                 drawers, room, skip_reason = process_file(
                     filepath=filepath,
-                    project_path=config_path,
+                    project_path=config_base,
                     collection=collection,
                     wing=wing,
                     rooms=rooms,

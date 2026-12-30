@@ -81,6 +81,24 @@ def home_as_tilde(text) -> str:
     return text
 
 
+def is_home(folder: str) -> bool:
+    """Whether ``folder`` is the home folder. Where that is a link, as when ``/home`` leads to
+    ``/var/home``, it has two names."""
+    home = str(Path.home())
+    if _compared(folder) == _compared(home):
+        return True
+    try:
+        return os.path.isabs(folder) and (
+            _compared(os.path.realpath(folder)) == _compared(os.path.realpath(home))
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def _compared(folder: str) -> str:
+    return folder.replace("\\", "/").lower()
+
+
 def is_full_path(text: str) -> bool:
     """Whether ``text`` is an absolute path, on this system or on another one: a palace can be moved."""
     return PurePosixPath(text).is_absolute() or PureWindowsPath(text).is_absolute()

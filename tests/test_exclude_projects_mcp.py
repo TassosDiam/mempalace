@@ -35,6 +35,8 @@ def session(home, monkeypatch):
             monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project))
         monkeypatch.chdir(folder or home)
         monkeypatch.setattr(mcp_session, "_FOLDERS", mcp_session._session_folders())
+        claimed = mcp_session._session_folders(confirmed=False)
+        monkeypatch.setattr(mcp_session, "_CLAIMED", claimed)
 
     return start
 
@@ -149,6 +151,7 @@ def _worktree(project, folder):
     git = project / ".git/worktrees/one"
     git.mkdir(parents=True)
     (git / "commondir").write_text("../..\n")
+    (git / "gitdir").write_text(f"{folder}/.git\n")
     (folder / "deep").mkdir(parents=True)
     (folder / ".git").write_text(f"gitdir: {git}\n")
     return folder
@@ -193,7 +196,8 @@ def test_a_session_whose_folder_nobody_can_tell(session, exclude, home, monkeypa
     with monkeypatch.context() as patched:
         patched.setattr(os, "getcwd", gone)
         folders = mcp_session._session_folders()
-    monkeypatch.setattr(mcp_session, "_FOLDERS", folders)
+    for name in ("_FOLDERS", "_CLAIMED"):
+        monkeypatch.setattr(mcp_session, name, folders)
     assert folders == ()
     assert _refuses()
     exclude(raw=[])

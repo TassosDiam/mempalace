@@ -14,7 +14,7 @@ mempalace mine ~/projects/myapp
 
 Each file becomes a drawer, tagged with a wing (project name) and room (topic). Rooms are auto-detected from your folder structure during `mempalace init`.
 
-Session transcripts of Claude Code, Codex, Gemini CLI, Antigravity, Cursor and Pi are left out, wherever they are and whatever they are called, and so are the folders kept beside them (`tool-results/` and `subagents/` of Claude Code, `tool-outputs/` of Gemini CLI, what Antigravity keeps in `.system_generated/`, what Cursor keeps in `~/.cursor/projects/` and `~/.grok/agent-host-daemon/projects/`). They hold tool output and the files the agent read, not only your conversation. The summary counts the transcripts, and those folders of projects of Claude Code (`~/.claude/projects`) and Cursor themselves are refused: mine them with `--mode convos`.
+Session transcripts of Claude Code, Codex, Gemini CLI, Antigravity, Cursor and Pi are left out, wherever they are and whatever they are called. So is `.aider.chat.history.md`, which Aider keeps in the folder of the project; under a name of your own (`--chat-history-file`) it is a document like any other. And so are the folders kept beside them (`tool-results/` and `subagents/` of Claude Code, `tool-outputs/` of Gemini CLI, what Antigravity keeps in `.system_generated/`, what Cursor keeps in `~/.cursor/projects/` and `~/.grok/agent-host-daemon/projects/`). They hold tool output and the files the agent read, not only your conversation. The summary counts the transcripts, and those folders of projects of Claude Code (`~/.claude/projects`) and Cursor themselves are refused: mine them with `--mode convos`.
 
 Options:
 ```bash
@@ -37,7 +37,11 @@ mempalace mine ~/projects/myapp --limit 100
 mempalace mine ~/projects/myapp --dry-run
 ```
 
-Without `--wing`, the folder you give is the project: `~/projects/myapp/docs` becomes the wing `docs`, which the `docs` of every other project shares. Into the wing of the project it is in, a folder without a `mempalace.yaml` of its own gets the rooms and the `exclude_patterns` of the project. When the patterns leave out that whole folder, nothing is filed there. An agent's `mempalace_mine` finds the right wing itself, see [`mempalace_mine`](/reference/mcp-tools#mempalace-mine).
+Without `--wing`, the folder you give is the project: `~/projects/myapp/docs` becomes the wing `docs`, which the `docs` of every other project shares. Into the wing of the project it is in, a folder without a `mempalace.yaml` of its own gets the rooms and the `exclude_patterns` of the project. When the patterns leave out that whole folder, nothing is filed there.
+
+`mempalace init` keeps `mempalace.yaml` out of git, so a linked git worktree has none. A mine of the worktree, or of a folder in it, goes by the one in the main checkout: its rooms and its `exclude_patterns`, which start from the worktree. The wing is still that of the worktree's folder. The output names the file in `Config:`. A `mempalace.yaml` in the worktree comes first, also one that `init` writes there. A folder is a worktree of a project only when git's own files in that project say so. After moving one by hand, run `git worktree repair`.
+
+An agent's `mempalace_mine` finds the right wing itself, see [`mempalace_mine`](/reference/mcp-tools#mempalace-mine).
 
 ### Conversations Mode
 
@@ -69,6 +73,8 @@ Supports five chat formats automatically:
 A session of Claude Code, Codex, Antigravity, Cursor or Pi is never stored as the JSON it is written in, which holds every tool output whole. Only its conversation is, also when that is a single message; a session without one stores nothing. Neither does a Codex session of a sub-agent. A Codex session in a form this version cannot read is reported and tried again at the next run.
 
 Cursor writes the transcripts of its editor in `~/.cursor/projects/<name>/agent-transcripts/` and those of its Agents Window in `~/.grok/agent-host-daemon/projects/<name>/agent-transcripts/`; mine each of the two. It documents their form nowhere, so the reader knows the one of version 3.36 and what others have described. It guesses nothing: a file with one line of another form counts as one of unknown format, and none of it is stored. Older versions wrote no transcript: their conversations are only in Cursor's database, which MemPalace does not read.
+
+Aider keeps all its chats about a project in one file, `.aider.chat.history.md`, and writes in it too: its command line, token counts, the edits it applied, what `/git diff` and `/map` printed. With `"messages"` those are left out and counted (`output of Aider`), and what you typed and the answers are stored. A line of an answer that starts with `> ` and ends in two blanks looks the same and is left out with them.
 
 ### What Is Stored
 

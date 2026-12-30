@@ -60,10 +60,14 @@ def shown_report(report: dict) -> dict:
 
     With several projects the name of the project's folder comes first, and
     where two of them share it, their paths do. A source in none of them keeps
-    its path. ``~`` stands for the home folder.
+    its path, as does one in a folder that is or holds the home folder: from
+    there the path names that. ``~`` stands for the home folder.
     """
     shown = dict(report)
+    homes = {Path.home(), Path.home().resolve()}
     roots = [Path(root) for root in shown.pop("project_roots", None) or []]
+    several = len(roots) > 1
+    roots = [root for root in roots if not any(home.is_relative_to(root) for home in homes)]
     names = [root.name for root in roots]
 
     def name(source: str) -> str:
@@ -72,7 +76,7 @@ def shown_report(report: dict) -> dict:
             if inside:
                 root = max(inside, key=lambda r: len(r.parts))
                 relative = path.relative_to(root)
-                if len(roots) == 1:
+                if not several:
                     return str(relative)
                 folder = root.name if names.count(root.name) == 1 else home_as_tilde(root)
                 return os.path.join(folder, relative)

@@ -28,7 +28,8 @@ rules apply:
   judges that (:mod:`mempalace.mcp_session`), before a hub hears of the call:
   a hub knows neither the session nor its folder. The roots apply as well,
   where the mine runs. A session in the home folder, or above it, is in no
-  project, and mines only what the roots list.
+  project, and mines only what the roots list. ``mempalace_sync`` with
+  ``apply``, which deletes drawers, goes by the same rule.
 
 Paths are compared both as canonical strings and by file identity
 (``st_dev``/``st_ino``), so an extended-length (``\\?\\``) or UNC spelling on Windows, or a case
@@ -48,7 +49,7 @@ from typing import Iterable, Optional
 from .config import normalize_wing_name
 from .paths import home_as_tilde
 from .project_config import configured_excludes, configured_wing
-from .session_wings import config_folder, up_to_the_checkout
+from .session_wings import checkout_with_a_wing, config_folder, up_to_the_checkout
 
 ALLOWED_ROOTS_ENV = "MEMPALACE_MINE_ALLOWED_ROOTS"
 ALLOWED_ROOTS_KEY = "mine_allowed_roots"
@@ -242,27 +243,47 @@ def full_path(path: str, folder: Optional[str]) -> str:
         raise ValueError(f"{path!r} is not a path") from None
 
 
-def session_refusal(source: str, folders: Iterable[str], config) -> Optional[str]:
-    """Why a session in ``folders`` may not mine ``source``, a full path, or None when it may."""
+_NO_PROJECT = (
+    "this session is in no project (its folder is or holds the home folder, or is unknown)"
+)
+_LIST_IT = (
+    f"list it in config.json {ALLOWED_ROOTS_KEY!r} or in {ALLOWED_ROOTS_ENV} (separated by "
+    f"{os.pathsep!r})"
+)
+
+
+def session_refusal(
+    source: str, folders: Iterable[str], config, sync: bool = False
+) -> Optional[str]:
+    """Why a session in ``folders`` may not mine ``source``, a full path, or None when it may. With
+    ``sync``, why it may not delete the drawers of files that are gone from there."""
     target, projects = _Place(source), _projects(folders)
     if any(_contains(project, target) for project in projects):
         return None
     if not projects and _roots_setting(config)[2]:
+        if sync:
+            return _roots_refusal(target, home_as_tilde(source), config, "sync")
         return mine_source_refusal(source, config)
-    if projects:
-        why, change = "it is outside the folder of this session", ""
-    else:
-        why = (
-            "this session is in no project (its folder is or holds the home folder, or is unknown)"
-        )
-        change = (
-            f"list it in config.json {ALLOWED_ROOTS_KEY!r} or in {ALLOWED_ROOTS_ENV} (separated "
-            f"by {os.pathsep!r}), or "
-        )
+    why, change = "it is outside the folder of this session", ""
+    if not projects:
+        why, change = _NO_PROJECT, f"{_LIST_IT}, or "
+    verb, done, command = ("sync", "synced", "sync --apply") if sync else ("mine", "mined", "mine")
     return (
-        f"refusing to mine {home_as_tilde(source)!r}: {why}. To have it mined, the user can "
-        f"{change}run `mempalace mine` in a terminal"
+        f"refusing to {verb} {home_as_tilde(source)!r}: {why}. To have it {done}, the user can "
+        f"{change}run `mempalace {command}` in a terminal"
     )
+
+
+def session_folder(folders: Iterable[str]) -> str:
+    """The folder of a session in ``folders``, for a sync that names none. Raises ValueError, with
+    what to tell the caller, when it is no project: such a sync would go through all of them."""
+    projects = _projects(folders)
+    if not projects:
+        raise ValueError(
+            f"refusing to sync every project: {_NO_PROJECT}, so give the project_dir. The user can "
+            f"{_LIST_IT}, or run `mempalace sync --apply` in a terminal"
+        )
+    return projects[0].resolved
 
 
 def _projects(folders: Iterable[str]) -> list[_Place]:
@@ -276,7 +297,8 @@ def session_wing(source: str, folders: Iterable[str], excludes: bool = True) -> 
     of the project, also for a folder in it. None in no project, where a mine names it by the folder.
 
     The nearest config that names a wing says which project it is, from the source up. Without one it
-    is the folder of the session, whose searches look in the wing of that name.
+    is the folder of the session, whose searches look in the wing of that name, or the worktree this
+    folder is in when the config is in the main checkout.
 
     With ``excludes``, as in a mine that goes by the ``exclude_patterns`` of the project, a folder that
     these leave out is a project of its own: in the wing of the project none of it would be filed.
@@ -286,7 +308,9 @@ def session_wing(source: str, folders: Iterable[str], excludes: bool = True) -> 
         here = _Place(at)
         ours = any(_contains(here, project) and _contains(project, here) for project in projects)
         named = (configured_wing(up)[1] for up in (up_to_the_checkout(at) if ours else (at,)))
-        wing = next(filter(None, named), None) or (_name(at) if ours else None)
+        wing = next(filter(None, named), None)
+        if ours and not wing:
+            wing = _name(checkout_with_a_wing(at) or at)
         if wing:
             apart = _left_out(source, wing) if excludes else None
             if apart and _contains(_Place(apart), here):
@@ -298,13 +322,13 @@ def session_wing(source: str, folders: Iterable[str], excludes: bool = True) -> 
 def _left_out(source: str, wing: str) -> Optional[str]:
     """The folder with ``source`` in it that the project of ``wing`` leaves out of its mines."""
     folder = Path(source)
-    project = config_folder(folder, wing)
-    patterns = configured_excludes(project) if project != folder else []
+    project, base = config_folder(folder, wing)
+    patterns = configured_excludes(project) if base != folder else []
     if not patterns:
         return None
     from .miner import left_out  # not a light import, and few projects have patterns
 
-    apart = left_out(project, patterns, folder)
+    apart = left_out(base, patterns, folder)
     return str(apart) if apart else None
 
 
@@ -323,12 +347,16 @@ def mine_source_refusal(source: str, config, extra_protected: Iterable = ()) -> 
                 f"refusing to mine {shown!r}: it contains {label}, which holds MemPalace's "
                 "own data and credentials; mine a narrower directory"
             )
+    return _roots_refusal(target, shown, config)
+
+
+def _roots_refusal(target: _Place, shown: str, config, verb: str = "mine") -> Optional[str]:
     roots, invalid, configured = _roots_setting(config)
     if invalid or (configured and not roots):
         # A mistyped setting must not leave mines unconfined: fail closed.
         shown = ", ".join(repr(e) for e in invalid) or "no usable entry"
         return (
-            f"refusing to mine: the allowed mine roots ({ALLOWED_ROOTS_ENV} / config.json "
+            f"refusing to {verb}: the allowed mine roots ({ALLOWED_ROOTS_ENV} / config.json "
             f"{ALLOWED_ROOTS_KEY!r}) must be absolute paths, got {shown}; fix the setting"
         )
     if network_request.get() or roots:
@@ -340,7 +368,7 @@ def mine_source_refusal(source: str, config, extra_protected: Iterable = ()) -> 
             )
         if not any(_contains(root, target) for root in roots):
             return (
-                f"refusing to mine {shown!r}: it is outside the allowed mine roots this hub's "
+                f"refusing to {verb} {shown!r}: it is outside the allowed mine roots this hub's "
                 f"operator set ({ALLOWED_ROOTS_ENV} / config.json {ALLOWED_ROOTS_KEY!r})"
             )
     return None

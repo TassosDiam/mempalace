@@ -9,7 +9,8 @@ plain text by the project miner or by ``init``.
 
 A transcript of Claude Code, Codex, Gemini CLI, Antigravity, Cursor or Pi is recognized
 by the shape of its records, not by its name or folder, so a copy saved in a project is
-recognized too.
+recognized too. Aider writes markdown, in the folder of the project itself, and that file is
+known by its name.
 
 What is stored of a conversation is the setting ``convo.capture`` (:class:`Capture`):
 "messages", what the user wrote and the assistant answered, or "all", with the output
@@ -33,6 +34,7 @@ Public:
     file_platform(path) -> str | None
     is_transcript_text(text) -> bool
     is_transcript_file(path) -> bool
+    is_aider_history(path) -> bool
     is_claude_projects_folder(path) -> bool
     in_claude_projects(path) -> bool
     claude_project_name(path) -> str | None
@@ -66,6 +68,7 @@ from .fsio import decode_source, open_source_file
 CLAUDE_CODE, CODEX = "Claude Code (Anthropic)", "Codex (OpenAI)"
 GEMINI, PI = "Gemini CLI (Google)", "Pi"
 ANTIGRAVITY, CURSOR = "Antigravity (Google)", "Cursor"
+AIDER = "Aider"
 
 # How much of a file ``file_platform`` reads. A session names itself in its
 # first few records; a mine looks at the whole text again before it stores any.
@@ -203,12 +206,19 @@ def is_transcript_text(text: str, *, jsonl: bool = False) -> bool:
     return transcript_platform(text, jsonl=jsonl) is not None
 
 
+def is_aider_history(path) -> bool:
+    """Whether ``path`` is the file in which Aider keeps the chats about a project."""
+    return Path(path).name == ".aider.chat.history.md"
+
+
 def file_platform(path) -> Optional[str]:
     """``transcript_platform`` for the first ``HEAD_BYTES`` of a file.
 
     A file that cannot be read, or is no regular file, is not a transcript here;
     whoever reads it next reports it.
     """
+    if is_aider_history(path):
+        return AIDER
     jsonl = Path(path).suffix.lower() == ".jsonl"
     try:
         fd, _st = open_source_file(path)

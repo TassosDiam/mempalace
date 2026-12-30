@@ -67,9 +67,9 @@ def _mined(source, **more):
     return call["params"]["arguments"]["source"]
 
 
-def _refusal(source, name="mempalace_mine", key="source"):
+def _refusal(source, name="mempalace_mine", key="source", **more):
     """Why the session may not; nothing was sent."""
-    sent, answer = _through(_call(name, **{key: source}))
+    sent, answer = _through(_call(name, **{key: source}, **more))
     return _error_in(answer) if not sent else pytest.fail(f"sent {sent}")
 
 
@@ -119,8 +119,9 @@ def test_the_rest_of_the_call_stays(shop):
 
 
 def test_only_conversations_keep_the_wing_they_were_filed_in(shop):
-    (sent,), _ = _through(_call("mempalace_mine", source="docs"))
-    assert "keep_wing" not in sent["params"]["arguments"]
+    for more in ({}, {"mode": "projects"}, {"mode": "extract"}):
+        (sent,), _ = _through(_call("mempalace_mine", source="docs", **more))
+        assert "keep_wing" not in sent["params"]["arguments"]
     (sent,), _ = _through(_call("mempalace_mine", source="docs", mode="convos", wing="other"))
     assert "keep_wing" not in sent["params"]["arguments"]  # the wing that was asked for
 
@@ -197,7 +198,8 @@ def nowhere(home, work, session, tmp_path, monkeypatch, request):
         with monkeypatch.context() as patch:
             patch.setattr(os, "getcwd", getcwd)
             folders = mcp_session._session_folders()
-        monkeypatch.setattr(mcp_session, "_FOLDERS", folders)
+        for name in ("_FOLDERS", "_CLAIMED"):
+            monkeypatch.setattr(mcp_session, name, folders)
         assert not folders
     elif where == "link":
         (tmp_path / "alias").symlink_to(home)
@@ -242,6 +244,7 @@ def test_a_worktree_of_the_home_folder(home, work, session):
         folder.mkdir(parents=True)
     (tree / ".git").write_text(f"gitdir: {gitdir}\n")
     (gitdir / "commondir").write_text("../..\n")
+    (gitdir / "gitdir").write_text(f"{tree}/.git\n")
     session(tree)
     assert os.path.samefile(mcp_session._FOLDERS[0][1], home)
     assert _mined(".") == str(tree.resolve())
@@ -311,21 +314,90 @@ def test_any_other_request_is_left_alone(shop, request_):
 # ── sync ────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    "given, sent",
-    [(".", "shop"), ("docs", "shop/docs"), ("../other", "other"), ("~/work/other", "other")],
-)
-def test_sync_is_sent_the_full_path_too(shop, given, sent):
-    """It reads no file, so any folder will do, but with ``apply`` it deletes drawers."""
-    (call,), _ = _through(_call("mempalace_sync", project_dir=given, wing="shop", apply=True))
+NOT_APPLIED = [{}, *({"apply": no} for no in (False, None, 0, "false", " No ", "off", "0"))]
+APPLIED = [{"apply": yes} for yes in (True, 1, "true", "Yes", "on", "1", "maybe", 2, [])]
+NO_FOLDER = [{}, {"project_dir": None}, {"project_dir": ""}]
+
+
+@pytest.mark.parametrize("more", [*NOT_APPLIED, {"apply": True}], ids=str)
+@pytest.mark.parametrize("given, sent", [(".", "shop"), ("docs", "shop/docs")])
+def test_sync_is_sent_the_full_path_too(shop, given, sent, more):
+    (call,), answer = _through(_call("mempalace_sync", project_dir=given, wing="shop", **more))
     path = str((shop.parent / sent).resolve())
-    assert call == _call("mempalace_sync", project_dir=path, wing="shop", apply=True)
+    assert call == _call("mempalace_sync", project_dir=path, wing="shop", **more)
+    assert answer["result"]["content"] == []
 
 
-@pytest.mark.parametrize("given", [{}, {"project_dir": None}, {"project_dir": ""}])
-def test_sync_of_no_folder_stays_so(shop, given):
-    request = _call("mempalace_sync", wing="shop", **given)
-    assert _through(request)[0][0] is request
+@pytest.mark.parametrize("more", NOT_APPLIED, ids=str)
+def test_a_sync_that_only_looks_can_look_anywhere(shop, home, more):
+    """It opens no file, and says only which drawers have lost theirs."""
+    for given in ("../other", "~/work/other"):
+        (call,), _ = _through(_call("mempalace_sync", project_dir=given, **more))
+        assert call["params"]["arguments"]["project_dir"] == str((home / "work/other").resolve())
+    for given in NO_FOLDER:
+        request = _call("mempalace_sync", wing="shop", **given, **more)
+        assert _through(request)[0][0] is request
+
+
+@pytest.mark.parametrize("more", APPLIED, ids=str)
+@pytest.mark.parametrize("given", ["..", "../other", "~/private", "~", os.path.abspath(os.sep)])
+def test_one_that_deletes_stays_in_the_folder_of_the_session(shop, home, given, more):
+    sent, answer = _through(_call("mempalace_sync", project_dir=given, wing="shop", **more))
+    why = _error_in(answer)
+    assert not sent and why.startswith("refusing to sync '")
+    assert "outside the folder of this session" in why and "`mempalace sync --apply`" in why
+    assert "mine" not in why and str(home) not in why
+
+
+def _synced(**arguments):
+    """What the storage is sent for a sync that deletes, and the note after its result."""
+    sent = []
+
+    def send(call):
+        sent.append(call)
+        content = [{"type": "text", "text": json.dumps({"success": True})}]
+        return {"jsonrpc": "2.0", "id": 7, "result": {"content": content}}
+
+    answer = mcp_session.scoped(_call("mempalace_sync", apply=True, **arguments), send)
+    result, *said = [json.loads(block["text"]) for block in answer["result"]["content"]]
+    assert result == {"success": True}
+    return sent, said[0]["note"] if said else None
+
+
+@pytest.mark.parametrize("given", NO_FOLDER, ids=str)
+def test_without_a_folder_it_is_that_one(shop, given):
+    """With a wing alone it went through every project the wing has files of."""
+    path = str(shop.resolve())
+    sent, note = _synced(wing="shop", **given)
+    assert sent == [_call("mempalace_sync", wing="shop", apply=True, project_dir=path)]
+    assert "'~/work/shop'" in note and "`mempalace sync --apply`" in note
+    assert "main checkout" not in note
+
+
+def test_a_sync_in_a_worktree(work, session, tmp_path):
+    tree = _worktree(work / "shop", tmp_path / "trees" / "one")
+    session(tree)
+    for given, path in ((".", tree), ("~/work/shop", work / "shop"), (None, tree)):
+        (call,), _ = _through(_call("mempalace_sync", project_dir=given, apply=True))
+        assert call["params"]["arguments"]["project_dir"] == str(path.resolve())
+    assert "outside" in _refusal("~/work/other", "mempalace_sync", "project_dir", apply=True)
+    assert "main checkout" in _synced()[1] and _synced(project_dir=".")[1] is None
+
+
+@pytest.mark.parametrize("nowhere", NOWHERE, indirect=True)
+def test_a_sync_in_no_project(nowhere, roots, home):
+    """As a mine there: only what the user lists."""
+    ask = ("mempalace_sync", "project_dir")
+    for given in ("~/work/shop", None, ""):
+        why = _refusal(given, *ask, apply=True)
+        assert "in no project" in why and "mine_allowed_roots" in why
+        assert "`mempalace sync --apply`" in why and str(home) not in why
+    roots(home / "work/shop")
+    (call,), _ = _through(_call("mempalace_sync", project_dir="~/work/shop", apply=True))
+    assert call["params"]["arguments"]["project_dir"] == str((home / "work/shop").resolve())
+    why = _refusal("~/work/other", *ask, apply=True)
+    assert "refusing to sync" in why and "outside the allowed mine roots" in why
+    assert "give the project_dir" in _refusal(None, *ask, apply=True)
 
 
 @pytest.mark.parametrize("nowhere", ["unknown"], indirect=True)
@@ -448,6 +520,85 @@ def test_every_route_syncs_the_folder_that_was_meant(shop, read, home, monkeypat
     hub = _Hub(home / "private") if live else None
     route(hub, monkeypatch, _call("mempalace_sync", project_dir="docs"))
     assert read == [str(shop.resolve() / "docs")]
+
+
+@hub_or_none
+@every_route
+def test_no_route_deletes_what_is_filed_from_another(shop, read, home, monkeypatch, route, live):
+    hub = _Hub(home / "private") if live else None
+    sync = {"wing": "shop", "apply": True}
+    answer = route(hub, monkeypatch, _call("mempalace_sync", project_dir="../other", **sync))
+    assert "refusing to sync '~/work/other'" in _error_in(answer)
+    assert not read and (hub is None or "mempalace_sync" not in hub.tools())
+    answer = route(hub, monkeypatch, _call("mempalace_sync", **sync))
+    assert read == [str(shop.resolve())]
+    (note,) = [b["text"] for b in answer["result"]["content"] if '"note"' in b["text"]]
+    assert "'~/work/shop'" in json.loads(note)["note"]
+
+
+# ── a hub that is older than the server ─────────────────────────────────
+
+
+@pytest.fixture
+def talks(shop, served, monkeypatch):
+    """What reached ``mine_convos``, of a hub that has no ``keep_wing``."""
+    found = []
+    monkeypatch.setattr("mempalace.convo_miner.mine_convos", lambda **kw: found.append(kw))
+    schema = mcp_server.TOOLS["mempalace_mine"]["input_schema"]
+    properties = {k: v for k, v in schema["properties"].items() if k != "keep_wing"}
+    old = {
+        **mcp_server.TOOLS["mempalace_mine"],
+        "input_schema": {**schema, "properties": properties},
+    }
+    monkeypatch.setitem(mcp_server.TOOLS, "mempalace_mine", old)
+    return found
+
+
+@every_route
+def test_an_old_hub_is_asked_again_without_what_it_does_not_know(
+    talks, shop, home, monkeypatch, route
+):
+    """It refused the whole mine for the one argument, before it did any of it."""
+    hub = _Hub(home / "private")
+    answer = route(hub, monkeypatch, _call("mempalace_mine", source="docs", mode="convos"))
+    (mined,) = talks
+    assert mined["wing"] == "shop" and not mined["keep_wing"]
+    texts = [json.loads(b["text"]) for b in answer["result"]["content"]]
+    assert texts[0]["success"] is True
+    (note,) = [text["note"] for text in texts if "note" in text]
+    assert "older than this server" in note and "second copy in 'shop'" in note
+    assert hub.tools()[-2:] == ["mempalace_mine"] * 2
+
+
+@every_route
+def test_what_the_agent_asks_of_an_old_hub_is_not_taken_out(talks, home, monkeypatch, route):
+    """Only what this server added."""
+    for more in ({}, {"wing": "shop"}):
+        request = _call("mempalace_mine", source="docs", mode="convos", keep_wing=True, **more)
+        answer = route(_Hub(home / "private"), monkeypatch, request)
+        assert answer["error"]["code"] == -32602 and "keep_wing" in answer["error"]["message"]
+    assert not talks
+
+
+@pytest.mark.parametrize(
+    "code, message",
+    [
+        (-32602, "Unknown parameter 'limits' for tool mempalace_mine"),
+        (-32602, "keep_wing"),
+        (-32000, "Unknown parameter 'keep_wing' for tool mempalace_mine"),
+        (-32602, None),
+    ],
+)
+def test_any_other_error_is_the_answer(shop, code, message):
+    sent = []
+    error = {"jsonrpc": "2.0", "id": 7, "error": {"code": code, "message": message}}
+
+    def send(call):
+        sent.append(call)
+        return error
+
+    request = _call("mempalace_mine", source="docs", mode="convos")
+    assert mcp_session.scoped(request, send) == error and len(sent) == 1
 
 
 def test_in_the_language_of_the_light_server(shop, read, monkeypatch):

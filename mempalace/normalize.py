@@ -47,6 +47,7 @@ from .capture import (
     TypedRecords,
     command_line,
     in_cursor_transcripts,
+    is_aider_history,
     is_subagent_file,
     is_typed_command,
     is_users_answer,
@@ -384,10 +385,12 @@ def _split_conversations(content: str, filepath: str) -> list:
     # Aider markdown is known by its filename, to avoid false positives. It
     # holds one conversation. Before the > check: Aider logs its own output as
     # > lines.
-    if ext == ".md" and Path(filepath).name == ".aider.chat.history.md":
+    if is_aider_history(filepath):
         normalized = _try_aider_md(content)
         if normalized:
             return [normalized]
+        if _messages_only():
+            return []
 
     # Already has > markers — pass through unchanged.
     lines = content.split("\n")
@@ -412,23 +415,61 @@ def _split_conversations(content: str, filepath: str) -> list:
     return [content]
 
 
+# The first line of every chat in the file.
+_AIDER_STARTED = "# aider chat started at "
+# What it writes after every reply. The costs can be on a second line.
+_AIDER_TOKENS = "> Tokens: "
+_AIDER_BREAK = re.compile(r"\S  $")
+# Commands that print whole texts, and never ask the model.
+_AIDER_NO_ANSWER = ("/git ", "/map")
+
+
+def _aider_output_ends(lines: list, prompts: list) -> list:
+    """For each line, where output of Aider that began there ends, or None when none can have.
+
+    The two spaces end the whole text, but a line in it can end in two of its own. After the text
+    comes an empty line, or more output.
+    """
+    ends, end = [None] * len(lines), None
+    for at in range(len(lines) - 1, -1, -1):
+        if prompts[at] or lines[at].startswith(_AIDER_STARTED):
+            end = None
+        elif _AIDER_BREAK.search(lines[at]):
+            after = lines[at + 1] if at + 1 < len(lines) else ""
+            end = at if not after or after.startswith("> ") else end
+        ends[at] = end
+    return ends
+
+
 def _try_aider_md(content: str) -> Optional[str]:
     """Aider chat history markdown (.aider.chat.history.md).
 
-    Aider logs its own output (startup banner, token counts, applied edits) as
-    ``> `` lines that end in two spaces. They get the ``→ `` prefix tool output
-    has in other formats, so they do not read as user turns. A ``> `` line
-    without the two spaces is a quote in the reply and stays as written.
+    Aider logs its own output (startup banner, token counts, applied edits, what
+    ``/git diff`` printed) as ``> ``, the text and two spaces, once for a text of
+    many lines. Its lines get the ``→ `` prefix tool output has in other formats,
+    so they do not read as user turns; with ``convo.capture`` at "messages" they
+    are left out. A ``> `` line without the two spaces is a quote in the reply
+    and stays as written, except where only output can stand: right after a
+    prompt, since a reply begins with an empty line, and right after such output.
 
     Prompt lines end in two spaces as well, so where any does, a ``#### `` line
     without them is a heading in the reply.
     """
     lines = content.split("\n")
     hard_breaks = any(line.startswith("#### ") and line.endswith("  ") for line in lines)
+    prompts = [
+        (line.startswith("#### ") or line == "####") and (line.endswith("  ") or not hard_breaks)
+        for line in lines
+    ]
+    ends = _aider_output_ends(lines, prompts)
+    messages_only = _messages_only() is not None
+    left_out = 0
     messages = []
     preamble = []
     prompt_lines = None
     assistant_lines = []
+    answered = False  # something came after the last line of the prompt
+    only_output = False  # nothing else can stand on this line
 
     def flush():
         prompt = "\n".join(prompt_lines).strip()
@@ -439,31 +480,59 @@ def _try_aider_md(content: str) -> Optional[str]:
         if assistant_text:
             messages.append(("assistant", assistant_text))
 
-    for line in lines:
-        is_prompt = line.startswith("#### ") or line == "####"
-        if is_prompt and (line.endswith("  ") or not hard_breaks):
+    at = 0
+    while at < len(lines):
+        line = lines[at]
+        if prompts[at]:
             # Aider writes each line of a multi-line prompt as its own
             # "#### " line. Lines with no reply between them are one prompt.
-            if prompt_lines is not None and not "\n".join(assistant_lines).strip():
+            if prompt_lines is not None and not answered:
                 prompt_lines.append(line[5:])
-                assistant_lines = []
-                continue
-            if prompt_lines is not None:
-                flush()
-            prompt_lines = [line[5:]]
+            else:
+                if prompt_lines is not None:
+                    flush()
+                prompt_lines = [line[5:]]
             assistant_lines = []
+            answered, only_output = False, True
+            at += 1
             continue
 
-        if line.startswith("> ") and line.endswith("  "):
-            line = f"→ {line[2:]}"
-        if prompt_lines is not None:
-            assistant_lines.append(line)
+        end = ends[at] if line.startswith("> ") else None
+        command = prompt_lines[-1] if prompt_lines and only_output else ""
+        if end is not None and command.startswith(_AIDER_NO_ANSWER):
+            # Two blanks and an empty line can also be in a file that was shown.
+            while end + 1 < len(lines) and ends[end + 1] is not None:
+                end = ends[end + 1]
+        count = line.startswith(_AIDER_TOKENS) and end is not None and end <= at + 1
+        sure = only_output or count
+        if end is not None and (sure or end == at):
+            shown = [f"→ {line[2:]}", *(f"→ {more}" for more in lines[at + 1 : end + 1])]
+            only_output = sure
+        elif line.startswith(_AIDER_STARTED):
+            end, shown, only_output = at, [line], False
         else:
-            preamble.append(line)
+            end, shown, only_output = None, [line], False
+        at = at + 1 if end is None else end + 1
+        answered = answered or bool(line.strip())
+        if messages_only and end is not None:
+            left_out += 1
+        elif prompt_lines is not None:
+            assistant_lines += shown
+        else:
+            preamble += shown
 
     if prompt_lines is not None:
         flush()
 
+    if messages_only:
+        run = _NORMALIZE_RUN.get()
+        if left_out:
+            run.left_out["output of Aider"] += left_out
+        run.unknown_format = prompt_lines is None and bool("\n".join(preamble).strip())
+        # The name of the file says whose it is, so one message is enough.
+        if messages and prompt_lines is not None:
+            return _messages_to_transcript(messages)
+        return None
     if len(messages) >= 2:
         opening = "\n".join(preamble).strip()
         if opening:

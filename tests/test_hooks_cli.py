@@ -3370,11 +3370,13 @@ def _add_linked_worktree(common_dir, wt_dir, name, relative=False, backslashes=F
 
     Mirrors what ``git worktree add`` writes: ``<wt>/.git`` holds
     ``gitdir: <common>/worktrees/<name>``, and that gitdir holds a
-    ``commondir`` file pointing back at the common dir (``../..``).
+    ``commondir`` file pointing back at the common dir (``../..``), and a
+    ``gitdir`` file with the path of ``<wt>/.git``.
     """
     gitdir = common_dir / "worktrees" / name
     gitdir.mkdir(parents=True)
     (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+    (gitdir / "gitdir").write_text(f"{wt_dir}/.git\n", encoding="utf-8")
     wt_dir.mkdir(parents=True, exist_ok=True)
     target = os.path.relpath(gitdir, wt_dir) if relative else str(gitdir)
     if backslashes:

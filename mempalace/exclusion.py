@@ -408,7 +408,7 @@ class ExcludedProjects:
         while not os.path.isdir(folder) and folder != os.path.dirname(folder):
             folder = os.path.dirname(folder)
         if folder not in self._projects:
-            self._projects[folder] = in_main_checkout(folder)
+            self._projects[folder] = in_main_checkout(folder, confirmed=False)
         project = self._projects[folder]
         return project and os.path.join(project, os.path.relpath(path, folder))
 

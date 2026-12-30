@@ -857,7 +857,7 @@ def _mine_formats_impl(
     # Fall back to a single "documents" room if no config exists — keeps the
     # detector well-defined without forcing a yaml on every format dir. The config
     # of a folder that goes into the wing of the project it is in is the project's.
-    config_path = config_folder(format_path, wing)
+    config_path, config_base = config_folder(format_path, wing)
     try:
         project_config = load_config(str(config_path))
         rooms = project_config.get(
@@ -991,7 +991,7 @@ def _mine_formats_impl(
                 # Route this drawer to a room — same detect_room miner.py
                 # uses (folder match → filename match → content keyword
                 # scoring → fallback "general"). Mirrors miner.py:904.
-                room = detect_room(filepath, text, rooms, config_path)
+                room = detect_room(filepath, text, rooms, config_base)
                 files_with_text += 1
 
                 if dry_run:

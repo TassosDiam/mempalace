@@ -204,10 +204,12 @@ Over stdio, where each session has a server of its own, only the folder of the s
 
 A mine of a folder in the project, given no `wing`, is filed in the wing of the project, with the rooms and the `exclude_patterns` of its `mempalace.yaml`, as a mine of the whole project files it. A `mempalace.yaml` nearer to the source that names a wing comes first; another git repository in the folder, without one, is a part of the project. A folder that those `exclude_patterns` leave out, such as a `packages/foo/` with a wing of its own, is filed in the wing `foo` in `projects` mode. When the files go to a wing that a search of the project does not look in, the answer says so in `outside_this_project`.
 
+In a git worktree the `mempalace.yaml` of the main checkout counts, and the wing is that of the worktree, see [Projects Mode](/guide/mining#projects-mode-default). A hub that is older than the server may not know how to leave a conversation in the wing where it was filed, and store it a second time in this one. The answer says when that can have happened.
+
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `source` | string | **Yes** | Directory to mine, or one conversation file with `mode='convos'`. Over stdio a relative path starts from the folder of the session, with or without a hub |
-| `mode` | string | No | `projects` (code/docs, default; leaves session transcripts of Claude Code, Codex, Gemini CLI, Antigravity, Cursor and Pi out and refuses the folders of projects of Claude Code and Cursor, such as `~/.claude/projects`), `convos` (chat transcripts), or `extract` (office docs; needs the `mempalace[extract]` extra) |
+| `mode` | string | No | `projects` (code/docs, default; leaves session transcripts of Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Pi and Aider out and refuses the folders of projects of Claude Code and Cursor, such as `~/.claude/projects`), `convos` (chat transcripts), or `extract` (office docs; needs the `mempalace[extract]` extra) |
 | `wing` | string | No | Target wing (default over stdio: that of the session's project; elsewhere, and in a session in no project: source directory name; a conversation file already filed in another wing stays there) |
 | `agent` | string | No | Recorded on every drawer (default: `mempalace`) |
 | `limit` | integer | No | Max files to process (0 = all; default 0) |
@@ -252,15 +254,17 @@ With `source_of_drawer` the answer and the write-ahead log hold the drawer ID, a
 
 Prune drawers whose source files are gitignored, deleted, or moved. Returns a dry-run report by default; pass `apply=true` to commit deletions.
 
+Over stdio, `apply=true` works only for the folder of the session, or one in it, and the same folder of the main checkout when the session is in a git worktree. Another `project_dir` is refused with `error_class: "PermissionError"`. Without a `project_dir` it is the folder of the session, also when a `wing` is given, and the answer says so. A session in no project needs a `project_dir` under [`mine_allowed_roots`](/guide/configuration). For any other project, run `mempalace sync --apply` in a terminal. The dry run can be of any folder: it says which drawers have lost their file and deletes nothing.
+
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `project_dir` | string | No | Project root to scope the sync (auto-detected from drawer metadata if omitted). Over stdio a relative path starts from the folder of the session; any folder can be named |
+| `project_dir` | string | No | Project root to scope the sync (auto-detected from drawer metadata if omitted; with `apply` over stdio, the folder of the session). Over stdio a relative path starts from the folder of the session |
 | `wing` | string | No | Limit to one wing |
 | `apply` | boolean | No | Actually delete drawers; default is dry-run preview |
 
 **Returns:** `{ scanned, kept, gitignored, missing, unresolved, no_source, out_of_scope, removed_drawers, removed_closets, dry_run, by_source, unresolved_by_source, unresolved_drawers?, hint? }`
 
-Files are named relative to their project, with the project's folder first when the pass covers more than one. `unresolved_drawers` gives one drawer ID for each file in `unresolved_by_source`.
+Files are named relative to their project, with the project's folder first when the pass covers more than one, and from `~` when `project_dir` is or holds the home folder. `unresolved_drawers` gives one drawer ID for each file in `unresolved_by_source`.
 
 Only `gitignored` and `missing` are removed. A source file that is not at its path counts as `missing` only while the palace can still see a source file of its own in the same directory, and only while that directory is still the one the missing file was mined from: a deletion leaves its neighbours behind, an unmounted volume takes all of them at once, and a volume or bind mount put in place of that directory has neighbours that never knew the file. Everything else counts as `unresolved`, which is kept and named in `unresolved_by_source` the way removals are named in `by_source`.
 

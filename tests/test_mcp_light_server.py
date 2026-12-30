@@ -718,6 +718,8 @@ class TestHubDispatch:
 
     def test_tools_call_maps_sync_project_to_project_dir(self, monkeypatch, config, kg):
         _patch_light_server(monkeypatch, config, kg)
+        # With APPLY only the folder of the session will do.
+        monkeypatch.setattr("mempalace.mcp_session._FOLDERS", (("/custom/repo",),))
         captured = {}
 
         def fake_forward(base_url, headers, request, palace_path):

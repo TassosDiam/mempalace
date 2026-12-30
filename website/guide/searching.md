@@ -29,7 +29,7 @@ One palace holds all your projects. You search all of them at a terminal, unless
 - **Commands that Claude Code runs**, also those you type there with `!`: `mempalace search` and `mempalace hallways` do the same, and `--wing '*'` is every wing.
 - **`mempalace wake-up`**, whoever runs it, since its text goes into a prompt.
 
-A project can have more than one wing: that of the hooks (the folder of the main checkout, also from a worktree), that of the folder which is open, and the `wing:` of a `mempalace.yaml`. All of them are searched, and the results are ranked together. A diary entry with no wing goes to the first.
+A project can have more than one wing: that of the hooks (the folder of the main checkout, also from a worktree), that of the folder which is open, that of the worktree it is in, and the `wing:` of a `mempalace.yaml`. All of them are searched, and the results are ranked together. A diary entry with no wing goes to the first.
 
 - In a folder that is no project, such as one of downloads, a tool asks for a wing and lists those there are. The diary there is the agent's own, `wing_<agent>`.
 - `wing_api`, `wing_general` and the wings of the agents, such as `wing_claude`, are shared by all projects. A project in a folder named `api` does not read `wing_api`. An agent that asks for `api` gets both, as before.

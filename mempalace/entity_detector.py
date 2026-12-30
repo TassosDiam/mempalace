@@ -938,8 +938,9 @@ def _files_mine_would_read(project_path: Path) -> list:
     """The files ``mempalace mine`` would read under ``project_path``, in walk order.
 
     The miner's own scan: ``.gitignore``, ``.git/info/exclude``, the
-    ``exclude_patterns`` of the project's ``mempalace.yaml``, links, files that
-    are not regular and oversized files are left out as they are for the mine.
+    ``exclude_patterns`` of the project's ``mempalace.yaml`` (for a worktree, the
+    one of the main checkout), links, files that are not regular and oversized
+    files are left out as they are for the mine.
     A ``mempalace.yaml`` the mine cannot load stops the mine, so then nothing is
     read here either.
     """
@@ -947,11 +948,13 @@ def _files_mine_would_read(project_path: Path) -> list:
 
     from .miner import load_config, scan_project
     from .project_config import find_project_config
+    from .session_wings import config_folder
 
     exclude_patterns: list = []
-    if find_project_config(project_path) is not None:
+    config_path, _base = config_folder(project_path, None)
+    if find_project_config(config_path) is not None:
         try:
-            exclude_patterns = load_config(str(project_path)).get("exclude_patterns") or []
+            exclude_patterns = load_config(str(config_path)).get("exclude_patterns") or []
         except (OSError, ValueError, AttributeError, yaml.YAMLError):
             return []
     return scan_project(str(project_path), exclude_patterns=exclude_patterns, quiet=True)

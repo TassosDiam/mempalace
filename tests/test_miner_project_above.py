@@ -71,6 +71,7 @@ def test_any_spelling_of_the_wing_will_do(shop, mined, wing):
 
 
 def test_a_project_named_by_its_folder(shop, mined):
+    assert mined(shop / "docs", "shop")["docs/guide.md"] == "general"  # the config says "store"
     _write(shop / "mempalace.yaml", ROOMS)
     assert mined(shop / "docs", "shop")["docs/guide.md"] == "docs"
     assert mined(shop / "docs", "store")["docs/guide.md"] == "general"
@@ -106,15 +107,15 @@ def test_a_project_with_no_config_has_no_rooms(shop, mined):
 def test_no_wing_is_not_the_name_of_a_project(shop):
     _write(shop.parent / "+++/mempalace.yaml", ROOMS)
     folder = shop.parent / "+++/docs"
-    assert session_wings.config_folder(folder, None) == folder
+    assert session_wings.config_folder(folder, None) == (folder, folder)
 
 
 def test_the_home_folder_is_no_project(shop):
     home = Path(os.path.expanduser("~"))
     _write(home / "mempalace.yaml", "wing: mine\n")
     _write(shop.parent / "mempalace.yaml", "wing: work\n")
-    assert session_wings.config_folder(shop / "docs", "mine") == shop / "docs"
-    assert session_wings.config_folder(shop / "docs", "work") == shop.parent
+    assert session_wings.config_folder(shop / "docs", "mine") == (shop / "docs",) * 2
+    assert session_wings.config_folder(shop / "docs", "work") == (shop.parent,) * 2
 
 
 def test_the_output_says_whose_rooms_they_are(shop, mined, capsys):

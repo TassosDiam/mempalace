@@ -5,16 +5,22 @@ An agent often runs in a worktree of its own, in a folder that does not say the
 project (``~/trees/one``). The hooks name the wing after the project, and
 ``exclude_projects`` has to know a worktree of an excluded one.
 
+The pointer files can come with a folder from elsewhere, as in an unpacked archive, and name any
+project. So the worktree is that of a project only when the project names it too, in the files that
+git keeps there. ``exclude_projects`` takes the word of the folder (``confirmed=False``): there a
+wrong answer only stores less.
+
 Public:
-    linked_worktree(folder) -> (worktree, project) | None
-    in_main_checkout(folder) -> str | None
+    linked_worktree(folder, confirmed=True) -> (worktree, project) | None
+    in_main_checkout(folder, confirmed=True) -> str | None
 """
 
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from typing import Optional, Tuple
+
+from .paths import is_home
 
 # Bounds for the lookup: how far up from the folder to look for ``.git``, and
 # how much of each pointer file to read. Both keep the Stop hook to a handful of
@@ -30,7 +36,17 @@ def _read_git_pointer(path: str) -> Optional[str]:
     return line[0].strip() if line and line[0].strip() else None
 
 
-def linked_worktree(folder: str) -> Optional[Tuple[str, str]]:
+def _is_named_by_git(worktree: str, gitdir: str, common: str) -> bool:
+    """Whether ``gitdir`` is one of the folders git keeps for the worktrees of ``common``, and the one
+    of ``worktree``: its file ``gitdir`` has the path of the ``.git`` there."""
+    if not os.path.samefile(os.path.dirname(gitdir), os.path.join(common, "worktrees")):
+        return False
+    named = (_read_git_pointer(os.path.join(gitdir, "gitdir")) or "").replace("\\", "/")
+    at, name = os.path.split(os.path.join(gitdir, named))
+    return name == ".git" and os.path.samefile(at, worktree)
+
+
+def linked_worktree(folder: str, confirmed: bool = True) -> Optional[Tuple[str, str]]:
     """The worktree ``folder`` is in and the main checkout's directory, or ``None``.
 
     Walks up from ``folder`` to the nearest ``.git``. A ``.git`` *file* marks
@@ -42,14 +58,17 @@ def linked_worktree(folder: str) -> Optional[Tuple[str, str]]:
     (``.git`` is a directory), a non-git or deleted folder, a submodule (no
     ``commondir``), the home directory, or any read error -- so no hook ever
     fails because of this.
+
+    With ``confirmed`` also ``None`` when the main repository does not name this
+    worktree: a folder that came with pointer files in it, or a worktree that was
+    moved by hand (``git worktree repair`` puts that right).
     """
     try:
         if not os.path.isdir(folder):
             return None
-        home = os.path.normcase(os.path.normpath(str(Path.home())))
         current = os.path.normpath(folder)
         for _ in range(_MAX_DEPTH):
-            if os.path.normcase(current) == home:
+            if is_home(current):
                 return None
             dot_git = os.path.join(current, ".git")
             if os.path.isdir(dot_git):
@@ -65,6 +84,8 @@ def linked_worktree(folder: str) -> Optional[Tuple[str, str]]:
                     return None
                 common = os.path.normpath(os.path.join(gitdir, commondir.replace("\\", "/")))
                 if not os.path.isdir(common):
+                    return None
+                if confirmed and not _is_named_by_git(current, gitdir, common):
                     return None
                 name = os.path.basename(common)
                 if name.startswith("."):
@@ -86,7 +107,7 @@ def linked_worktree(folder: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-def in_main_checkout(folder: str) -> Optional[str]:
+def in_main_checkout(folder: str, confirmed: bool = True) -> Optional[str]:
     """Where ``folder``, in a linked worktree, is in the main checkout, or ``None``."""
-    found = linked_worktree(folder)
+    found = linked_worktree(folder, confirmed)
     return found and os.path.join(found[1], os.path.relpath(folder, found[0]))

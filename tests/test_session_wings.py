@@ -34,6 +34,7 @@ def home(tmp_path, monkeypatch):
     tree = root / "trees" / "feat-x"
     (tree / "docs").mkdir(parents=True)
     (tree / ".git").write_text(f"gitdir: {project}/.git/worktrees/feat-x\n")
+    (project / ".git" / "worktrees" / "feat-x" / "gitdir").write_text(f"{tree}/.git\n")
     billing = root / "work" / "api"
     (billing / "src").mkdir(parents=True)
     (billing / "mempalace.yaml").write_text(YAML.format("Billing Service"))

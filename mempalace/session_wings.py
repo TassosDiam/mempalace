@@ -14,7 +14,8 @@ Public:
     of_the_nearest_folder(stored) -> SessionWings
     wing_here(given, scoped=True) -> str | SessionWings | None
     project_folder(folder) -> str
-    config_folder(folder, wing) -> Path
+    config_folder(folder, wing) -> (Path, Path)
+    checkout_with_a_wing(folder) -> str | None
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from typing import Iterator, Optional, Tuple, Union
 from ._env import env_str
 from .config import SHARED_WINGS, MempalaceConfig, normalize_wing_name, wing_aliases
 from .git_worktree import in_main_checkout, linked_worktree
+from .paths import is_home
 from .project_config import configured_wing
 
 # Git worktree parents that belong to the enclosing project, not to the ephemeral worktree: Claude
@@ -57,10 +59,6 @@ class SessionWings:
         found = zip(self.names, self.filters())
         names = [n for n, wing in found if not set(stored).isdisjoint(wing_aliases(wing, stored))]
         return SessionWings(tuple(names), self.known)
-
-
-def is_home(folder: str) -> bool:
-    return _slashes(folder).lower() == _slashes(str(Path.home())).lower()
 
 
 def workstation_wing() -> str:
@@ -104,6 +102,7 @@ def of_folder(folder: str, named: bool = False) -> SessionWings:
             configured, wing = configured_wing(at)
             names.append(wing or "")
             marked = marked or configured or os.path.exists(os.path.join(at, ".git"))
+    names.append(_leaf(checkout_with_a_wing(folder) or ""))
     unique = {}
     for name in names:
         slug = _slug(name)
@@ -150,16 +149,42 @@ def wing_here(given: Optional[str], scoped: bool = True) -> Union[str, SessionWi
     return of_this_process()
 
 
-def config_folder(folder: Path, wing: Optional[str]) -> Path:
-    """The folder whose project config a mine of ``folder``, a full path, into ``wing`` goes by: its
-    own, or without one there the nearest folder above it that is the project of that wing."""
+def checkout_with_a_wing(folder: str) -> Optional[str]:
+    """The linked worktree that ``folder`` is in, when a config of the project gives it a wing: the
+    folder is then a part of that project, and what is mined from it is in the wing of the worktree."""
+    twin = in_main_checkout(folder)
+    if twin and any(configured_wing(at)[1] for at in up_to_the_checkout(twin)):
+        return linked_worktree(folder)[0]
+    return None
+
+
+def config_folder(folder: Path, wing: Optional[str]) -> Tuple[Path, Path]:
+    """The folder whose project config a mine of ``folder``, a full path, into ``wing`` goes by, and
+    the folder where its rooms and patterns start.
+
+    It is ``folder`` itself, or without a config there the nearest one above it that is the project of
+    that wing, and the two are the same. ``mempalace init`` keeps the config out of git, so a linked
+    worktree has none: there the one in the same place of the main checkout counts, for the files of
+    the worktree. Those go into the wing of the worktree, so that name says the project too."""
     slug = _slug(wing or "")
-    if slug and not configured_wing(folder)[0]:
-        for at in _below_home(folder.parent):
-            configured, name = configured_wing(at)
-            if configured and _slug(name or at.name) == slug:
-                return at
-    return folder
+    worktree, project = map(Path, linked_worktree(str(folder)) or ("", ""))
+    in_worktree = worktree.is_absolute() and not is_home(str(project))
+    for at in _below_home(folder):
+        place, names = at, [at.name]
+        configured, name = configured_wing(at)
+        if not configured and in_worktree and (at == worktree or worktree in at.parents):
+            place = project / at.relative_to(worktree)
+            names = [place.name, at.name]
+            configured, name = configured_wing(place)
+        if configured:
+            names = [name] if name else names
+            if place != at:
+                names.append(worktree.name)
+            if at == folder or slug in map(_slug, names):
+                return place, at
+        if not slug:
+            break
+    return folder, folder
 
 
 def _slug(wing: str) -> str:
