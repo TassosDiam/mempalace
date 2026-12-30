@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.request import Request
 
-from . import paths
+from . import egress, paths
 from ._net import urlopen
 from .fsio import atomic_publish, read_published_bytes
 from .timeutil import utc_now
@@ -81,8 +81,10 @@ def configure_updates(
 
 def fetch_latest_stable() -> str:
     """Return the latest stable version advertised by the official PyPI project."""
+    url = "https://pypi.org/pypi/mempalace/json"
+    egress.admit(url, "the check for a new version")
     request = Request(
-        "https://pypi.org/pypi/mempalace/json",
+        url,
         headers={"Accept": "application/json", "User-Agent": "mempalace-update-check"},
     )
     with urlopen(request, timeout=2.0) as response:  # noqa: S310 -- fixed HTTPS origin

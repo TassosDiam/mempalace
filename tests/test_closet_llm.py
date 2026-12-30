@@ -765,8 +765,9 @@ class TestNoSilentExternal:
         assert "Found LLM_ENDPOINT, LLM_MODEL" in out
         assert "MEMPALACE_LLM_ENDPOINT, MEMPALACE_LLM_MODEL" in out
 
-    def test_non_local_endpoint_is_not_contacted_without_consent(self, monkeypatch):
-        monkeypatch.delenv("MEMPALACE_ACCEPT_EXTERNAL_LLM", raising=False)
+    @pytest.mark.parametrize("variable", ["", "1"])
+    def test_non_local_endpoint_is_not_contacted_without_consent(self, monkeypatch, variable):
+        monkeypatch.setenv("MEMPALACE_ACCEPT_EXTERNAL_LLM", variable)
         cfg = LLMConfig(endpoint="https://api.openai.com/v1", model="gpt-4o-mini", key="sk-test")
 
         def boom(*_args, **_kwargs):

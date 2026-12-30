@@ -1084,8 +1084,7 @@ def test_classify_sends_env_key_when_external_use_is_accepted(monkeypatch):
     assert captured["auth"] == "Bearer sk-from-env"
 
 
-def test_classify_refuses_external_endpoint_until_accepted_even_with_explicit_key(monkeypatch):
-    monkeypatch.delenv("MEMPALACE_ACCEPT_EXTERNAL_LLM", raising=False)
+def test_classify_refuses_external_endpoint_until_accepted_even_with_explicit_key():
     captured = {}
 
     def fake_urlopen(req, *, timeout):
@@ -1104,20 +1103,36 @@ def test_classify_refuses_external_endpoint_until_accepted_even_with_explicit_ke
     assert captured["auth"] == "Bearer sk-flag"
 
 
-def test_ollama_classify_refuses_unaccepted_external_endpoint(monkeypatch):
-    monkeypatch.delenv("MEMPALACE_ACCEPT_EXTERNAL_LLM", raising=False)
+def test_ollama_classify_refuses_unaccepted_external_endpoint():
     with patch("mempalace.llm_client.urlopen", side_effect=AssertionError("contacted")):
         provider = OllamaProvider(model="m", endpoint="https://ollama.example.com")
-        with pytest.raises(LLMError, match="MEMPALACE_ACCEPT_EXTERNAL_LLM"):
+        with pytest.raises(LLMError, match="Pass --accept-external-llm.$"):
             provider.classify("s", "u")
 
 
 @pytest.mark.parametrize("flag", ["1", "on", "Yes"])
-def test_consent_env_var_accepts_without_a_prompt(monkeypatch, flag):
+def test_the_variable_is_no_consent_and_one_line_says_so(monkeypatch, caplog, flag):
+    """It can be left over in a shell from another day."""
     monkeypatch.setenv("MEMPALACE_ACCEPT_EXTERNAL_LLM", flag)
     provider = OllamaProvider(model="m", endpoint="https://ollama.example.com")
-    assert require_external_consent(provider)
-    assert provider.external_use_accepted
+    for _ in range(2):
+        assert not require_external_consent(provider)
+    assert not provider.external_use_accepted
+    assert [r.getMessage() for r in caplog.records] == [
+        "MEMPALACE_ACCEPT_EXTERNAL_LLM no longer counts as consent; "
+        "pass --accept-external-llm with the command"
+    ]
+
+
+@pytest.mark.parametrize("set_to, accept", [("1", True), ("0", False), ("", False)])
+def test_nothing_is_said_of_the_variable_where_it_changes_nothing(
+    monkeypatch, caplog, set_to, accept
+):
+    monkeypatch.setenv("MEMPALACE_ACCEPT_EXTERNAL_LLM", set_to)
+    provider = OllamaProvider(model="m", endpoint="https://ollama.example.com")
+    assert require_external_consent(provider, accept=accept) is accept
+    assert require_external_consent(OllamaProvider(model="m"))
+    assert caplog.records == []
 
 
 def test_trailing_dot_localhost_is_local_and_backslash_netloc_is_not():

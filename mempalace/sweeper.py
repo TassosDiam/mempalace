@@ -66,6 +66,7 @@ from .capture import (
     redact_typed_command,
 )
 from .config import MempalaceConfig
+from .egress import Refused
 from .exclusion import ExcludedProjects
 from .fsio import decode_source, encoding_metadata
 from .normalize import ClaudeCodeReader, NormalizeRun, hide_split_private, recording_transforms
@@ -515,6 +516,8 @@ def sweep_directory(dir_path: str, palace_path: str) -> dict:
             result = sweep(
                 str(f), palace_path, source_label=str(f), excluded_projects=excluded_projects
             )
+        except Refused:
+            raise  # as it would for every other file
         except Exception as exc:
             why = error_text(exc)
             logger.error("sweeper: sweep failed on %s: %s", f, why)

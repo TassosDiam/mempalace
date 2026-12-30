@@ -40,6 +40,7 @@ from ..backends import (
 )
 from ..backends.embedding_wrapper import EmbeddingCollection
 from ..collision_scan import CollisionError, assert_no_collisions
+from ..egress import Refused
 from ..entity_detector import (
     _apply_known_systems_prepass,
     _collapse_long_ascii_runs,

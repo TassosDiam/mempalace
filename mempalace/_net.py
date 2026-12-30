@@ -9,7 +9,8 @@ for it to ``elsewhere``. Nothing MemPalace talks to legitimately redirects a
 credentialed call, so this opener follows none: a 3xx is raised as the
 ``HTTPError`` it is, naming the target that was not followed.
 
-Where a request may go is judged by :mod:`mempalace.egress`. One to this machine or
+Whether a request may go is decided by :mod:`mempalace.egress`, before anything is opened:
+one that ``egress_policy`` does not allow raises its ``EgressRefused``. One to this machine or
 to the private network connects to the addresses that were judged, with no second
 lookup of the name, which stays in the ``Host`` header and in TLS. It also ignores
 the proxy variables: such an endpoint is given content without the question an
@@ -56,12 +57,16 @@ def _to_judged_address(kind, request):
 
     def connection(*args, **kwargs):
         made = kind(*args, **kwargs)
-        made._create_connection = lambda address, *options: egress.connect(
-            request.destination, address[1], *options
-        )
+        _connect_to(made, request.destination)
         return made
 
     return connection
+
+
+def _connect_to(made, destination: egress.Destination) -> None:
+    made._create_connection = lambda address, *options: egress.connect(
+        destination, address[1], *options
+    )
 
 
 class _JudgedHTTPHandler(urllib.request.HTTPHandler):
@@ -101,9 +106,11 @@ def _no_redirect_opener(direct: bool = False):
 def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
     """``urllib.request.urlopen`` that never follows a redirect, for ``http`` and ``https`` only.
 
-    Same arguments and return value; a 3xx reply raises ``HTTPError``, and an address that is
-    not one of a web server, or has a login in it, ``URLError``. This machine and the private
-    network are reached without a proxy, at the addresses that were judged.
+    Same arguments and return value; a 3xx reply raises ``HTTPError``, an address that is
+    not one of a web server, or has a login in it, ``URLError``, and one that the level does not
+    allow ``egress.EgressRefused``. This machine and the private network are reached without a
+    proxy, at the addresses that were judged. A caller that can say what it sends asks
+    ``egress.admit`` first, for a refusal that names it.
     """
     full_url = url.full_url if isinstance(url, urllib.request.Request) else url
     try:
@@ -114,9 +121,27 @@ def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
         # urllib takes all of "user:password@host" for the name of the host.
         raise URLError("the address holds a login, which is not supported")
     request = url if isinstance(url, urllib.request.Request) else urllib.request.Request(url)
-    request.destination = egress.judge(full_url)
+    request.destination = egress.admit(full_url, "a request")
     direct = request.destination.where != egress.EXTERNAL
     return _no_redirect_opener(direct=direct).open(request, data, timeout)
+
+
+def connection_to(url: str, what: str, timeout: float) -> http.client.HTTPConnection:
+    """A connection to the server at ``url``, for a caller that sends several requests on one.
+    It goes where the address was judged to go, and ``what`` is for the refusal."""
+    destination = egress.admit(url, what)
+    parts = urlsplit(url)
+    if parts.scheme == "https":
+        import ssl
+
+        made = http.client.HTTPSConnection(
+            parts.hostname, parts.port, timeout=timeout, context=ssl.create_default_context()
+        )
+    else:
+        made = http.client.HTTPConnection(parts.hostname, parts.port, timeout=timeout)
+    if destination.addresses:
+        _connect_to(made, destination)
+    return made
 
 
 def url_origin(url) -> str:

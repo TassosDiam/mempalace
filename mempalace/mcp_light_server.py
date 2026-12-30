@@ -36,6 +36,7 @@ import urllib.error  # noqa: E402
 from ._blas_threads import cap_server_blas_threads  # noqa: E402
 from ._freed_memory import overwrite_freed_memory  # noqa: E402
 from .config import MempalaceConfig, normalize_wing_name  # noqa: E402
+from .egress import EgressRefused, install_guard  # noqa: E402
 from .hub_client import (  # noqa: E402
     FORWARD_ERRORS,
     SEARCH_TOOL_NAMES,
@@ -1521,6 +1522,8 @@ class _LightHubProxy:
             forwarded, rewritten, resp = self._dispatch_to_hub(
                 request, tool_name, query_target, underlying, parsed
             )
+        except EgressRefused as exc:
+            return proxy_error_response(request, self.base_url, exc)
         except FORWARD_ERRORS as exc:
             failed_url = self.base_url
             failed_key = self.hub.info.get("listener_key") if self.hub is not None else None
@@ -1541,6 +1544,8 @@ class _LightHubProxy:
                     forwarded, rewritten, resp = self._dispatch_to_hub(
                         request, tool_name, query_target, underlying, parsed
                     )
+                except EgressRefused as retry_exc:
+                    return proxy_error_response(request, self.base_url, retry_exc)
                 except FORWARD_ERRORS as retry_exc:
                     self.hub = None
                     if isinstance(retry_exc, urllib.error.HTTPError):
@@ -1660,6 +1665,7 @@ def _run_light_hub_proxy(hub: HubClient, palace_path: str) -> None:
 
 
 def main():
+    install_guard()
     # A long-lived, mostly idle server: cap BLAS/OpenMP pools before a local
     # fallback can import mcp_server (and with it numpy).
     cap_server_blas_threads()

@@ -199,6 +199,9 @@ def _open_collection_or_explain(
         emit(f"\n  Backend mismatch at {palace_path}: {e}")
         emit("  Select the matching backend or use a fresh palace directory.")
         return None
+    except Refused:
+        # No state of the palace either: whoever runs the command prints it, and what allows it.
+        raise
     except BackendClosedError:
         # Surface this as a programmer error, not a palace-state UX message:
         # a closed backend means the caller violated the backend lifecycle,

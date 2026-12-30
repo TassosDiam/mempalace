@@ -90,8 +90,9 @@ class MinedSetUnavailable(RuntimeError):
 # A file that fails is recorded and the mine moves on; these mean the palace
 # or the run is unusable, so every miner aborts on them instead. A
 # CollisionError is not one: it refuses one file's drawers before they
-# overwrite another source's, and says nothing about the next file.
-MINE_ABORTS = (BackendError, MineAlreadyRunning, MinedSetUnavailable)
+# overwrite another source's, and says nothing about the next file. What the
+# network settings refuse once they refuse for every file.
+MINE_ABORTS = (BackendError, MineAlreadyRunning, MinedSetUnavailable, Refused)
 
 
 def _fast_collection_metadata(collection, keys, require_key=None, equals=None):

@@ -989,7 +989,9 @@ if __name__ == "__main__":
     import json
 
     from ._freed_memory import overwrite_freed_memory
+    from .egress import install_guard
 
+    install_guard()
     overwrite_freed_memory()
 
     def usage():

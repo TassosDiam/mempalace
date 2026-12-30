@@ -1001,6 +1001,9 @@ def scan_for_detection(project_dir: str, max_files: int = 10, *, prose_only: boo
 if __name__ == "__main__":
     import sys
 
+    from .egress import install_guard
+
+    install_guard()
     if len(sys.argv) < 2:
         print("Usage: python entity_detector.py <directory> [lang1,lang2,...]")
         sys.exit(1)

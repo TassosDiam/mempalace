@@ -23,9 +23,9 @@ Set:
     MEMPALACE_LLM_KEY      — bearer token (optional; local inference usually doesn't need it)
     MEMPALACE_LLM_MODEL    — model name (required), e.g. "llama3:8b", "qwen2.5:7b"
 
-A non-local endpoint also needs ``--accept-external-llm`` or
-``MEMPALACE_ACCEPT_EXTERNAL_LLM=1``. Generic ``LLM_ENDPOINT`` / ``LLM_KEY`` /
-``LLM_MODEL`` variables are ignored.
+A non-local endpoint also needs ``--accept-external-llm``, and an ``egress_policy``
+that allows it. Generic ``LLM_ENDPOINT`` / ``LLM_KEY`` / ``LLM_MODEL`` variables are
+ignored.
 
 Or pass flags on the CLI (flags win over env):
 
@@ -46,11 +46,13 @@ import urllib.parse
 from typing import Optional
 
 from . import paths
+from .egress import EgressRefused
 from .llm_client import (
+    admit_model,
     endpoint_is_local,
-    external_use_accepted_by_env,
     parse_json_reply,
     post_json,
+    say_the_variable_is_no_consent,
 )
 from .palace import (
     NORMALIZE_VERSION,
@@ -113,14 +115,12 @@ class LLMConfig:
         endpoint: Optional[str] = None,
         key: Optional[str] = None,
         model: Optional[str] = None,
-        accept_external: Optional[bool] = None,
+        accept_external: bool = False,
     ):
         self.endpoint = (endpoint or os.environ.get("MEMPALACE_LLM_ENDPOINT", "")).rstrip("/")
         self.key = key or read_secret_env("MEMPALACE_LLM_KEY") or ""
         self.model = model or os.environ.get("MEMPALACE_LLM_MODEL", "")
         self.token_limit = {"max_tokens": MAX_OUTPUT_TOKENS}
-        if accept_external is None:
-            accept_external = external_use_accepted_by_env()
         self.accept_external = bool(accept_external)
         if self.endpoint:
             # Privacy-by-architecture: reject file:// and other non-HTTP schemes
@@ -142,12 +142,18 @@ class LLMConfig:
 
     def egress_error(self) -> Optional[str]:
         """Why this config must not receive drawer content, or None when it may."""
-        if not self.endpoint or endpoint_is_local(self.endpoint) or self.accept_external:
+        if not self.endpoint:
             return None
+        try:
+            admit_model(self.endpoint, self.model, "drawer content")
+        except EgressRefused as exc:
+            return f"{exc} {exc.remedy}"
+        if endpoint_is_local(self.endpoint) or self.accept_external:
+            return None
+        say_the_variable_is_no_consent()
         return (
             "Refusing to send drawer content to a non-local endpoint "
-            f"({self.endpoint}). Pass --accept-external-llm or set "
-            "MEMPALACE_ACCEPT_EXTERNAL_LLM=1."
+            f"({self.endpoint}). Pass --accept-external-llm."
         )
 
 
@@ -428,7 +434,9 @@ if __name__ == "__main__":
     import argparse
 
     from ._freed_memory import overwrite_freed_memory
+    from .egress import install_guard
 
+    install_guard()
     overwrite_freed_memory()
     parser = argparse.ArgumentParser(
         description="Regenerate closets via a user-configured LLM (OpenAI-compatible API)"
@@ -467,7 +475,7 @@ if __name__ == "__main__":
         endpoint=args.endpoint,
         key=args.key,
         model=args.model,
-        accept_external=True if args.accept_external_llm else None,
+        accept_external=args.accept_external_llm,
     )
     with naming_the_cause():
         regenerate_closets(

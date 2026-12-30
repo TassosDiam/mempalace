@@ -989,6 +989,10 @@ class Dialect:
 if __name__ == "__main__":
     import sys
 
+    from mempalace.egress import install_guard
+
+    install_guard()
+
     def usage():
         print("AAAK Dialect -- Compressed Symbolic Memory for Any LLM")
         print()

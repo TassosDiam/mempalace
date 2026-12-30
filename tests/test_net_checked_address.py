@@ -203,3 +203,51 @@ def test_a_login_in_the_address_is_refused_and_not_repeated(server, wrap):
         _net.urlopen(wrap(f"http://me:hunter2@127.0.0.1:{server.port}/x"), timeout=5)
     assert "hunter2" not in str(caught.value)
     assert server.seen == []
+
+
+# ── A level that does not allow it ───────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "level, url",
+    [
+        ("deny", "http://192.168.1.20:8000/x"),
+        ("deny", "http://gpu-box:8000/x"),
+        ("deny", "https://api.example.com/x"),
+        ("local-only", "https://api.example.com/x"),
+        ("local-only", "https://192.0.2.1/x"),
+    ],
+)
+def test_a_request_that_the_level_does_not_allow_opens_nothing(
+    settings,  # noqa: F811
+    resolver,  # noqa: F811
+    connections,
+    monkeypatch,
+    level,
+    url,
+):
+    settings(egress_policy=level)
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:9")
+    with pytest.raises(egress.EgressRefused):
+        _net.urlopen(Request(url, headers={"Authorization": "Bearer k"}), timeout=5)
+    assert connections == []
+    assert resolver.asked == []
+
+
+@pytest.mark.parametrize("level", ["local-only", "deny"])
+def test_a_request_to_this_machine_is_made_at_every_level(settings, server, level):  # noqa: F811
+    settings(egress_policy=level)
+    with _net.urlopen(f"http://127.0.0.1:{server.port}/x", timeout=5) as reply:
+        assert reply.status == 200
+
+
+def test_local_only_reaches_a_machine_of_the_network_by_its_name(
+    settings,  # noqa: F811
+    resolver,  # noqa: F811
+    connections,
+):
+    settings(egress_policy="local-only")
+    resolver.answers["gpu-box"] = ["192.168.1.20"]
+    with pytest.raises(URLError):  # the address is not let through in these tests
+        _net.urlopen("http://gpu-box:8000/x", timeout=5)
+    assert connections == ["192.168.1.20"]

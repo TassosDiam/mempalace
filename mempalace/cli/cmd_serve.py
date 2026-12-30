@@ -70,12 +70,7 @@ def cmd_mcp(args):
         print(f"  {base_server_cmd} --palace /path/to/palace")
 
 
-_SERVER_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
 _SERVER_BIND_ALL_HOSTS = {"0.0.0.0", "::", "[::]"}
-
-
-def _server_is_loopback(host: str) -> bool:
-    return (host or "").strip().lower() in _SERVER_LOOPBACK_HOSTS
 
 
 def cmd_serve(args):
@@ -91,11 +86,15 @@ def cmd_serve(args):
     token.
     """
     from .._env import env_str
+    from ..egress import check_listener, reaches_other_machines
     from ..server_registry import load_or_create_server_token, server_token_path
 
     host = args.host
     port = int(args.port)
-    loopback = _server_is_loopback(host)
+    loopback = not reaches_other_machines(host)
+    published = bool(env_str("MEMPALACE_MCP_EXTRA_ALLOWED_HOSTS"))
+    # The server checks it itself, whoever starts it. Here it is before anything is made for it.
+    check_listener(host, published)
     palace_path = (
         os.path.abspath(os.path.expanduser(args.palace))
         if args.palace
@@ -118,7 +117,7 @@ def cmd_serve(args):
     # or OS user on this machine can reach a loopback port. --no-token opts a
     # loopback bind no proxy publishes (no MEMPALACE_MCP_EXTRA_ALLOWED_HOSTS)
     # out; a reachable hub goes tokenless only through --allow-insecure.
-    local_only = loopback and not env_str("MEMPALACE_MCP_EXTRA_ALLOWED_HOSTS")
+    local_only = loopback and not published
     no_token = bool(getattr(args, "no_token", False))
     if no_token and not local_only:
         print(

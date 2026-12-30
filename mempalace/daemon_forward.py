@@ -89,9 +89,9 @@ def _submit_not_accepted(exc: BaseException) -> bool:
     reset while waiting for the reply, a reply that cannot be read) may follow
     a successful enqueue. A urllib connect or HTTP error means the same.
     """
-    from . import daemon
+    from . import daemon, egress
 
-    if isinstance(exc, daemon.DaemonNotAccepted):
+    if isinstance(exc, (daemon.DaemonNotAccepted, egress.EgressRefused)):
         return True
     cause = exc.__cause__ if exc.__cause__ is not None else exc
     return isinstance(cause, urllib.error.URLError)

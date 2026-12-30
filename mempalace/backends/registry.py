@@ -15,11 +15,13 @@ name conflict (matches RFC 001 §3.2).
 from __future__ import annotations
 
 import logging
+import os
 from importlib import metadata
 from threading import Lock
 from typing import Optional, Type
 
-from .base import BaseBackend
+from .. import _add_ons, egress
+from .base import BackendRefused, BaseBackend
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +31,7 @@ _registry: dict[str, Type[BaseBackend]] = {}
 _instances: dict[str, BaseBackend] = {}
 _explicit: set[str] = set()
 _discovered = False
+_left_out: set[str] = set()  # not loaded, since ``egress_policy`` did not allow it
 _lock = Lock()
 
 
@@ -80,11 +83,11 @@ def unregister(name: str) -> None:
 
 def _discover_entry_points() -> None:
     """Load entry-point-declared backends once per process."""
-    global _discovered
-    if _discovered:
+    global _discovered, _left_out
+    if _discovered and not (_left_out and egress.policy().level == egress.ASK):
         return
     with _lock:
-        if _discovered:
+        if _discovered and not _left_out:
             return
         try:
             eps = metadata.entry_points()
@@ -97,9 +100,13 @@ def _discover_entry_points() -> None:
         except Exception:
             logger.exception("entry-point discovery for %s failed", _ENTRY_POINT_GROUP)
             group = []
+        left_out = set()
         for ep in group:
             if ep.name in _explicit:
                 continue  # explicit registration wins
+            if not _add_ons.may_load(ep):
+                left_out.add(ep.name)
+                continue
             try:
                 cls = ep.load()
             except Exception:
@@ -113,7 +120,14 @@ def _discover_entry_points() -> None:
                 )
                 continue
             _registry.setdefault(ep.name, cls)
-        _discovered = True
+        _discovered, _left_out = True, left_out
+
+
+def _check(name: str) -> None:
+    try:
+        _add_ons.check("backend", name, _registry.get(name), _left_out)
+    except egress.EgressRefused as exc:
+        raise BackendRefused(exc) from exc
 
 
 def available_backends() -> list[str]:
@@ -125,6 +139,7 @@ def available_backends() -> list[str]:
 def get_backend_class(name: str) -> Type[BaseBackend]:
     """Return the registered backend class for ``name``."""
     _discover_entry_points()
+    _check(name)
     try:
         return _registry[name]
     except KeyError as e:
@@ -138,6 +153,7 @@ def get_backend(name: str) -> BaseBackend:
     Call :func:`reset_backends` in tests that need isolation.
     """
     _discover_entry_points()
+    _check(name)
     with _lock:
         inst = _instances.get(name)
         if inst is not None:
@@ -221,7 +237,25 @@ def resolve_backend_for_palace(
     detected = detect_backend_for_path(palace_path) if palace_path else None
     if detected:
         return detected
+    if _left_out and palace_path and _holds_files(palace_path):
+        # Only the add-on itself can tell that the palace is its own, and the default backend
+        # would start another one in the same folder.
+        try:
+            egress.refuse_outside_ask(
+                "a palace that may be of a backend of another package",
+                f"Not loaded: {', '.join(sorted(_left_out))}. If the palace is not of one of "
+                f'them, name its backend, "{default}" if it has none yet.',
+            )
+        except egress.EgressRefused as exc:
+            raise BackendRefused(exc) from exc
     return default
+
+
+def _holds_files(path: str) -> bool:
+    try:
+        return any(not name.startswith(".") for name in os.listdir(path))
+    except OSError:
+        return False
 
 
 # ---------------------------------------------------------------------------

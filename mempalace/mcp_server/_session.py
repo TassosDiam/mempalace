@@ -229,6 +229,17 @@ def _wrap_session_collection(raw):
     )
 
 
+def _backend_open_error(exc) -> dict:
+    if isinstance(exc, Refused):
+        return _model_mismatch_error(exc)
+    mismatch = isinstance(exc, BackendMismatchError)
+    return {
+        "error": "Backend mismatch" if mismatch else "Unknown backend",
+        "details": str(exc),
+        "hint": "Select the matching backend or use a fresh palace directory.",
+    }
+
+
 def _get_collection(create=False):
     """Return the configured backend collection, caching handles between calls.
 
@@ -312,15 +323,9 @@ def _get_collection(create=False):
                     _collection_open_error = None
                     _invalidate_overview_caches()
                 return _collection_cache
-            except (BackendMismatchError, KeyError) as exc:
+            except (BackendMismatchError, KeyError, Refused) as exc:
                 logger.warning("backend open failed for %s: %s", _config.palace_path, exc)
-                _collection_open_error = {
-                    "error": "Backend mismatch"
-                    if isinstance(exc, BackendMismatchError)
-                    else "Unknown backend",
-                    "details": str(exc),
-                    "hint": "Select the matching backend or use a fresh palace directory.",
-                }
+                _collection_open_error = _backend_open_error(exc)
                 _collection_cache = None
                 _collection_cache_backend = None
                 _collection_cache_palace = None
@@ -455,13 +460,7 @@ def _get_collection(create=False):
                 _invalidate_overview_caches()
             return _collection_cache
         except (BackendMismatchError, KeyError) as exc:
-            _collection_open_error = {
-                "error": "Backend mismatch"
-                if isinstance(exc, BackendMismatchError)
-                else "Unknown backend",
-                "details": str(exc),
-                "hint": "Select the matching backend or use a fresh palace directory.",
-            }
+            _collection_open_error = _backend_open_error(exc)
             _client_cache = None
             _collection_cache = None
             _collection_cache_backend = None

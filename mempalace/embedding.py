@@ -67,6 +67,7 @@ import shutil
 import threading
 from typing import Optional
 
+from . import egress
 from ._freed_memory import paused_for
 from ._once import first_time
 from .version import __version__
@@ -413,6 +414,29 @@ class EmbeddingModelDownloadError(RuntimeError):
         )
 
 
+# What chromadb looks for in the folder of the model. It downloads when one is missing.
+_MINILM_FILES = (
+    "config.json",
+    "model.onnx",
+    "special_tokens_map.json",
+    "tokenizer_config.json",
+    "tokenizer.json",
+    "vocab.txt",
+)
+
+
+def refuse_download(model: str, folder) -> None:
+    """Raise :class:`EmbeddingRefused` where ``egress_policy`` does not allow a download."""
+    try:
+        egress.refuse_outside_ask(
+            f"the download of the embedding model {model}",
+            f"The model is not all in {folder}. Copy that folder from a machine that has it, "
+            "with the files its links lead to (cp -rL).",
+        )
+    except egress.EgressRefused as exc:
+        raise EmbeddingRefused(exc) from exc
+
+
 def _build_ef_class():
     """Subclass ``ONNXMiniLM_L6_V2`` with name ``"default"``.
 
@@ -438,6 +462,11 @@ def _build_ef_class():
             return "default"
 
         def __call__(self, input):  # noqa: A002 — ChromaDB EF protocol; embed_query routes here
+            # Before upstream, which downloads what is missing without asking.
+            if egress.policy().level != egress.ASK:
+                folder = os.path.join(self.DOWNLOAD_PATH, self.EXTRACTED_FOLDER_NAME)
+                if not all(os.path.exists(os.path.join(folder, f)) for f in _MINILM_FILES):
+                    refuse_download("minilm", folder)
             return super().__call__(as_text_batch(input))
 
         if hasattr(ONNXMiniLM_L6_V2, "_download_model_if_not_exists"):
@@ -519,6 +548,22 @@ def _build_ef_class():
                 return super().model
 
     return _MempalaceONNX
+
+
+def _embeddinggemma_from_cache() -> list[str]:
+    """The three files of the model from the disk, or the refusal. The library is asked only
+    where they are: ``hf_hub_download`` can make a request also for a file that it has."""
+    from huggingface_hub import constants, try_to_load_from_cache
+
+    names = f"onnx/{_EMBEDDINGGEMMA_ONNX}", f"onnx/{_EMBEDDINGGEMMA_ONNX}_data", "tokenizer.json"
+    found = [
+        try_to_load_from_cache(_EMBEDDINGGEMMA_REPO, name, revision=_EMBEDDINGGEMMA_REVISION)
+        for name in names
+    ]
+    if not all(isinstance(path, str) for path in found):
+        repo = "models--" + _EMBEDDINGGEMMA_REPO.replace("/", "--")
+        refuse_download("embeddinggemma", os.path.join(constants.HF_HUB_CACHE, repo))
+    return found
 
 
 # Embeddinggemma-300m ONNX (q8) — 100+ languages, MRL-truncated to 384 dims so
@@ -864,33 +909,36 @@ class EmbeddinggemmaONNX:
                     "Reinstall with: pip install --upgrade --force-reinstall mempalace"
                 ) from e
 
-            logger.info(
-                "Downloading %s/%s (cached after first run)…",
-                _EMBEDDINGGEMMA_REPO,
-                _EMBEDDINGGEMMA_ONNX,
-            )
-            # token=False: the repo is public, and without it the library sends
-            # the user's stored Hugging Face token with each request.
-            model_path = hf_hub_download(
-                _EMBEDDINGGEMMA_REPO,
-                subfolder="onnx",
-                filename=_EMBEDDINGGEMMA_ONNX,
-                revision=_EMBEDDINGGEMMA_REVISION,
-                token=False,
-            )
-            data_path = hf_hub_download(
-                _EMBEDDINGGEMMA_REPO,
-                subfolder="onnx",
-                filename=_EMBEDDINGGEMMA_ONNX + "_data",
-                revision=_EMBEDDINGGEMMA_REVISION,
-                token=False,
-            )
-            tok_path = hf_hub_download(
-                _EMBEDDINGGEMMA_REPO,
-                filename="tokenizer.json",
-                revision=_EMBEDDINGGEMMA_REVISION,
-                token=False,
-            )
+            if egress.policy().level == egress.ASK:
+                logger.info(
+                    "Downloading %s/%s (cached after first run)…",
+                    _EMBEDDINGGEMMA_REPO,
+                    _EMBEDDINGGEMMA_ONNX,
+                )
+                # token=False: the repo is public, and without it the library sends
+                # the user's stored Hugging Face token with each request.
+                model_path = hf_hub_download(
+                    _EMBEDDINGGEMMA_REPO,
+                    subfolder="onnx",
+                    filename=_EMBEDDINGGEMMA_ONNX,
+                    revision=_EMBEDDINGGEMMA_REVISION,
+                    token=False,
+                )
+                data_path = hf_hub_download(
+                    _EMBEDDINGGEMMA_REPO,
+                    subfolder="onnx",
+                    filename=_EMBEDDINGGEMMA_ONNX + "_data",
+                    revision=_EMBEDDINGGEMMA_REVISION,
+                    token=False,
+                )
+                tok_path = hf_hub_download(
+                    _EMBEDDINGGEMMA_REPO,
+                    filename="tokenizer.json",
+                    revision=_EMBEDDINGGEMMA_REVISION,
+                    token=False,
+                )
+            else:
+                model_path, data_path, tok_path = _embeddinggemma_from_cache()
             # Both downloads above are symlinks into the blob store; on a
             # sharded store they resolve apart and ORT rejects the model.
             model_path = _co_locate_external_data(model_path, data_path)
@@ -1075,6 +1123,15 @@ class EmbeddingAPIError(RuntimeError):
         super().__init__(url_origins(redact_secrets(message)))
 
 
+class EmbeddingRefused(egress.Refused, EmbeddingAPIError):
+    """``egress_policy`` does not let the text go to the endpoint, or a model be downloaded.
+    Nothing was sent. An ``EmbeddingAPIError`` too, so that it is handled wherever one is."""
+
+    def __init__(self, refused: egress.EgressRefused):
+        super().__init__(str(refused))
+        self.remedy = refused.remedy
+
+
 class OpenAICompatEmbeddingFunction:
     """ChromaDB-compatible EF backed by an OpenAI-compatible ``/v1/embeddings``
     endpoint (LM Studio, llama.cpp, vLLM, Ollama's OpenAI shim, etc.).
@@ -1118,8 +1175,13 @@ class OpenAICompatEmbeddingFunction:
         return self(input)
 
     def __call__(self, input):  # noqa: A002 — ChromaDB EF protocol uses `input`
-        from mempalace.llm_client import LLMError, post_json
+        from mempalace.llm_client import LLMError, admit_model, post_json
         from mempalace.redact_gates import redact_documents
+
+        try:
+            admit_model(self._url, self._model, "text to embed")
+        except egress.EgressRefused as exc:
+            raise EmbeddingRefused(exc) from exc
 
         # Some hosted (Cloudflare-fronted) endpoints 403 the default
         # ``Python-urllib`` User-Agent — send our own.
@@ -1356,6 +1418,9 @@ MODEL_ERROR_CLASS_NAMES = frozenset(
         "UnknownEmbeddingModelError",
         "EmbeddingFunctionUnavailableError",
         "EmbeddingAPIError",
+        "EgressRefused",
+        "EmbeddingRefused",
+        "BackendRefused",
         "EmbedderIdentityMismatchError",
         "EmbedderIdentityRecordError",
         "DimensionMismatchError",
@@ -1364,6 +1429,8 @@ MODEL_ERROR_CLASS_NAMES = frozenset(
 )
 # ``error`` of the MCP / search result for an EmbeddingAPIError.
 EMBEDDING_API_UNAVAILABLE_ERROR = "Embedding API unavailable"
+# ``error`` of the MCP / search result for what ``egress_policy`` refused.
+REFUSED_ERROR = "Not allowed by the network settings"
 _MODEL_REFUSAL_HINT = (
     "Set embedding_model back to the model the palace was built with, "
     "or re-embed the palace as the details describe."
@@ -1382,7 +1449,10 @@ _EMBEDDING_API_HINT = (
 
 
 def _model_error_class(exc: BaseException) -> Optional[type]:
-    """The model-error class ``exc`` is an instance of, or None."""
+    """The model-error class ``exc`` is an instance of, or None. What ``egress_policy`` refused is
+    one too: it stays refused until a setting is changed."""
+    if isinstance(exc, egress.Refused):
+        return type(exc)
     from .backends.base import (
         DimensionMismatchError,
         EmbedderIdentityMismatchError,
@@ -1435,7 +1505,9 @@ def model_error_result(exc: BaseException, *, palace_path=None, log=None) -> Opt
     cls = _model_error_class(exc)
     if cls is None:
         return None
-    if cls is UnknownEmbeddingModelError:
+    if issubclass(cls, egress.Refused):
+        kind, hint = REFUSED_ERROR, egress.REFUSED_HINT
+    elif cls is UnknownEmbeddingModelError:
         kind, hint = UNKNOWN_EMBEDDING_MODEL_ERROR, _UNKNOWN_MODEL_HINT
     elif cls is EmbeddingFunctionUnavailableError:
         kind, hint = EMBEDDING_FUNCTION_UNAVAILABLE_ERROR, _UNAVAILABLE_EF_HINT
@@ -1775,6 +1847,8 @@ def probe_dimension(device: Optional[str] = None, model: Optional[str] = None) -
         ef = get_embedding_function(device=device, model=model)
         vectors = ef(input=["probe"])
         dim = len(vectors[0]) if vectors and vectors[0] is not None else 0
+    except EmbeddingRefused:
+        return 0  # said when a text is embedded
     except Exception as exc:
         log = logger.warning if first_time("embedding", "dim-probe", name) else logger.debug
         log(

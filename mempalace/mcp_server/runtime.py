@@ -102,6 +102,7 @@ def _route_stdio_request(request: dict):
 def _send_stdio_request(request: dict):
     import urllib.error
 
+    from ..egress import EgressRefused
     from ..hub_client import FORWARD_ERRORS, proxy_error_response, sent_nothing
 
     hub = _hub_proxy_target()
@@ -111,6 +112,12 @@ def _send_stdio_request(request: dict):
         from ..mcp_proxy import _annotate_forwarded_update_status
 
         return _annotate_forwarded_update_status(request, hub.post(request))
+    except EgressRefused as exc:
+        # The hub holds the writer lease, so a tool does not run here instead. The rest, such as
+        # the list of the tools, has nothing of the user in it.
+        if request.get("method") == "tools/call":
+            return proxy_error_response(request, hub.base_url, exc)
+        return handle_request(request)
     except FORWARD_ERRORS as exc:
         reached_hub = isinstance(exc, urllib.error.HTTPError)
         if sent_nothing(exc) or (not reached_hub and not _request_is_mutating(request)):
@@ -398,7 +405,9 @@ def main():
     global _args
 
     from .._freed_memory import overwrite_freed_memory
+    from ..egress import install_guard
 
+    install_guard()
     overwrite_freed_memory()
     _args = _parse_args()
     _apply_server_flags(palace=_args.palace, backend=_args.backend, read_only=_args.read_only)

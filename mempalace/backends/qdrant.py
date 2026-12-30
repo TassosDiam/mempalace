@@ -50,6 +50,7 @@ from .base import (
     QueryResult,
     UnsupportedCapabilityError,
     _IncludeSpec,
+    refuse_unjudged,
     validate_write_batch,
 )
 
@@ -205,6 +206,7 @@ class _QdrantRESTClient:
         body: Optional[dict] = None,
         query: Optional[dict] = None,
     ) -> dict:
+        refuse_unjudged("qdrant")
         url = f"{self._config.url}{path}"
         if query:
             url = f"{url}?{urlparse.urlencode(query)}"
@@ -1326,6 +1328,7 @@ class QdrantBackend(RemoteMarkerMixin, BaseBackend):
         write_embedder_sidecar(self._embedder_sidecar_path(palace), collection_name, identity)
 
     def _client(self, config: _QdrantConfig) -> _QdrantRESTClient:
+        refuse_unjudged("qdrant")
         if self._closed:
             raise BackendClosedError("QdrantBackend has been closed")
         with self._lock:

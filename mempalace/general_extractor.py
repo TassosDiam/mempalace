@@ -521,6 +521,9 @@ def _split_by_turns(lines: List[str], turn_patterns: List[re.Pattern]) -> List[s
 if __name__ == "__main__":
     import sys
 
+    from .egress import install_guard
+
+    install_guard()
     if len(sys.argv) < 2:
         print("Usage: python general_extractor.py <file>")
         print()

@@ -25,6 +25,8 @@ next) never touches the sync logic here.
 
 import logging
 
+from ._once import first_time
+from .egress import Refused, with_remedy
 from .logstream import MAX_ORIGIN_SEQ
 from .paths import home_as_tilde
 from .transport import (
@@ -194,6 +196,13 @@ def sync_all(ls, palace_path: str, transport=None) -> list[dict]:
             # Anything a peer can provoke, a malformed reply included, is
             # that peer's error: the round goes on to the next one.
             why = _shown(exc)
-            logger.warning("logstream sync with %s failed: %s", name, why)
-            results.append({"peer_name": name, "peer_url": peer.get("url"), "error": why})
+            stats = {"peer_name": name, "peer_url": peer.get("url"), "error": why}
+            if isinstance(exc, Refused):
+                # It stays refused in every round, so it is said once.
+                stats["refused"] = True
+                if first_time("logstream sync refused", name, why):
+                    logger.warning("logstream sync with %s: %s", name, with_remedy(exc))
+            else:
+                logger.warning("logstream sync with %s failed: %s", name, why)
+            results.append(stats)
     return results

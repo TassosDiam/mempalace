@@ -17,6 +17,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import ClassVar, Iterable, Optional, Protocol, runtime_checkable
 
+from .. import egress
 from ..timeutil import recency_key
 
 # ---------------------------------------------------------------------------
@@ -26,6 +27,26 @@ from ..timeutil import recency_key
 
 class BackendError(Exception):
     """Base class for every storage-backend error raised by core."""
+
+
+class BackendRefused(egress.Refused, BackendError):
+    """``egress_policy`` does not allow the backend. A ``BackendError`` too, so that it is handled
+    wherever one is."""
+
+    def __init__(self, refused: egress.EgressRefused):
+        super().__init__(str(refused))
+        self.remedy = refused.remedy
+
+
+def refuse_unjudged(backend: str) -> None:
+    """Raise :class:`BackendRefused` in ``local-only`` and ``deny``, for a backend whose library
+    or address is not judged. Called at each use, since the level can change in between."""
+    try:
+        egress.refuse_outside_ask(
+            f"a connection of the backend {backend}", "Where it goes is not checked yet."
+        )
+    except egress.EgressRefused as exc:
+        raise BackendRefused(exc) from exc
 
 
 class PalaceNotFoundError(BackendError, FileNotFoundError):

@@ -54,6 +54,7 @@ def cmd_init(args):
                 endpoint=getattr(args, "llm_endpoint", None),
                 api_key=getattr(args, "llm_api_key", None),
             )
+            candidate.admit()
             if (
                 provider_name == "openai-compat"
                 and getattr(candidate, "api_key_source", None) == "env"
@@ -76,6 +77,8 @@ def cmd_init(args):
                     f"  No LLM provider reachable ({msg}). "
                     f"Running heuristics-only — pass --no-llm to silence this."
                 )
+        except EgressRefused as exc:
+            print(f"  LLM skipped: {exc}\n  {exc.remedy} Running heuristics-only.")
         except LLMError as e:
             print(
                 f"  LLM init failed ({e}). Running heuristics-only — pass --no-llm to silence this."
@@ -170,9 +173,8 @@ def _external_llm_accepted(candidate, provider_name: str, args) -> bool:
     Asked before the availability probe too, so the endpoint hears nothing,
     not even the key, until there is a yes. The yes is needed wherever the key
     came from (``--llm-api-key``, the environment, or none), as for `rooms` and
-    `kg normalize`; ``--accept-external-llm`` or ``MEMPALACE_ACCEPT_EXTERNAL_LLM``
-    give it ahead, for CI and other non-interactive runs, and no answer means
-    no.
+    `kg normalize`; ``--accept-external-llm`` gives it ahead, for CI and other
+    non-interactive runs, and no answer means no.
     """
     from ..llm_client import require_external_consent
 
@@ -196,7 +198,7 @@ def _external_llm_accepted(candidate, provider_name: str, args) -> bool:
         return True
     print(
         "  Declined — falling back to heuristics-only. Pass --accept-external-llm "
-        "(or set MEMPALACE_ACCEPT_EXTERNAL_LLM=1) to skip this prompt."
+        "to skip this prompt."
     )
     return False
 

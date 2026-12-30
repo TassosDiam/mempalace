@@ -13,10 +13,13 @@ class DaemonListener:
     ``caught`` holds ``(client_address, Authorization)`` per request. With
     ``proof_key`` it answers the proof challenge with that key, under
     ``context``. ``post_status`` is the status every POST gets; with
-    ``drop_post`` a POST is read and the connection closed without a reply.
+    ``drop_post`` a POST is read and the connection closed without a reply. ``level`` is the
+    ``egress_policy`` it says it has; one of an older version says none.
     """
 
-    def __init__(self, *, proof_key=None, context=None, post_status=200, drop_post=False):
+    def __init__(
+        self, *, proof_key=None, context=None, post_status=200, drop_post=False, level=None
+    ):
         caught = self.caught = []
 
         class Handler(BaseHTTPRequestHandler):
@@ -39,6 +42,8 @@ class DaemonListener:
                         context=context or server_registry.DAEMON_PROOF_CONTEXT,
                     )
                     self.send_header(server_registry.LISTENER_PROOF_HEADER, proof)
+                    if level is not None:
+                        self.send_header(server_registry.EGRESS_POLICY_HEADER, level)
                 self.end_headers()
                 self.wfile.write(body)
 

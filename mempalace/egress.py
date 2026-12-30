@@ -37,8 +37,10 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import os
 import re
 import socket
+import sys
 import threading
 from typing import Any, List, NamedTuple, Optional, Tuple
 from urllib.parse import urlsplit
@@ -146,8 +148,7 @@ def policy() -> Policy:
 def status_line() -> str:
     """The level and where it came from, for ``mempalace status``."""
     level, source = policy()
-    line = f'Network: egress_policy "{level}" ({source}).'
-    return line if level == ASK else f"{line} This version does not enforce it yet."
+    return f'Network: egress_policy "{level}" ({source}).'
 
 
 # ── egress_hosts ─────────────────────────────────────────────────────────
@@ -292,9 +293,10 @@ class Destination(NamedTuple):
     where: str
     # Those a connection may go to; none for an external host, which can be behind a proxy.
     addresses: Tuple[str, ...] = ()
-    name: str = ""  # the name that was looked up
+    name: str = ""  # the name that was looked up, or would have been
 
 
+_this_thread = threading.local()  # ``looks_up`` while the gate itself asks the resolver
 _names: dict = {}  # the verdict on each name that was judged inside the network
 _moved: set = set()  # those of them that did not answer at their addresses
 
@@ -325,7 +327,8 @@ def check_address(url: str) -> None:
 
 def judge(url: Optional[str]) -> Destination:
     """What the host of ``url`` is, and the addresses that say so. An address that cannot be read
-    is external."""
+    is external, and so is every name in ``deny``, where none is looked up: the question itself
+    goes to the network."""
     try:
         _scheme, host, _port = _read(url)
     except ValueError:
@@ -340,6 +343,8 @@ def judge(url: Optional[str]) -> Destination:
     short = "." not in name or name.endswith(".local") or name == "host.docker.internal"
     if not short and not listed(url):
         return Destination(EXTERNAL)
+    if policy().level == DENY:
+        return Destination(EXTERNAL, name=host)
     return _judge_name(host, short) or Destination(EXTERNAL)
 
 
@@ -361,10 +366,13 @@ def _judge_name(host: str, short: bool) -> Optional[Destination]:
 
 def _look_up(host: str) -> List[str]:
     """Every address of ``host``, in the resolver's order; none when it has no answer."""
+    _this_thread.looks_up = True
     try:
         answers = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except (OSError, UnicodeError):
         return []
+    finally:
+        _this_thread.looks_up = False
     found = []
     for answer in answers:
         address = answer[4][0]
@@ -403,3 +411,204 @@ def is_https_to(url: Optional[str], host: str) -> bool:
         return scheme == "https" and _written(named) == host
     except ValueError:
         return False
+
+
+# ── What the level allows ────────────────────────────────────────────────
+
+
+class Refused(Exception):
+    """Something that ``egress_policy`` does not allow. No connection was opened for it.
+
+    The text says what was refused and by which level. How to allow it is only in ``remedy``, for
+    a person at a terminal: the text also reaches an agent through a tool result, and one that
+    names a file, a key and a value is an instruction which the agent can carry out itself.
+    """
+
+    remedy = ""
+
+
+# What a tool result adds to the text.
+REFUSED_HINT = "Which connections MemPalace may open is for the user to decide."
+
+
+class EgressRefused(Refused, OSError):
+    """The refusal as the gate raises it: an ``OSError``, so whoever waits for a failed connection
+    treats it as one. A layer with an error class of its own raises that in its place."""
+
+    def __init__(self, said: str, remedy: str):
+        super().__init__(f"Refused: {said}.")
+        self.remedy = remedy
+
+
+def with_remedy(exc: BaseException) -> str:
+    """The text of ``exc`` for a person at a terminal, with the remedy when it is a refusal."""
+    return f"{exc}\n{exc.remedy}" if isinstance(exc, Refused) else str(exc)
+
+
+def _refused(said: str, remedy: str, now: Policy) -> EgressRefused:
+    return EgressRefused(
+        f'{said}egress_policy "{now.level}", which is a setting of the user)',
+        f"{remedy} The level comes from {now.source}.",
+    )
+
+
+def admit(url: Optional[str], what: str) -> Destination:
+    """Where ``url`` goes, for ``what`` that is to be sent there. Raises :class:`EgressRefused`
+    when the level does not allow it. Called before anything is opened."""
+    now, destination = policy(), judge(url)
+    where = destination.where
+    if now.level == ASK or where == THIS_MACHINE:
+        return destination
+    if now.level == LOCAL_ONLY and where == PRIVATE_NETWORK:
+        _admitted.update(map(_plain, destination.addresses))
+        return destination
+    from ._net import url_origin
+
+    if where == PRIVATE_NETWORK:
+        remedy = '"local-only" allows the private network. For this machine, write 127.0.0.1.'
+    elif destination.name:
+        where, remedy = "a name", "Names are not looked up at this level: write the address."
+    else:
+        where, remedy = "external host", 'Only "ask" allows an external host.'
+        if now.level == LOCAL_ONLY and _is_full_name(url):
+            remedy += " If all its addresses are private, list it in egress_hosts."
+    raise _refused(f"{what} to {url_origin(url)} ({where}, ", remedy, now)
+
+
+def _is_full_name(url: Optional[str]) -> bool:
+    try:
+        host = _read(url)[1]
+    except ValueError:
+        return False
+    return "." in host.removesuffix(".") and _literal(host) is None
+
+
+def refuse_outside_ask(what: str, why: str) -> None:
+    """Raise :class:`EgressRefused` in ``local-only`` and ``deny``, for ``what`` can send data
+    out by a way that is not judged. ``why`` starts the remedy."""
+    now = policy()
+    if now.level != ASK:
+        raise _refused(f"{what} (", f'{why} Only "ask" allows it.', now)
+
+
+def check_listener(bind: Optional[str], published: bool = False) -> None:
+    """Raise :class:`EgressRefused` in ``local-only`` and ``deny``, for a server that other
+    machines can reach: at the address ``bind``, or since a proxy publishes it."""
+    if published or reaches_other_machines(bind):
+        refuse_outside_ask(
+            "a server that a proxy publishes to other machines"
+            if published
+            else f"a server on {bind}, which other machines can reach",
+            "Let it listen on 127.0.0.1, with no MEMPALACE_MCP_EXTRA_ALLOWED_HOSTS.",
+        )
+
+
+def check_server(level: Optional[str], server: str) -> None:
+    """Raise :class:`EgressRefused` when ``server``, which would do the work of this process, has
+    a looser level. ``None`` is a server that names none, since its version knows none.
+
+    A server keeps the variable it started with, and work handed to it goes where its level
+    allows."""
+    now = policy()
+    known = level in LEVELS
+    if LEVELS.index(level if known else ASK) >= LEVELS.index(now.level):
+        return
+    theirs = f'"{level}"' if known else "none"
+    raise EgressRefused(
+        f'this command runs with egress_policy "{now.level}", {server} with {theirs}',
+        f"Restart {server} with the same setting. The level here comes from {now.source}.",
+    )
+
+
+# ── The second net ───────────────────────────────────────────────────────
+
+_CONNECTS = frozenset({"socket.connect", "socket.sendto", "socket.sendmsg"})
+_LOOKUPS = frozenset({"socket.getaddrinfo", "socket.gethostbyname"})
+_REVERSE_LOOKUPS = frozenset({"socket.gethostbyaddr", "socket.getnameinfo"})
+_WATCHED = _CONNECTS | _LOOKUPS | _REVERSE_LOOKUPS
+
+_admitted: set = set()  # the addresses on the private network that ``admit`` let through
+_own_process = False
+_guarded = False
+
+
+def install_guard() -> None:
+    """Keep this whole process to the level, also what does not ask the gate: a library, or code
+    that forgot to.
+
+    Each entry point of MemPalace calls it first, before the libraries load. ``import mempalace``
+    does not: a program that has it as a library keeps its own network. Nothing changes in
+    ``ask``. In the other two levels an audit hook of Python refuses a connection to what the
+    gate did not let through and the lookup of a name, the telemetry of the libraries is off
+    whatever the shell says, and ``huggingface_hub`` is offline.
+
+    The hook cannot be taken out, so it asks for the level each time. It does not see what native
+    code opens by itself: gRPC, libpq, ``hf_xet``, a child process.
+    """
+    global _own_process, _guarded
+    _own_process = True
+    if policy().level == ASK:
+        return
+    os.environ["ANONYMIZED_TELEMETRY"] = "False"
+    os.environ["ORT_DISABLE_TELEMETRY"] = os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    hub_offline()
+    if not _guarded:
+        _guarded = True
+        sys.addaudithook(_guard)
+
+
+def hub_offline() -> bool:
+    """Put ``huggingface_hub`` in its offline mode, if this process is MemPalace's own. Whether
+    the library is in it."""
+    if _own_process:
+        os.environ["HF_HUB_OFFLINE"] = "1"
+    constants = sys.modules.get("huggingface_hub.constants")
+    if constants is None:  # it reads the variable when it loads
+        return _own_process
+    if _own_process:
+        constants.HF_HUB_OFFLINE = True
+    return bool(constants.HF_HUB_OFFLINE)
+
+
+def _guard(event: str, args: tuple) -> None:
+    if event not in _WATCHED:
+        return
+    now = policy()
+    if now.level == ASK:
+        return
+    target = args[1] if event in _CONNECTS else args[0]
+    if event in _LOOKUPS:
+        host, said = target, "a lookup of"
+    elif isinstance(target, tuple):
+        host, said = target[0], "a connection to"
+    elif event in _CONNECTS:
+        return  # a UNIX socket, or a message on a connection that is open
+    else:
+        host, said = target, "a lookup of"
+    if not host:
+        return  # a connection to this machine, or the address that a server is to listen on
+    host = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host)
+    address = "127.0.0.1" if host.lower().removesuffix(".") == "localhost" else _literal(host)
+    if address is None:
+        if event in _LOOKUPS and getattr(_this_thread, "looks_up", False):
+            return
+        where = "a name"
+    elif event in _LOOKUPS:
+        return  # nobody is asked for it
+    else:
+        where = _where(address)
+        if where == THIS_MACHINE:
+            return
+        if event in _CONNECTS and now.level == LOCAL_ONLY and _plain(address) in _admitted:
+            return
+    raise _refused(
+        f"{said} {host} ({where}, ",
+        "It did not pass the network gate, which is a fault in MemPalace or in a library it uses.",
+        now,
+    )
+
+
+def _plain(address: str) -> str:
+    """``address`` without its interface, and an IPv4 address without its IPv6 form."""
+    parsed = ipaddress.ip_address(address.partition("%")[0])
+    return str(getattr(parsed, "ipv4_mapped", None) or parsed)

@@ -17,8 +17,11 @@ from mempalace import server_registry
 LISTENER_KEY = "test-listener-key-0123456789abcdef"
 
 
-def answer_healthz(handler: BaseHTTPRequestHandler, key: str | None = LISTENER_KEY) -> bool:
-    """Serve ``/healthz`` with the listener proof. False for any other path.
+def answer_healthz(
+    handler: BaseHTTPRequestHandler, key: str | None = LISTENER_KEY, level: str | None = None
+) -> bool:
+    """Serve ``/healthz`` with the listener proof, and with the ``egress_policy`` ``level`` unless
+    the hub is of a version that has none. False for any other path.
 
     The handler must speak HTTP/1.1 (``protocol_version``) so the connection
     stays open for the request the client sends next.
@@ -36,6 +39,8 @@ def answer_healthz(handler: BaseHTTPRequestHandler, key: str | None = LISTENER_K
             server_registry.LISTENER_PROOF_HEADER,
             server_registry.listener_proof(key, nonce, handler.connection.getsockname()),
         )
+        if level is not None:
+            handler.send_header(server_registry.EGRESS_POLICY_HEADER, level)
     handler.end_headers()
     handler.wfile.write(body)
     return True
@@ -56,8 +61,16 @@ class ProvingHub:
     Authorization header in ``tokens`` and every body in ``bodies``.
     """
 
-    def __init__(self, answer=None, *, key: str | None = LISTENER_KEY, host: str = "127.0.0.1"):
+    def __init__(
+        self,
+        answer=None,
+        *,
+        key: str | None = LISTENER_KEY,
+        host: str = "127.0.0.1",
+        level: str | None = None,
+    ):
         self.key = key
+        self.level = level
         self.tokens: list = []
         self.bodies: list = []
         self.healthz_hits = 0
@@ -72,7 +85,7 @@ class ProvingHub:
 
             def do_GET(self):
                 outer.healthz_hits += 1
-                if not answer_healthz(self, outer.key):
+                if not answer_healthz(self, outer.key, outer.level):
                     self.send_error(404)
 
             def do_POST(self):

@@ -17,6 +17,7 @@ def _rooms_llm_provider(args):
     except LLMError as exc:
         print(f"  LLM unavailable ({provider_name}/{provider_model}): {exc}")
         sys.exit(1)
+    candidate.admit()
     if candidate.is_external_service:
         from ..llm_client import require_external_consent
 

@@ -48,6 +48,7 @@ from .base import (
     QueryResult,
     UnsupportedFilterError,
     _IncludeSpec,
+    refuse_unjudged,
     validate_write_batch,
 )
 
@@ -290,7 +291,7 @@ class MilvusCollection(BaseCollection):
         remote_collection: str,
     ):
         self._backend = backend
-        self._client = client
+        self._opened_client = client
         self._config = config
         self._palace = palace
         self._collection_name = collection_name
@@ -299,6 +300,11 @@ class MilvusCollection(BaseCollection):
         self._closed = False
         self._known_dimension: Optional[int] = None
         self._known_native_lexical: Optional[bool] = None
+
+    @property
+    def _client(self):
+        refuse_unjudged("milvus")
+        return self._opened_client
 
     def _ensure_open(self) -> None:
         if self._closed or self._backend._closed:
@@ -911,6 +917,7 @@ class MilvusBackend(RemoteMarkerMixin, BaseBackend):
         write_embedder_sidecar(self._embedder_sidecar_path(palace), collection_name, identity)
 
     def _client(self, config: _MilvusConfig):
+        refuse_unjudged("milvus")
         if self._closed:
             raise BackendClosedError("MilvusBackend has been closed")
         with self._lock:

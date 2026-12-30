@@ -297,7 +297,9 @@ if __name__ == "__main__":
     import argparse
 
     from ._freed_memory import overwrite_freed_memory
+    from .egress import install_guard
 
+    install_guard()
     overwrite_freed_memory()
     parser = argparse.ArgumentParser(description="Ingest daily summaries into the palace")
     parser.add_argument("--dir", required=True, help="Path to daily_summaries directory")

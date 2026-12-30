@@ -30,7 +30,7 @@ def _error_text(exc) -> str:
 
     try:
         if not isinstance(exc, SecretPatternsUnavailable):
-            return _shown(paths.home_as_tilde(exc))
+            return _shown(paths.home_as_tilde(with_remedy(exc)))
     except SecretPatternsUnavailable as broken:
         exc = broken
     return why_unavailable(exc)

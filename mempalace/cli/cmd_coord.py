@@ -599,6 +599,12 @@ def cmd_task(args):
         elif args.task_action == "launch":
             import subprocess
 
+            from ..egress import refuse_outside_ask
+
+            refuse_outside_ask(
+                f"starting {args.runner} for a task",
+                "It sends what it reads of the task and the palace to its own provider.",
+            )
             try:
                 if task_file:
                     task = json.loads(Path(task_file).read_text(encoding="utf-8"))

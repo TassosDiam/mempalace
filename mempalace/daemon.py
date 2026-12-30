@@ -27,9 +27,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from . import paths, server_registry
+from . import egress, paths, server_registry
 from ._env import env_float, env_int
-from ._net import bind_without_reverse_dns
+from ._net import bind_without_reverse_dns, connection_to
 from ._proc import (
     kernel32 as _kernel32,
     pid_alive as _pid_alive,
@@ -1044,7 +1044,8 @@ def run_server(palace_path: str, *, backend: str | None = None, port: int = 0) -
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
-            self.send_header(server_registry.LISTENER_PROOF_HEADER, proof)
+            for name, value in server_registry.proof_headers(proof).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
             # Kept open: the client sends its authorized request on this
@@ -1273,7 +1274,10 @@ class DaemonClient:
         body: dict[str, Any] | None = None,
         *,
         timeout: float = 5.0,
+        is_work: bool = False,
     ) -> dict[str, Any]:
+        """``is_work`` marks what the daemon does in place of this process. It goes to no daemon
+        with a looser ``egress_policy``, which can still be asked how it is, or to stop."""
         data = None if body is None else dumps_internal(body).encode("utf-8")
         headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
         # http.client, not urllib: no proxy discovery (on macOS urllib's runs
@@ -1281,8 +1285,8 @@ class DaemonClient:
         # connection whose listener just proved it is this daemon.
         transport_errors = (OSError, ValueError, http.client.HTTPException)
         try:
-            conn = self._verified_connection(timeout)
-        except DaemonError:
+            conn = self._verified_connection(timeout, is_work)
+        except (DaemonError, egress.EgressRefused):
             raise
         except transport_errors as exc:
             raise DaemonNotAccepted(str(exc) or type(exc).__name__) from exc
@@ -1321,13 +1325,15 @@ class DaemonClient:
                 f"daemon returned non-JSON response of {len(raw)} characters"
             ) from exc
 
-    def _verified_connection(self, timeout: float) -> http.client.HTTPConnection:
+    def _verified_connection(self, timeout: float, is_work: bool) -> http.client.HTTPConnection:
         """An open connection to the daemon, after it proved it holds this run's key."""
-        conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
+        conn = connection_to(self.base_url, "work for the palace daemon", timeout)
         try:
-            server_registry.prove_listener(
+            level = server_registry.prove_listener(
                 conn, self.listener_key, "/proof", context=server_registry.DAEMON_PROOF_CONTEXT
             )
+            if is_work:
+                egress.check_server(level, "the palace daemon")
             return conn
         except server_registry.ListenerIdentityError as exc:
             conn.close()
@@ -1354,6 +1360,7 @@ class DaemonClient:
             "POST",
             "/jobs",
             {"kind": kind, "payload": payload, "dedupe_key": dedupe_key, "priority": priority},
+            is_work=True,
         )["job"]
 
     def get_job(self, job_id: str) -> dict[str, Any]:
@@ -1885,7 +1892,9 @@ def _cmd_serve(args) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     from ._freed_memory import overwrite_freed_memory
+    from .egress import install_guard
 
+    install_guard()
     overwrite_freed_memory()
     parser = argparse.ArgumentParser(description="MemPalace daemon internals")
     sub = parser.add_subparsers(dest="command", required=True)

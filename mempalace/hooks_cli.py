@@ -1304,8 +1304,10 @@ def run_detached_diary_checkpoint(payload_path: str) -> None:
     lock that write needs.
     """
     from ._freed_memory import overwrite_freed_memory
+    from .egress import install_guard
     from .miner import _arm_hook_mine_exit_watchdog, _cleanup_mine_pid_file
 
+    install_guard()
     overwrite_freed_memory()
     exit_code = 0
     try:

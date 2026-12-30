@@ -63,6 +63,17 @@ except ImportError:  # an older installed mempalace
         return False
 
 
+try:
+    from mempalace.egress import EgressRefused, install_guard
+except ImportError:  # an older installed mempalace
+
+    class EgressRefused(OSError):
+        pass
+
+    def install_guard() -> None:
+        pass
+
+
 # `mempalace.mcp_server` is imported lazily on demand (and exposed as `bridge.mp`
 # via PEP 562 module `__getattr__`) so hub-proxied runs never load chromadb,
 # onnxruntime, tokenizers, or a duplicate vector matrix, while callers/tests
@@ -249,9 +260,12 @@ def _hub_call(
     *,
     timeout: float = _HUB_CALL_TIMEOUT_S,
 ) -> dict[str, Any]:
-    """Call an MCP tool on the live hub, raising `_HubFallback` if unreachable."""
+    """Call an MCP tool on the live hub, raising `_HubFallback` if unreachable. A hub that
+    `egress_policy` does not let this process use is no reason to read the palace beside it."""
     try:
         payload = hub.call_tool(tool_name, arguments or {}, timeout=timeout)
+    except EgressRefused:
+        raise
     except FORWARD_ERRORS as exc:
         raise _HubFallback(str(exc)) from exc
     if not isinstance(payload, dict):
@@ -1255,6 +1269,7 @@ _HANDLERS = {
 
 
 def main() -> None:
+    install_guard()
     # A long-lived bridge: cap BLAS/OpenMP pools before a local fallback can
     # import mempalace.mcp_server (and with it numpy).
     cap_server_blas_threads()

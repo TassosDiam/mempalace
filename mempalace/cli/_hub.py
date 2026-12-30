@@ -183,6 +183,8 @@ def _forward_search_to_hub(args, palace_path: str) -> bool:
             _abort_live_hub_search("the registered palace hub rejected authentication")
         print(f"mempalace: hub rejected search ({exc.code} {exc.reason})", file=sys.stderr)
         sys.exit(1)
+    except EgressRefused:
+        raise
     except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
         print(
             f"mempalace: hub at {hub.base_url} did not complete the search ({exc}); "
@@ -315,6 +317,8 @@ def _forward_mine_to_hub(args, palace_path: str, *, include_ignored=None) -> boo
         # The hub answered — the request reached it, so no direct fallback.
         print(f"mempalace: hub rejected mine ({exc.code} {exc.reason})", file=sys.stderr)
         sys.exit(1)
+    except EgressRefused:
+        raise
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
         print(
             f"mempalace: hub at {hub.base_url} did not complete the mine ({exc}); "
@@ -466,6 +470,8 @@ def _forward_sync_to_hub(args, palace_path: str) -> bool:
         # The hub answered - the request reached it, so no direct fallback.
         print(f"mempalace: hub rejected sync ({exc.code} {exc.reason})", file=sys.stderr)
         sys.exit(1)
+    except EgressRefused:
+        raise
     except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
         print(
             f"mempalace: hub at {hub.base_url} did not complete the sync ({exc}); "

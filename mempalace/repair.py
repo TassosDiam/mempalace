@@ -3748,7 +3748,9 @@ def _apply_max_seq_id_plan(
 
 if __name__ == "__main__":
     from ._freed_memory import overwrite_freed_memory
+    from .egress import install_guard
 
+    install_guard()
     overwrite_freed_memory()
     p = argparse.ArgumentParser(description="MemPalace repair tools")
     p.add_argument("command", choices=["status", "scan", "prune", "rebuild"])

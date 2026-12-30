@@ -411,4 +411,7 @@ def main():
 
 
 if __name__ == "__main__":
+    from mempalace.egress import install_guard
+
+    install_guard()
     main()

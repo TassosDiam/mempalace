@@ -118,6 +118,7 @@ def test_model_load_is_lazy_and_uses_pinned_revision_float32(monkeypatch):
     assert captured["kwargs"] == {
         "device": "cpu",
         "revision": DEFAULT_REVISION,
+        "local_files_only": False,
         "model_kwargs": {"dtype": "float32"},
         "config_kwargs": {"audio_config": None},
     }

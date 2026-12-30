@@ -76,6 +76,9 @@ class FakeProvider:
         self.follow_up = follow_up
         self.calls = []
 
+    def admit(self):
+        pass
+
     def classify(self, system, user, json_mode=True, think=None):
         self.calls.append((system, user))
         text = self.text if len(self.calls) == 1 else (self.follow_up or "{}")

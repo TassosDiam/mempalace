@@ -76,6 +76,7 @@ from .base import (
     UnsupportedFilterError,
     _IncludeSpec,
     recency_sort_key,
+    refuse_unjudged,
     validate_write_batch,
 )
 
@@ -444,6 +445,7 @@ class _PgVectorClient:
         self._lock = threading.RLock()
 
     def _connect(self):
+        refuse_unjudged("pgvector")
         try:
             import psycopg
         except ImportError as exc:  # pragma: no cover - exercised only without the extra

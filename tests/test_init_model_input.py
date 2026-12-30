@@ -559,12 +559,25 @@ def test_a_yes_sends(tmp_path, monkeypatch):
     assert provider.classify.called
 
 
-def test_the_accept_variable_skips_the_question(tmp_path, monkeypatch):
+def test_the_accept_variable_does_not_answer_the_question(tmp_path, monkeypatch):
     monkeypatch.setenv("MEMPALACE_ACCEPT_EXTERNAL_LLM", "1")
     provider = _external("flag")
     asked = _run_init(tmp_path, monkeypatch, provider, answer=None)
+    assert asked
+    assert not provider.classify.called
+
+
+def test_nothing_is_asked_about_what_the_level_refuses(tmp_path, monkeypatch, capsys):
+    from mempalace.egress import EgressRefused
+
+    provider = _external("flag")
+    provider.admit.side_effect = EgressRefused("text for the LLM (external)", "Only ask allows it.")
+    asked = _run_init(tmp_path, monkeypatch, provider, answer="y", accept_external_llm=True)
     assert asked == []
-    assert provider.classify.called
+    assert not provider.check_available.called
+    assert not provider.classify.called
+    said = capsys.readouterr().out
+    assert "LLM skipped: Refused: text for the LLM (external).\n  Only ask allows it." in said
 
 
 def test_the_accept_flag_skips_the_question(tmp_path, monkeypatch):

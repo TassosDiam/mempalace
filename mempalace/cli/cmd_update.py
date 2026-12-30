@@ -23,6 +23,6 @@ def cmd_update(args):
         else:
             raise ValueError("choose update configure, check, or plan")
     except (OSError, ValueError) as exc:
-        print(f"mempalace update: {exc}", file=sys.stderr)
+        print(f"mempalace update: {with_remedy(exc)}", file=sys.stderr)
         raise SystemExit(1) from exc
     print(json.dumps(result, indent=2, ensure_ascii=False))

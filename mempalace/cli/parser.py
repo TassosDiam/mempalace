@@ -23,7 +23,8 @@ def main():
     """CLI entry point for the ``mempalace`` console script.
 
     A command that needs the secret detector, to store text or to show it, stops with the cause
-    when it does not work.
+    when it does not work. One that would open a connection which ``egress_policy`` does not allow
+    stops too, and says what would allow it.
 
     Side effect: pops ``PYTHONPATH`` from ``os.environ`` so
     any subprocess this CLI spawns inherits a clean env. Host applications
@@ -34,10 +35,15 @@ def main():
     the fill of freed memory, which covers the whole process.
     """
     from .._freed_memory import overwrite_freed_memory
+    from ..egress import install_guard
 
+    install_guard()
     overwrite_freed_memory()
     try:
         _run_command()
+    except Refused as exc:  # first, for the refusal of a layer can be a RuntimeError too
+        print(f"mempalace: {with_remedy(exc)}", file=sys.stderr)
+        sys.exit(1)
     except RuntimeError as exc:
         from ..redact import SecretPatternsUnavailable, why_unavailable
 

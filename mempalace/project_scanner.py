@@ -314,8 +314,11 @@ def _global_git_identity() -> tuple[str, str]:
 
 
 def _git_authors(repo: Path) -> list[tuple[str, str]]:
+    # With log.showSignature on, git starts gpg, which can ask a key server for the key.
     out = _run_git(
         repo,
+        "-c",
+        "log.showSignature=false",
         "log",
         f"--max-count={MAX_COMMITS_PER_REPO}",
         "--format=%aN|%aE",
@@ -858,6 +861,9 @@ def discover_entities(
 if __name__ == "__main__":
     import sys
 
+    from .egress import install_guard
+
+    install_guard()
     target = sys.argv[1] if len(sys.argv) > 1 else "."
     projs, ppl = scan(target)
     print(f"=== PROJECTS ({len(projs)}) ===")

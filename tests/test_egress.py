@@ -560,10 +560,180 @@ def test_the_status_says_why_the_level_is_deny_when_nobody_set_it(settings, monk
     assert '"deny" (unknown MEMPALACE_EGRESS_POLICY; ' in egress.status_line()
 
 
-@pytest.mark.parametrize("level, said", [("ask", False), ("local-only", True), ("deny", True)])
-def test_the_status_does_not_claim_a_level_that_nothing_enforces(settings, level, said):
+@pytest.mark.parametrize("level", egress.LEVELS)
+def test_the_status_is_one_sentence_at_every_level(settings, level):
+    path = settings(egress_policy=level)
+    assert egress.status_line() == f'Network: egress_policy "{level}" ({path}).'
+
+
+# ── What a level allows ──────────────────────────────────────────────────
+
+_HERE, _LAN, _OUT = "http://127.0.0.1:11434", "http://192.168.1.20:8000", "https://api.example.com"
+
+
+@pytest.mark.parametrize(
+    "level, url, allowed",
+    [
+        *(("ask", url, True) for url in (_HERE, _LAN, _OUT)),
+        *(("local-only", url, url != _OUT) for url in (_HERE, _LAN, _OUT)),
+        *(("deny", url, url == _HERE) for url in (_HERE, _LAN, _OUT)),
+        ("deny", "http://localhost:8000", True),
+        ("deny", "http://[::1]:8000", True),
+        ("deny", "http://0.0.0.0:8000", True),
+        ("deny", "http://169.254.169.254", False),
+        ("local-only", "http://8.8.8.8", False),
+        ("local-only", "http://[2002:a00:1::1]", False),
+    ],
+)
+def test_a_level_allows_a_destination_or_refuses_it(settings, level, url, allowed):
     settings(egress_policy=level)
-    assert ("does not enforce" in egress.status_line()) is said
+    if allowed:
+        assert egress.admit(url, "embeddings") == egress.judge(url)
+    else:
+        with pytest.raises(egress.EgressRefused):
+            egress.admit(url, "embeddings")
+
+
+@pytest.mark.resolves_dns
+@pytest.mark.parametrize("entry", ["listed.example", "http://listed.example"])
+@pytest.mark.parametrize("level", ["local-only", "deny"])
+def test_consent_to_an_external_host_counts_for_nothing_outside_ask(
+    settings, resolver, level, entry
+):
+    resolver.answers["listed.example"] = ["8.8.8.8"]
+    settings(egress_policy=level, egress_hosts=[entry])
+    with pytest.raises(egress.EgressRefused):
+        egress.admit("https://listed.example", "embeddings")
+
+
+@pytest.mark.resolves_dns
+@pytest.mark.parametrize("name", ["gpu-box", "nas.local", "host.docker.internal", "a.example"])
+def test_in_deny_no_name_is_looked_up(resolver, settings, name):
+    resolver.answers[name] = ["127.0.0.1"]
+    settings(egress_policy="deny", egress_hosts=["a.example"])
+    assert egress.judge(f"http://{name}:80").where == EXTERNAL
+    with pytest.raises(egress.EgressRefused):
+        egress.admit(f"http://{name}:80", "embeddings")
+    assert resolver.asked == []
+
+
+@pytest.mark.resolves_dns
+def test_a_name_judged_before_the_level_became_deny_is_refused(resolver, settings):
+    resolver.answers["gpu-box"] = ["192.168.1.20"]
+    settings(egress_policy="local-only")
+    assert egress.admit("http://gpu-box:80", "embeddings").addresses == ("192.168.1.20",)
+    settings(egress_policy="deny")
+    with pytest.raises(egress.EgressRefused):
+        egress.admit("http://gpu-box:80", "embeddings")
+
+
+def test_a_refusal_names_what_was_refused_where_and_the_level(settings):
+    settings(egress_policy="deny")
+    with pytest.raises(egress.EgressRefused) as refused:
+        egress.admit("https://user:pw@api.example.com/v1?key=k", "embeddings")
+    assert str(refused.value) == (
+        "Refused: embeddings to https://api.example.com "
+        '(external host, egress_policy "deny", which is a setting of the user).'
+    )
+
+
+@pytest.mark.parametrize("level, url", [("deny", _LAN), ("deny", "http://gpu-box"), ("deny", _OUT)])
+def test_the_text_of_a_refusal_is_no_instruction_for_an_agent(settings, level, url):
+    """It reaches an agent through a tool result, and an agent can often write files."""
+    path = settings(egress_policy=level)
+    with pytest.raises(egress.EgressRefused) as refused:
+        egress.admit(url, "embeddings")
+    for instruction in ("config.json", str(path), "egress_hosts", "local-only", "ask", "127.0.0.1"):
+        assert instruction not in str(refused.value)
+    assert str(path) in refused.value.remedy
+
+
+@pytest.mark.parametrize(
+    "level, url, remedy",
+    [
+        (
+            "deny",
+            _LAN,
+            '"local-only" allows the private network. For this machine, write 127.0.0.1.',
+        ),
+        ("deny", "http://gpu-box", "Names are not looked up at this level: write the address."),
+        ("deny", _OUT, 'Only "ask" allows an external host.'),
+        ("local-only", "https://8.8.8.8", 'Only "ask" allows an external host.'),
+    ],
+)
+def test_the_remedy_says_what_would_allow_it_and_where_the_level_is_set(
+    settings, level, url, remedy
+):
+    path = settings(egress_policy=level)
+    with pytest.raises(egress.EgressRefused) as refused:
+        egress.admit(url, "embeddings")
+    assert refused.value.remedy == f"{remedy} The level comes from {path}."
+
+
+def test_a_full_name_that_is_private_only_by_its_addresses_can_be_listed(settings):
+    settings(egress_policy="local-only")
+    with pytest.raises(egress.EgressRefused) as refused:
+        egress.admit("http://gpu-box.tail1234.ts.net:8000", "embeddings")
+    assert "egress_hosts" in refused.value.remedy
+    with pytest.raises(egress.EgressRefused) as refused:
+        egress.admit("https://8.8.8.8", "embeddings")
+    assert "egress_hosts" not in refused.value.remedy
+
+
+def test_a_refusal_is_a_failed_connection(settings):
+    """Whoever waits for a server that is not there has to do with it as with one of those."""
+    settings(egress_policy="deny")
+    with pytest.raises(OSError):
+        egress.admit(_OUT, "embeddings")
+
+
+def test_what_no_address_is_judged_for_is_refused_outside_ask(settings):
+    settings(egress_policy="ask")
+    egress.refuse_outside_ask("the pgvector backend", "because")
+    for level in ("local-only", "deny"):
+        path = settings(egress_policy=level)
+        with pytest.raises(egress.EgressRefused) as refused:
+            egress.refuse_outside_ask("the pgvector backend", "Its connections are not judged yet.")
+        assert str(refused.value) == (
+            f'Refused: the pgvector backend (egress_policy "{level}", which is a setting of the user).'
+        )
+        assert refused.value.remedy == (
+            f'Its connections are not judged yet. Only "ask" allows it. The level comes from {path}.'
+        )
+
+
+# ── A server that would do the work ──────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "own, theirs, refused",
+    [
+        *(("ask", theirs, False) for theirs in (None, "ask", "local-only", "deny")),
+        ("local-only", "ask", True),
+        ("local-only", "local-only", False),
+        ("local-only", "deny", False),
+        ("deny", "ask", True),
+        ("deny", "local-only", True),
+        ("deny", "deny", False),
+        # A version that knows no level, and a level that this one does not know.
+        ("deny", None, True),
+        ("local-only", None, True),
+        ("deny", "allow", True),
+    ],
+)
+def test_no_work_goes_to_a_server_with_a_looser_level(settings, own, theirs, refused):
+    path = settings(egress_policy=own)
+    if not refused:
+        egress.check_server(theirs, "the palace hub")
+        return
+    with pytest.raises(egress.EgressRefused) as raised:
+        egress.check_server(theirs, "the palace hub")
+    said = (
+        f'the palace hub with "{theirs}"' if theirs in egress.LEVELS else "the palace hub with none"
+    )
+    assert f'"{own}"' in str(raised.value) and said in str(raised.value)
+    assert "Restart the palace hub" in raised.value.remedy
+    assert str(path) in raised.value.remedy and str(path) not in str(raised.value)
 
 
 # ── Who can reach a server ───────────────────────────────────────────────

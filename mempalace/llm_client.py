@@ -53,6 +53,23 @@ def endpoint_is_local(url: Optional[str]) -> bool:
     return not url or egress.judge(url).where != egress.EXTERNAL
 
 
+def admit_model(url: str, model: Optional[str], what: str) -> None:
+    """Raise ``EgressRefused`` when ``egress_policy`` does not let ``what`` go to ``model`` at
+    ``url``.
+
+    Outside ``ask`` that is also a model with a name in ``:cloud`` or ``-cloud``: an Ollama on
+    this machine sends what it gets for one to ollama.com. In ``ask`` nothing is refused here,
+    and the name is not looked up before the request itself needs it.
+    """
+    if egress.policy().level == egress.ASK:
+        return
+    egress.admit(url, what)
+    if (model or "").strip().lower().endswith((":cloud", "-cloud")):
+        egress.refuse_outside_ask(
+            f"{what} to the model {model}", "Ollama sends it on to ollama.com, by that name."
+        )
+
+
 def resolve_openai_url(endpoint: str, leaf: str) -> str:
     """Join an OpenAI-compatible base URL with ``leaf`` (``chat/completions`` or ``embeddings``)."""
     url = endpoint.rstrip("/")
@@ -62,6 +79,9 @@ def resolve_openai_url(endpoint: str, leaf: str) -> str:
     if not url.endswith("/v1"):
         url = f"{url}/v1"
     return f"{url}/{leaf.strip('/')}"
+
+
+_TEXT = "text for the LLM"  # what goes out, as a refusal names it
 
 
 class LLMError(RuntimeError):
@@ -174,17 +194,33 @@ class LLMProvider:
         """
         return not endpoint_is_local(self.endpoint)
 
+    def admit(self) -> None:
+        """Raise ``EgressRefused`` when ``egress_policy`` does not allow this endpoint or model.
+        A command asks first, so that it does not ask the user about what is refused anyway."""
+        if self.endpoint:
+            admit_model(self.endpoint, self.model, _TEXT)
+
     def _refuse_unaccepted_external(self) -> None:
         """Raise before any content leaves for an endpoint nobody accepted."""
         if self.is_external_service and not self.external_use_accepted:
+            try:
+                self.admit()
+            except egress.EgressRefused as exc:
+                raise LLMError(str(exc)) from exc
             raise LLMError(
                 f"Refusing to send content to the non-local endpoint {self.endpoint}. "
-                "Pass --accept-external-llm or set MEMPALACE_ACCEPT_EXTERNAL_LLM=1."
+                "Pass --accept-external-llm."
             )
 
 
-def external_use_accepted_by_env() -> bool:
-    return env_bool("MEMPALACE_ACCEPT_EXTERNAL_LLM", False)
+def say_the_variable_is_no_consent() -> None:
+    """Tell whoever still sets it. A variable can be left over in a shell from another day, so it
+    does not say yes for the command that runs now."""
+    if env_bool("MEMPALACE_ACCEPT_EXTERNAL_LLM", False) and first_time("llm", "variable"):
+        logger.warning(
+            "MEMPALACE_ACCEPT_EXTERNAL_LLM no longer counts as consent; "
+            "pass --accept-external-llm with the command"
+        )
 
 
 def require_external_consent(
@@ -196,15 +232,16 @@ def require_external_consent(
 ) -> bool:
     """Allow an external endpoint only with an explicit yes.
 
-    Local endpoints are allowed. ``accept`` (``--accept-external-llm``) or
-    ``MEMPALACE_ACCEPT_EXTERNAL_LLM`` records consent without a prompt.
-    ``interactive`` asks on stdin. A yes sets ``external_use_accepted``.
+    Local endpoints are allowed. ``accept`` (``--accept-external-llm``) records
+    consent without a prompt. ``interactive`` asks on stdin. A yes sets
+    ``external_use_accepted``.
     """
     if not provider.is_external_service:
         return True
-    if accept or external_use_accepted_by_env():
+    if accept:
         provider.external_use_accepted = True
         return True
+    say_the_variable_is_no_consent()
     if interactive:
         text = prompt or "  This endpoint is external. Continue? [y/N] "
         try:
@@ -231,10 +268,12 @@ def json_request_body(body: dict) -> bytes:
 def post_json(url: str, body: dict, headers: dict, timeout: float) -> dict:
     """POST JSON to an LLM or embedding endpoint and return the parsed reply.
 
-    Every model request leaves through here. Raises LLMError on any failure;
-    ``status`` carries the HTTP status when the server answered with one.
+    Every model request leaves through here. Raises LLMError on any failure, also when
+    ``egress_policy`` does not allow the request; ``status`` carries the HTTP status when the
+    server answered with one.
     """
     try:
+        admit_model(url, body.get("model"), _TEXT)
         req = Request(
             url,
             data=json_request_body(body),
@@ -250,6 +289,8 @@ def post_json(url: str, body: dict, headers: dict, timeout: float) -> dict:
             except Exception:
                 pass
         raise LLMError(f"HTTP {e.code} from {url}: {detail or e.reason}", status=e.code) from e
+    except egress.EgressRefused as e:
+        raise LLMError(str(e)) from e
     except (URLError, OSError, http.client.HTTPException) as e:
         raise LLMError(f"Cannot reach {url}: {e}") from e
     except json.JSONDecodeError as e:

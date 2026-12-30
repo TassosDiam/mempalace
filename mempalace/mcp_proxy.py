@@ -30,6 +30,7 @@ import urllib.error
 
 from ._blas_threads import cap_server_blas_threads
 from ._freed_memory import overwrite_freed_memory
+from .egress import EgressRefused, install_guard
 from .hub_client import (
     FORWARD_ERRORS,
     SEARCH_TOOL_NAMES,
@@ -339,6 +340,11 @@ def _send(request: dict, palace_path, local: _LocalServer, backend=None):
         base_url = hub.base_url
         try:
             return _annotate_forwarded_update_status(request, hub.post(request))
+        except EgressRefused as exc:
+            # The hub holds the writer lease, so a tool does not run here instead. The rest, such
+            # as the list of the tools, has nothing of the user in it and is answered below.
+            if request.get("method") == "tools/call":
+                return _proxy_error(request, base_url, exc)
         except FORWARD_ERRORS as exc:
             # Reaching the hub and getting an HTTP error means it may have run
             # the call; so does any mid-flight failure on a mutating tool, an
@@ -442,6 +448,7 @@ def main() -> None:
     for a plain stdio session with no hub to proxy to — in both cases the
     heavy import was going to happen regardless.
     """
+    install_guard()
     # A long-lived server: cap BLAS/OpenMP pools before mcp_server loads numpy.
     cap_server_blas_threads()
     overwrite_freed_memory()

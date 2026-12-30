@@ -24,6 +24,7 @@ from importlib import metadata
 from threading import Lock
 from typing import Type
 
+from .. import _add_ons, egress
 from .base import BaseSourceAdapter
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,7 @@ _registry: dict[str, Type[BaseSourceAdapter]] = {}
 _instances: dict[str, BaseSourceAdapter] = {}
 _explicit: set[str] = set()
 _discovered = False
+_left_out: set[str] = set()  # not loaded, since ``egress_policy`` did not allow it
 _lock = Lock()
 
 
@@ -66,12 +68,12 @@ def unregister(name: str) -> None:
 
 
 def _discover_entry_points() -> None:
-    global _discovered
-    if _discovered:
+    global _discovered, _left_out
+    if _discovered and not (_left_out and egress.policy().level == egress.ASK):
         return
     _register_builtins()
     with _lock:
-        if _discovered:
+        if _discovered and not _left_out:
             return
         try:
             eps = metadata.entry_points()
@@ -83,9 +85,13 @@ def _discover_entry_points() -> None:
         except Exception:
             logger.exception("entry-point discovery for %s failed", _ENTRY_POINT_GROUP)
             group = []
+        left_out = set()
         for ep in group:
             if ep.name in _explicit:
                 continue  # explicit registration wins
+            if not _add_ons.may_load(ep):
+                left_out.add(ep.name)
+                continue
             try:
                 cls = ep.load()
             except Exception:
@@ -99,7 +105,7 @@ def _discover_entry_points() -> None:
                 )
                 continue
             _registry.setdefault(ep.name, cls)
-        _discovered = True
+        _discovered, _left_out = True, left_out
 
 
 def available_adapters() -> list[str]:
@@ -111,6 +117,7 @@ def available_adapters() -> list[str]:
 def get_adapter_class(name: str) -> Type[BaseSourceAdapter]:
     """Return the registered adapter class for ``name``."""
     _discover_entry_points()
+    _add_ons.check("source adapter", name, _registry.get(name), _left_out)
     try:
         return _registry[name]
     except KeyError as e:
@@ -124,6 +131,7 @@ def get_adapter(name: str) -> BaseSourceAdapter:
     Call :func:`reset_adapters` in tests that need isolation.
     """
     _discover_entry_points()
+    _add_ons.check("source adapter", name, _registry.get(name), _left_out)
     with _lock:
         inst = _instances.get(name)
         if inst is not None:

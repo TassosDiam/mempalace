@@ -1067,6 +1067,10 @@ def call_tool(req_id, params: dict, internal: bool = False, forward_refused_writ
                     req_id, -32602, f"Missing required {word} {quoted} for tool {tool_name}"
                 ), None
         return _internal_tool_error(req_id, tool_name, e, include_message=internal), None
+    except Refused as exc:
+        from ..hub_client import refused_tool_call
+
+        return refused_tool_call(req_id, exc), None
     except Exception as exc:
         expose = internal or isinstance(exc, ValueError)
         return _internal_tool_error(req_id, tool_name, exc, include_message=expose), None

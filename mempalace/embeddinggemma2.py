@@ -15,8 +15,9 @@ import warnings
 from pathlib import Path, PurePath
 from typing import Any, Optional
 
+from . import egress
 from ._freed_memory import paused_for
-from .embedding import as_text_batch
+from .embedding import EmbeddingRefused, as_text_batch, refuse_download
 
 logger = logging.getLogger(__name__)
 
@@ -336,6 +337,24 @@ class EmbeddingGemma2EmbeddingFunction:
             self.warn_if_device_unavailable()
         return selected
 
+    def _refuse_unless_on_disk(self) -> None:
+        """The libraries ask huggingface.co about a model that they have, unless they are offline,
+        and that is for the program that runs this one to say, when there is one."""
+        from huggingface_hub import constants, try_to_load_from_cache
+
+        found = try_to_load_from_cache(MODEL_ID, "config.json", revision=self.revision)
+        if not isinstance(found, str):
+            repo = "models--" + MODEL_ID.replace("/", "--")
+            refuse_download("embeddinggemma2", os.path.join(constants.HF_HUB_CACHE, repo))
+        if not egress.hub_offline():
+            try:
+                egress.refuse_outside_ask(
+                    "loading the embedding model embeddinggemma2 with huggingface_hub online",
+                    "Set HF_HUB_OFFLINE=1 for the program that uses MemPalace.",
+                )
+            except egress.EgressRefused as exc:
+                raise EmbeddingRefused(exc) from exc
+
     def _load_model_for(self, device: str):
         try:
             import torch
@@ -346,10 +365,14 @@ class EmbeddingGemma2EmbeddingFunction:
                 "transformers>=5.19.0, and torch. Install the EmbeddingGemma 2 extra."
             ) from exc
 
+        only_from_disk = egress.policy().level != egress.ASK
+        if only_from_disk:
+            self._refuse_unless_on_disk()
         model = SentenceTransformer(
             MODEL_ID,
             device=device,
             revision=self.revision,
+            local_files_only=only_from_disk,
             model_kwargs={"dtype": torch.float32},
             config_kwargs=_config_kwargs(self.modalities),
         )

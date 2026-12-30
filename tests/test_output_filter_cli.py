@@ -974,7 +974,7 @@ def test_an_answer_of_the_daemon_that_breaks_off(terminal, monkeypatch):
     )
     client = daemon.DaemonClient.__new__(daemon.DaemonClient)
     client.token = "t"
-    monkeypatch.setattr(client, "_verified_connection", lambda _timeout: line)
+    monkeypatch.setattr(client, "_verified_connection", lambda _timeout, _is_work: line)
     with pytest.raises(DaemonError, match="non-JSON") as raised:
         client.request("GET", "/jobs")
 

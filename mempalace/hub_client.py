@@ -11,6 +11,7 @@ import urllib.error
 from typing import Mapping
 from urllib.parse import urlsplit
 
+from . import egress
 from ._env import env_bool, env_str
 from .stored_text import EXACT_WIRE_HEADER, dumps_internal
 
@@ -175,13 +176,24 @@ def sent_nothing(exc: BaseException) -> bool:
     return isinstance(exc, HubIdentityError)
 
 
+def refused_tool_call(req_id, exc: egress.Refused) -> dict:
+    """The tool result, marked as an error, for a call that ``egress_policy`` did not allow."""
+    said = {"success": False, "error": str(exc), "hint": egress.REFUSED_HINT}
+    text = json.dumps(said, indent=2, ensure_ascii=False)
+    result = {"content": [{"type": "text", "text": text}], "isError": True}
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
 def proxy_error_response(request: Mapping, base_url: str, exc: BaseException):
     """The JSON-RPC error for a request the hub may have run but did not answer.
 
-    None for a notification, which is owed no response.
+    One that ``egress_policy`` did not let go to the hub is a tool result marked as an error, as
+    any other refusal of a tool. None for a notification, which is owed no response.
     """
     if request.get("id") is None:
         return None
+    if isinstance(exc, egress.Refused):
+        return refused_tool_call(request.get("id"), exc)
     if getattr(exc, "code", None) == 401:
         # The auth gate refused it before dispatch: nothing ran.
         hint = (
@@ -269,7 +281,9 @@ class HubClient:
     Every request first checks, on the connection it then uses, that the
     listener proves knowledge of the key in the hub's private serverinfo, so a
     process that took over the recorded port gets neither the token nor the
-    payload. Every request carries the exact-wire header. The bearer token
+    payload. The hub also says which ``egress_policy`` it runs with, and one with a looser
+    level than this process gets nothing either: what it is handed goes where its level allows.
+    Every request carries the exact-wire header. The bearer token
     comes from the palace's local token candidates; a hub started with
     ``--no-token`` gets none.
     """
@@ -314,25 +328,20 @@ class HubClient:
         return bool(self.info.get("read_only"))
 
     def healthy(self, timeout: float = HUB_HEALTH_TIMEOUT_S) -> bool:
-        """Whether the hub answers ``/healthz`` within ``timeout`` and proves who it is."""
+        """Whether the hub answers ``/healthz`` within ``timeout`` and proves who it is.
+
+        Raises ``EgressRefused`` when ``egress_policy`` does not let this process use it: the hub
+        is there and holds the writer lease, so the caller must not do the work itself."""
         try:
             self._verified_connection(timeout).close()
             return True
+        except egress.EgressRefused:
+            raise
         except HubIdentityError as exc:
             logger.warning("%s", exc)
             return False
         except (OSError, ValueError, http.client.HTTPException):
             return False
-
-    def _connection(self, timeout: float) -> http.client.HTTPConnection:
-        parts = urlsplit(self.base_url)
-        if parts.scheme == "https":
-            import ssl
-
-            return http.client.HTTPSConnection(
-                parts.hostname, parts.port, timeout=timeout, context=ssl.create_default_context()
-            )
-        return http.client.HTTPConnection(parts.hostname, parts.port, timeout=timeout)
 
     def _verified_connection(self, timeout: float) -> http.client.HTTPConnection:
         """An open connection to the listener, after it proved it is this hub.
@@ -342,7 +351,7 @@ class HubClient:
         nothing reaches a process that took the port or answers on another
         address the host name resolves to.
         """
-        from . import server_registry
+        from . import _net, server_registry
 
         key = self.info.get("listener_key")
         if not isinstance(key, str) or not key:
@@ -350,15 +359,18 @@ class HubClient:
                 f"the hub record for {self.base_url} has no listener key (an older MemPalace "
                 "wrote it); restart `mempalace serve` so local clients can verify it"
             )
-        conn = self._connection(timeout)
+        conn = _net.connection_to(self.base_url, "work for the palace hub", timeout)
         try:
             try:
-                server_registry.prove_listener(conn, key, "/healthz", headers=hub_request_headers())
+                level = server_registry.prove_listener(
+                    conn, key, "/healthz", headers=hub_request_headers()
+                )
             except server_registry.ListenerIdentityError as exc:
                 raise HubIdentityError(
                     f"the process answering at {self.base_url} did not prove it is this "
                     f"palace's hub ({exc}); sending it nothing"
                 ) from exc
+            egress.check_server(level, "the palace hub")
             return conn
         except BaseException:
             conn.close()
@@ -460,11 +472,15 @@ def forward_tool_call(
     health probe therefore reports ``handled=True`` instead of inviting a retry
     that could file the same verbatim content twice. HTTP 401 is the exception:
     the hub's auth gate rejects it before dispatch, so the write is left to the
-    caller.
+    caller. A hub that ``egress_policy`` does not let this process use has not got it either, but
+    it holds the lease, so that is an answer too.
     """
     hub = HubClient.discover(palace_path)
-    if hub is None or hub.read_only or not hub.healthy():
-        return False, None
+    try:
+        if hub is None or hub.read_only or not hub.healthy():
+            return False, None
+    except egress.EgressRefused as exc:
+        return True, {"success": False, "error": str(exc)}
     try:
         payload = hub.call_tool(tool_name, arguments, timeout=timeout)
     except urllib.error.HTTPError as exc:

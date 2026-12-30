@@ -130,7 +130,7 @@ def cmd_mine(args):
             print(f"mempalace: {exc}", file=sys.stderr)
             sys.exit(1)
         except (*model_errors, EmbeddingAPIError, EmbeddingModelDownloadError) as exc:
-            print(f"mempalace: {exc}", file=sys.stderr)
+            print(f"mempalace: {with_remedy(exc)}", file=sys.stderr)
             sys.exit(1)
         suffix = " would be written" if args.dry_run else " written"
         item_name = "media asset(s)" if source_adapter == "media" else "drawer(s)"
@@ -240,7 +240,7 @@ def cmd_mine(args):
         # machine could not fetch MiniLM. The miner has already printed its
         # "Mine aborted" summary (drawers filed so far are kept, and a re-run
         # resumes); the cause needs one line, not a traceback.
-        print(f"mempalace: {exc}", file=sys.stderr)
+        print(f"mempalace: {with_remedy(exc)}", file=sys.stderr)
         sys.exit(1)
     except MineValidationError as exc:
         if exc.unverified:

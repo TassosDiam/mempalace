@@ -151,7 +151,7 @@ def _cli_ranked_hits(
             # message names the fix, so print it plainly.
             import sys
 
-            print(f"mempalace: {home_as_tilde(e)}", file=sys.stderr)
+            print(f"mempalace: {home_as_tilde(with_remedy(e))}", file=sys.stderr)
             raise SearchError(str(e)) from e
         print(f"\n  Search error: {home_as_tilde(e)}")
         raise SearchError(f"Search error: {e}") from e

@@ -232,9 +232,8 @@ _SSE_POLL_BASE_S = 0.3
 _SSE_POLL_JITTER_S = 0.4
 _SSE_BATCH_LIMIT = 500
 _HTTP_RECENT_CLIENT_LIMIT = 50
-# Host literals that always denote this machine. Used both to decide whether a
-# bind is loopback (skip the network-exposure warning) and to pin the Host
-# header against DNS rebinding when serving on loopback.
+# Host literals that always denote this machine, for pinning the Host header
+# against DNS rebinding when serving on loopback.
 _HTTP_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
 _HTTP_ALLOW_INSECURE_NO_TOKEN_ENV = "MEMPALACE_MCP_HTTP_ALLOW_INSECURE_NO_TOKEN"
 
@@ -270,7 +269,7 @@ def _wrap_tls(sock, cert: str, key: str):
 
 def _http_is_loopback(host: str) -> bool:
     """Whether ``host`` binds only to this machine."""
-    return (host or "").strip().lower() in _HTTP_LOOPBACK_HOSTS
+    return not egress.reaches_other_machines(host)
 
 
 _HTTP_EXTRA_ALLOWED_HOSTS_ENV = "MEMPALACE_MCP_EXTRA_ALLOWED_HOSTS"
@@ -583,9 +582,27 @@ def _http_refuse(handler, code: int, *args) -> None:
         _http_linger(handler)
 
 
+def _http_refused_by_level(handler) -> str:
+    """Why ``egress_policy`` does not let this client be answered, or ``""``.
+
+    A server that could start answers this machine only, but the level can change while it runs,
+    and a proxy that nobody declared can stand in front of it."""
+    if _http_request_may_be_remote(handler):
+        try:
+            egress.refuse_outside_ask("an answer to another machine", "")
+        except egress.EgressRefused as exc:
+            return str(exc)
+    return ""
+
+
 def _http_request_rejected(handler, require_auth: bool) -> bool:
     """Enforce HTTP Host/Origin/auth policy before dispatching a request."""
     srv = handler.server
+    refused = _http_refused_by_level(handler)
+    if refused:
+        logger.warning("HTTP request rejected: %s", refused)
+        _http_refuse(handler, 403, "Forbidden", refused)
+        return True
     if srv.enforce_host_pin:
         host_hdr = (handler.headers.get("Host") or "").strip().lower()
         if host_hdr not in srv.allowed_hosts:
@@ -982,7 +999,7 @@ def _http_send_healthz(handler, query: str) -> None:
         200,
         b"ok\n",
         "text/plain; charset=utf-8",
-        headers={server_registry.LISTENER_PROOF_HEADER: proof},
+        headers=server_registry.proof_headers(proof),
         keep_alive=True,
     )
 
@@ -1433,7 +1450,9 @@ def _start_peer_sync_thread(
                     if stop.is_set():
                         break
                     _record_peer_sync(stats)
-                    if stats.get("error"):
+                    if stats.get("refused"):
+                        pass  # ``sync_all`` said it once; it stays so until a setting changes
+                    elif stats.get("error"):
                         logger.warning("peer sync %s: %s", stats.get("peer_name"), stats["error"])
                     elif stats.get("pulled_events"):
                         logger.info(
@@ -1562,7 +1581,7 @@ def _http_serve_logstream_stream(handler) -> None:
         handler.end_headers()
 
         last_write = time.monotonic()
-        while True:
+        while not _http_refused_by_level(handler):
             _last_request_time = time.monotonic()
             events = (
                 _list_after(cursor)
@@ -1652,6 +1671,7 @@ def _build_http_server(host: str, port: int):
 
     from .._net import bind_without_reverse_dns
 
+    egress.check_listener(host, bool(env_str(_HTTP_EXTRA_ALLOWED_HOSTS_ENV)))
     auth_token = _http_resolve_token(host)
 
     # Resolve TLS before bind so a bad cert/key fails loudly rather than at the
@@ -1883,7 +1903,8 @@ def _serve_http(host: str, port: int) -> None:
     try:
         httpd = _build_http_server(host, port)
     except (OSError, ValueError) as exc:
-        logger.error("Failed to start MCP HTTP server on %s:%s: %s", host, port, exc)
+        why = egress.with_remedy(exc)
+        logger.error("Failed to start MCP HTTP server on %s:%s: %s", host, port, why)
         sys.exit(1)
 
     bound_port = httpd.server_address[1]

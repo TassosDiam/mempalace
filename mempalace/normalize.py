@@ -2059,6 +2059,9 @@ def _messages_to_transcript(messages: list, *, hidden: bool = False) -> str:
 if __name__ == "__main__":
     import sys
 
+    from .egress import install_guard
+
+    install_guard()
     if len(sys.argv) < 2:
         print("Usage: python normalize.py <filepath>")
         sys.exit(1)

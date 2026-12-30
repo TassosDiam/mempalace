@@ -253,7 +253,8 @@ def _extract_via_markitdown(path: Path) -> Optional[str]:
         raise
 
     converter = MarkItDown()
-    result = converter.convert(str(path))
+    # Not convert(), which fetches a path that is written like an address.
+    result = converter.convert_local(str(path))
     text = getattr(result, "text_content", None) or getattr(result, "markdown", None)
     if text is None:
         return None
