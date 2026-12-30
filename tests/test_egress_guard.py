@@ -321,6 +321,39 @@ def test_a_program_that_has_mempalace_as_a_library_keeps_its_hub(settings):  # n
     assert _child(_HOST, folder, HF_HUB_OFFLINE="1") == [True, True, True]
 
 
+_TOKEN = """
+{first}
+from huggingface_hub.utils import build_hf_headers
+answer(["authorization" in build_hf_headers(token=token) for token in (None, "hf_given")])
+"""
+
+
+@pytest.mark.parametrize("level", ["ask", "deny"])
+@pytest.mark.parametrize(
+    "first, shell, sent",
+    [
+        ("from mempalace import egress; egress.install_guard()", {}, False),
+        # For a mirror that asks for one.
+        (
+            "from mempalace import egress; egress.install_guard()",
+            {"HF_HUB_DISABLE_IMPLICIT_TOKEN": "0"},
+            True,
+        ),
+        # As the library of a program that may need its token for a model of its own.
+        ("import mempalace.mcp_server", {}, True),
+    ],
+)
+def test_the_token_of_the_hub_goes_with_a_request_only_where_it_is_wanted(
+    settings,  # noqa: F811
+    level,
+    first,
+    shell,
+    sent,
+):
+    folder = settings(egress_policy=level).parent
+    assert _child(_TOKEN.format(first=first), folder, HF_TOKEN="hf_stored", **shell) == [sent, True]
+
+
 # ── Every way in ─────────────────────────────────────────────────────────
 
 

@@ -18,7 +18,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
 
-from .. import paths
+from .. import _model_files, paths
 from ..backends import registry
 from ..backends._inproc_sqlite import open_reader
 from ..config import (
@@ -549,7 +549,7 @@ class _Finder:
             elif ours and name == _DEFAULT_PALACE:
                 if _is_palace(path):
                     self.others.append(self.shown(path))
-            elif ours and name not in (*_BY_PALACE, last_scan.FILENAME):
+            elif ours and name not in (*_BY_PALACE, last_scan.FILENAME, _model_files.FILENAME):
                 self.add_unknown(path)
 
     def of_daemon(self) -> None:

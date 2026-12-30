@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import http.client
 import logging
+import os
 import subprocess
 import sys
 import threading
@@ -173,6 +174,24 @@ def test_no_agent_is_started_for_a_task(
     with pytest.raises(EgressRefused, match=f"starting {runner} for a task") as raised:
         cmd_task(args)
     assert "to its own provider" in raised.value.remedy
+
+
+@pytest.mark.parametrize("shell", [None, "1"])
+def test_an_agent_that_is_started_keeps_the_login_to_the_hub(settings, monkeypatch, shell):  # noqa: F811
+    """It works for the user, who may need a private model there."""
+    settings()
+    name = "HF_HUB_DISABLE_IMPLICIT_TOKEN"
+    monkeypatch.setenv(name, "1")
+    if shell is None:
+        monkeypatch.delenv(name)
+    monkeypatch.setattr(egress, "_own_process", False)
+    monkeypatch.setattr(egress, "_set_here", set())
+    for _ in range(2):
+        egress.install_guard()
+    assert os.environ[name] == "1"
+    given = egress.environment_of_the_user()
+    assert given.get(name) == shell
+    assert given == {k: v for k, v in os.environ.items() if k != name or shell}
 
 
 def test_git_starts_no_gpg_for_the_authors(monkeypatch, tmp_path):

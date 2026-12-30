@@ -121,6 +121,8 @@ def patched_lazy_load(monkeypatch):
     import tokenizers
 
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_download)
+    # The files do not exist. That they are checked is tests/test_model_files.py.
+    monkeypatch.setattr(embedding, "_check_embeddinggemma", lambda *_a: None)
     monkeypatch.setattr(onnxruntime, "InferenceSession", fake_session_ctor)
     monkeypatch.setattr(tokenizers.Tokenizer, "from_file", staticmethod(fake_tokenizer_from_file))
 

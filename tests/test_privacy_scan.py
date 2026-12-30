@@ -507,6 +507,16 @@ def test_files_that_are_not_read_are_named(home):
     assert len(files["unknown"]) == 3
 
 
+def test_a_record_of_ours_is_no_unknown_file(home):
+    from mempalace import _model_files
+    from mempalace.privacy_check import last_scan
+
+    home.drawers([("a", "plain", {})])
+    for name in (_model_files.FILENAME, last_scan.FILENAME):
+        (home.state / name).write_text("{}")
+    assert home.scan()["files"]["unknown"] == []
+
+
 def test_the_index_of_chroma_is_no_unknown_file(home):
     home.drawers([(f"d{i}", "plain", {}) for i in range(5)])
     segment = home.palace / "0d2c1d9e-3f43-4a3b-9c39-0f5a1f3f9a10"

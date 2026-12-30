@@ -599,7 +599,7 @@ def cmd_task(args):
         elif args.task_action == "launch":
             import subprocess
 
-            from ..egress import refuse_outside_ask
+            from ..egress import environment_of_the_user, refuse_outside_ask
 
             refuse_outside_ask(
                 f"starting {args.runner} for a task",
@@ -666,6 +666,7 @@ def cmd_task(args):
                 completed = subprocess.run(
                     command,
                     check=False,
+                    env=environment_of_the_user(),
                     **runner_kwargs,
                 )
             except OSError as exc:

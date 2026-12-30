@@ -416,8 +416,13 @@ def is_https_to(url: Optional[str], host: str) -> bool:
 # ── What the level allows ────────────────────────────────────────────────
 
 
+# What a tool result adds to the text of a refusal.
+REFUSED_HINT = "Which connections MemPalace may open is for the user to decide."
+
+
 class Refused(Exception):
-    """Something that ``egress_policy`` does not allow. No connection was opened for it.
+    """Something that ``egress_policy`` does not allow, for which no connection was opened, or a
+    local model with a file that is not the published one. The next file or call is refused too.
 
     The text says what was refused and by which level. How to allow it is only in ``remedy``, for
     a person at a terminal: the text also reaches an agent through a tool result, and one that
@@ -425,10 +430,7 @@ class Refused(Exception):
     """
 
     remedy = ""
-
-
-# What a tool result adds to the text.
-REFUSED_HINT = "Which connections MemPalace may open is for the user to decide."
+    hint = REFUSED_HINT
 
 
 class EgressRefused(Refused, OSError):
@@ -530,6 +532,8 @@ _WATCHED = _CONNECTS | _LOOKUPS | _REVERSE_LOOKUPS
 _admitted: set = set()  # the addresses on the private network that ``admit`` let through
 _own_process = False
 _guarded = False
+_NO_STORED_TOKEN = "HF_HUB_DISABLE_IMPLICIT_TOKEN"
+_set_here: set = set()  # the variables that ``environment_of_the_user`` leaves out
 
 
 def install_guard() -> None:
@@ -537,7 +541,11 @@ def install_guard() -> None:
     that forgot to.
 
     Each entry point of MemPalace calls it first, before the libraries load. ``import mempalace``
-    does not: a program that has it as a library keeps its own network. Nothing changes in
+    does not: a program that has it as a library keeps its own network, and its own login to the
+    Hugging Face Hub.
+
+    At every level ``huggingface_hub`` sends the stored token of the user only where a call asks
+    for it, for the models here are public; a value in the shell wins. Nothing else changes in
     ``ask``. In the other two levels an audit hook of Python refuses a connection to what the
     gate did not let through and the lookup of a name, the telemetry of the libraries is off
     whatever the shell says, and ``huggingface_hub`` is offline.
@@ -547,6 +555,9 @@ def install_guard() -> None:
     """
     global _own_process, _guarded
     _own_process = True
+    if _NO_STORED_TOKEN not in os.environ:
+        os.environ[_NO_STORED_TOKEN] = "1"
+        _set_here.add(_NO_STORED_TOKEN)
     if policy().level == ASK:
         return
     os.environ["ANONYMIZED_TELEMETRY"] = "False"
@@ -555,6 +566,12 @@ def install_guard() -> None:
     if not _guarded:
         _guarded = True
         sys.addaudithook(_guard)
+
+
+def environment_of_the_user() -> dict:
+    """The environment for a program that works for the user, as the agent of a task does: without
+    the token switch that :func:`install_guard` set for this process."""
+    return {name: value for name, value in os.environ.items() if name not in _set_here}
 
 
 def hub_offline() -> bool:

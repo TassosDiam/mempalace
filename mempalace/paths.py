@@ -264,7 +264,7 @@ def file_signature(path: str) -> Optional[Tuple[int, ...]]:
     except OSError:
         return (-1,)
     # ctime moves on a chmod or a rename over the file, which mtime and size do not.
-    return (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
 
 
 def config_signature() -> Tuple[str, Optional[Tuple[int, ...]]]:

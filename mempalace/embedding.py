@@ -67,7 +67,7 @@ import shutil
 import threading
 from typing import Optional
 
-from . import egress
+from . import _model_files, egress
 from ._freed_memory import paused_for
 from ._once import first_time
 from .version import __version__
@@ -555,10 +555,9 @@ def _embeddinggemma_from_cache() -> list[str]:
     where they are: ``hf_hub_download`` can make a request also for a file that it has."""
     from huggingface_hub import constants, try_to_load_from_cache
 
-    names = f"onnx/{_EMBEDDINGGEMMA_ONNX}", f"onnx/{_EMBEDDINGGEMMA_ONNX}_data", "tokenizer.json"
     found = [
         try_to_load_from_cache(_EMBEDDINGGEMMA_REPO, name, revision=_EMBEDDINGGEMMA_REVISION)
-        for name in names
+        for name in _EMBEDDINGGEMMA_SHA256
     ]
     if not all(isinstance(path, str) for path in found):
         repo = "models--" + _EMBEDDINGGEMMA_REPO.replace("/", "--")
@@ -579,6 +578,18 @@ _EMBEDDINGGEMMA_ONNX = "model_quantized.onnx"
 # cold load makes that request, and a proxy that refuses it (403) fails the
 # load even though the model is cached.
 _EMBEDDINGGEMMA_REVISION = "5090578d9565bb06545b4552f76e6bc2c93e4a66"
+# The SHA-256 of its files at that commit, as huggingface.co publishes them: the
+# server, which can be a mirror, decides what it gives for a commit. A new
+# revision needs new ones.
+_EMBEDDINGGEMMA_SHA256 = {
+    f"onnx/{_EMBEDDINGGEMMA_ONNX}": (
+        "172efde319fe1542dc41f31be6154910b05b78f7a861c265c4600eec906bd6d8"
+    ),
+    f"onnx/{_EMBEDDINGGEMMA_ONNX}_data": (
+        "705626e28e4c23c82ade34566b4197d97f534c12275fa406dfb71e9937d388c0"
+    ),
+    "tokenizer.json": "4dda02faaf32bc91031dc8c88457ac272b00c1016cc679757d1c441b248b9c47",
+}
 _EMBEDDINGGEMMA_PREFIX = "task: sentence similarity | query: "
 _EMBEDDINGGEMMA_DIM = 384  # Matryoshka truncation — first 384 dims of the 768
 _EMBEDDINGGEMMA_MAX_LEN = 2048
@@ -662,8 +673,12 @@ def _co_locate_external_data(model_path: str, data_path: str) -> str:
             (data_real, os.path.basename(data_path)),
         ):
             dst = os.path.join(target_dir, name)
-            if os.path.exists(dst) and os.path.getsize(dst) == os.path.getsize(src):
-                continue
+            if os.path.exists(dst):
+                now, then = os.stat(src), os.stat(dst)
+                # A link has the time of its blob and a copy a later one, so an
+                # earlier time is that of a blob which was downloaded again since.
+                if then.st_size == now.st_size and then.st_mtime_ns >= now.st_mtime_ns:
+                    continue
             _link_or_copy(src, dst)
     except OSError as exc:
         logger.warning(
@@ -676,6 +691,30 @@ def _co_locate_external_data(model_path: str, data_path: str) -> str:
         )
         return model_path
     return target_model
+
+
+def _check_embeddinggemma(opened, cached) -> None:
+    """Raise :class:`EmbeddingModelFileError` unless each of the three files that are to be
+    ``opened`` is the published one. ``cached`` are the same files as the Hub library gave them."""
+    wrong = _model_files.first_wrong(dict(zip(opened, _EMBEDDINGGEMMA_SHA256.values())))
+    if wrong is None:
+        return
+    path, why = wrong
+    number = opened.index(path)
+    # In the cache it is the file at the end of the links that has to go. With only a link gone,
+    # the library links the same file again.
+    remove = dict.fromkeys([path, os.path.realpath(cached[number])])
+    remedy = (
+        f"Remove {' and '.join(remove)}, then run this again to download what is missing, or copy "
+        "it from a machine that has the published model."
+    )
+    if mirror := os.environ.get("HF_ENDPOINT"):
+        from ._net import url_origin
+
+        remedy += f" Downloads come from HF_ENDPOINT ({url_origin(mirror)})."
+    name = list(_EMBEDDINGGEMMA_SHA256)[number]
+    said = f"Refused: {name} of the embedding model embeddinggemma {why}. Nothing was embedded."
+    raise EmbeddingModelFileError(said, remedy)
 
 
 def _embeddinggemma_gather_patch(model_path: str):
@@ -939,9 +978,13 @@ class EmbeddinggemmaONNX:
                 )
             else:
                 model_path, data_path, tok_path = _embeddinggemma_from_cache()
+            cached = (model_path, data_path, tok_path)
             # Both downloads above are symlinks into the blob store; on a
             # sharded store they resolve apart and ORT rejects the model.
             model_path = _co_locate_external_data(model_path, data_path)
+            # Before anything reads them, and at the paths that are read below.
+            data_path = os.path.join(os.path.dirname(model_path), os.path.basename(data_path))
+            _check_embeddinggemma((model_path, data_path, tok_path), cached)
 
             patch = _embeddinggemma_gather_patch(model_path)
             session = _new_embeddinggemma_session(
@@ -1130,6 +1173,20 @@ class EmbeddingRefused(egress.Refused, EmbeddingAPIError):
     def __init__(self, refused: egress.EgressRefused):
         super().__init__(str(refused))
         self.remedy = refused.remedy
+
+
+class EmbeddingModelFileError(EmbeddingRefused):
+    """A file of the local model is not the published one, or cannot be read to see it. Nothing was
+    loaded from it and no file was deleted."""
+
+    hint = (
+        "The user has to replace the file. `mempalace search` with any word, in a terminal, says "
+        "which one it is."
+    )
+
+    def __init__(self, said: str, remedy: str):
+        EmbeddingAPIError.__init__(self, said)
+        self.remedy = remedy
 
 
 class OpenAICompatEmbeddingFunction:
@@ -1420,6 +1477,7 @@ MODEL_ERROR_CLASS_NAMES = frozenset(
         "EmbeddingAPIError",
         "EgressRefused",
         "EmbeddingRefused",
+        "EmbeddingModelFileError",
         "BackendRefused",
         "EmbedderIdentityMismatchError",
         "EmbedderIdentityRecordError",
@@ -1431,6 +1489,8 @@ MODEL_ERROR_CLASS_NAMES = frozenset(
 EMBEDDING_API_UNAVAILABLE_ERROR = "Embedding API unavailable"
 # ``error`` of the MCP / search result for what ``egress_policy`` refused.
 REFUSED_ERROR = "Not allowed by the network settings"
+# ``error`` of the MCP / search result for an EmbeddingModelFileError.
+MODEL_FILE_ERROR = "The embedding model did not pass its check"
 _MODEL_REFUSAL_HINT = (
     "Set embedding_model back to the model the palace was built with, "
     "or re-embed the palace as the details describe."
@@ -1450,7 +1510,7 @@ _EMBEDDING_API_HINT = (
 
 def _model_error_class(exc: BaseException) -> Optional[type]:
     """The model-error class ``exc`` is an instance of, or None. What ``egress_policy`` refused is
-    one too: it stays refused until a setting is changed."""
+    one too: it stays refused until a setting is changed, and a wrong model until it is replaced."""
     if isinstance(exc, egress.Refused):
         return type(exc)
     from .backends.base import (
@@ -1506,7 +1566,8 @@ def model_error_result(exc: BaseException, *, palace_path=None, log=None) -> Opt
     if cls is None:
         return None
     if issubclass(cls, egress.Refused):
-        kind, hint = REFUSED_ERROR, egress.REFUSED_HINT
+        kind = MODEL_FILE_ERROR if issubclass(cls, EmbeddingModelFileError) else REFUSED_ERROR
+        hint = cls.hint
     elif cls is UnknownEmbeddingModelError:
         kind, hint = UNKNOWN_EMBEDDING_MODEL_ERROR, _UNKNOWN_MODEL_HINT
     elif cls is EmbeddingFunctionUnavailableError:

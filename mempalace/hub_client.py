@@ -178,7 +178,7 @@ def sent_nothing(exc: BaseException) -> bool:
 
 def refused_tool_call(req_id, exc: egress.Refused) -> dict:
     """The tool result, marked as an error, for a call that ``egress_policy`` did not allow."""
-    said = {"success": False, "error": str(exc), "hint": egress.REFUSED_HINT}
+    said = {"success": False, "error": str(exc), "hint": exc.hint}
     text = json.dumps(said, indent=2, ensure_ascii=False)
     result = {"content": [{"type": "text", "text": text}], "isError": True}
     return {"jsonrpc": "2.0", "id": req_id, "result": result}

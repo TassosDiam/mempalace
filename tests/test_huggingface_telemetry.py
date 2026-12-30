@@ -23,7 +23,7 @@ IMPORT_PROBE = (
 # Loads the embedder from a cached snapshot, with everything after the file
 # lookup faked, and prints each name lookup and connection that was tried.
 CACHED_LOAD_PROBE = """
-import sys
+import hashlib, sys
 
 tried = []
 
@@ -49,6 +49,9 @@ class Tokenizer:
 class Tokenizers:
     from_file = staticmethod(lambda path: Tokenizer())
 
+for name in embedding._EMBEDDINGGEMMA_SHA256:
+    content = b"{}" if name == "tokenizer.json" else b"x"
+    embedding._EMBEDDINGGEMMA_SHA256[name] = hashlib.sha256(content).hexdigest()
 embedding._embeddinggemma_gather_patch = lambda path: None
 embedding._new_embeddinggemma_session = lambda *args: Session()
 tokenizers.Tokenizer = Tokenizers

@@ -259,6 +259,7 @@ def test_lazy_load_builds_the_session_from_the_colocated_path(tmp_path, monkeypa
         ),
     )
     monkeypatch.setitem(sys.modules, "huggingface_hub", _FakeHub)
+    monkeypatch.setattr(embedding, "_check_embeddinggemma", lambda *_a: None)
     monkeypatch.setitem(sys.modules, "tokenizers", type("tok", (), {"Tokenizer": _FakeTokenizer}))
     monkeypatch.setitem(sys.modules, "numpy", pytest.importorskip("numpy"))
 
@@ -274,3 +275,33 @@ def test_lazy_load_builds_the_session_from_the_colocated_path(tmp_path, monkeypa
     assert seen["path"].startswith(str(hub / _EXTERNAL_DATA_DIRNAME))
     assert os.path.basename(seen["path"]) == _MODEL
     assert instance._session is not None
+
+
+@pytest.mark.parametrize("name", [_MODEL, _DATA])
+def test_a_blob_that_was_downloaded_again_is_linked_again(tmp_path, name):
+    """At the same path and with the same size, so only its time shows it."""
+    hub, snapshot = _sharded_hub(tmp_path)
+    files = str(snapshot / _MODEL), str(snapshot / _DATA)
+    loaded = os.path.join(os.path.dirname(_co_locate_external_data(*files)), name)
+    blob = os.path.realpath(str(snapshot / name))
+    old = os.stat(blob)
+    again = (hub / "again").with_suffix(".tmp")
+    again.write_bytes(b"N" * old.st_size)
+    os.utime(again, ns=(old.st_atime_ns, old.st_mtime_ns + 1))
+    os.replace(again, blob)
+    _co_locate_external_data(*files)
+    with open(loaded, "rb") as handle:
+        assert handle.read() == b"N" * old.st_size
+
+
+def test_a_copy_is_made_once(tmp_path, monkeypatch):
+    _hub, snapshot = _sharded_hub(tmp_path)
+    files = str(snapshot / _MODEL), str(snapshot / _DATA)
+
+    def refuse(src, dst):
+        raise OSError(errno.EXDEV, "cross-device link")
+
+    monkeypatch.setattr(os, "link", refuse)
+    _co_locate_external_data(*files)
+    monkeypatch.setattr("mempalace.embedding._link_or_copy", lambda *_a: pytest.fail("copied"))
+    _co_locate_external_data(*files)

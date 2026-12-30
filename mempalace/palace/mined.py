@@ -91,7 +91,8 @@ class MinedSetUnavailable(RuntimeError):
 # or the run is unusable, so every miner aborts on them instead. A
 # CollisionError is not one: it refuses one file's drawers before they
 # overwrite another source's, and says nothing about the next file. What the
-# network settings refuse once they refuse for every file.
+# network settings refuse they refuse for every file, and so it is with a model
+# that is not the published one.
 MINE_ABORTS = (BackendError, MineAlreadyRunning, MinedSetUnavailable, Refused)
 
 

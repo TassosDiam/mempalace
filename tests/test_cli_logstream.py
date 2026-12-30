@@ -265,6 +265,9 @@ class TestTaskCli:
             calls.append((command, kwargs))
             return subprocess.CompletedProcess(command, 0)
 
+        monkeypatch.setattr(
+            "mempalace.egress.environment_of_the_user", lambda: {"PATH": "for the agent"}
+        )
         monkeypatch.setattr(subprocess, "run", fake_run)
         cmd_task(
             SimpleNamespace(
@@ -282,7 +285,7 @@ class TestTaskCli:
         assert calls == [
             (
                 ["codex", "exec", "--cd", str(tmp_path.resolve()), prompt],
-                {"check": False},
+                {"check": False, "env": {"PATH": "for the agent"}},
             )
         ]
         assert f"Launching {correlation_id} with codex as windows-codex" in capsys.readouterr().out
