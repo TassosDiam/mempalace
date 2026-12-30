@@ -831,8 +831,10 @@ def _run_command():
     p_privacy_check.add_argument("--json", action="store_true", help="Print the report as JSON")
     p_privacy_scan = privacy_sub.add_parser(
         "scan",
-        help="Count the secrets a palace holds from before redaction; changes nothing in it and "
+        help="Count the secrets a palace holds from before redaction; changes no stored data and "
         "prints numbers only",
+        description="Count the secrets a palace holds from before redaction. It changes no stored "
+        "data and prints numbers only.",
     )
     p_privacy_scan.add_argument(
         "--palace",

@@ -15,7 +15,7 @@ def cmd_privacy(args):
 
 
 def _privacy_scan(args):
-    """Count the secrets that a palace holds. Changes nothing in it, and exits with 1 when some
+    """Count the secrets that a palace holds. Changes no stored data, and exits with 1 when some
     of it could not be read."""
     from ..privacy_check import last_scan
     from ..privacy_check.scan import scan

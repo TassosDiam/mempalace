@@ -22,6 +22,9 @@ _PAIR = re.compile(
     r"(?P<value>\"[^\"]*\"|'[^']*'|[^\s=].*?|)[ \t]*,?(?:[ \t]+#.*)?"
 )
 _NETRC = re.compile(r"(?:^|\s)password\s+(\S+)")
+_NETRC_LINE = re.compile(r"(?:machine|default|login|password|account|macdef)\b.*")
+_BASE64 = re.compile(r"(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?:[A-Za-z0-9]{4})+[A-Za-z0-9]{3}=")
+_KEY_MARKER = re.compile(r"-----(?:BEGIN|END) [^-]+-----")
 _PGPASS = re.compile(r"[^:\s]+:(?:\d+|\*):[^:]*:[^:]*:(?P<value>.+)")
 _URL_PASSWORD = re.compile(r"[a-z][a-z0-9+.\-]*://[^\s:/]*:(?P<value>[^\s]+)@", re.IGNORECASE)
 _PLAIN = re.compile(
@@ -41,34 +44,44 @@ def _json_pairs(value: Any, name: str = "") -> Iterator[Tuple[str, str]]:
         yield name, value
 
 
-def _pairs(text: str) -> Iterator[Tuple[Optional[str], str]]:
-    """The values in a file of secrets, each with its name; None for one that has none."""
+def _pairs(text: str) -> Tuple[List[Tuple[Optional[str], str]], int]:
+    """The values in a file of secrets, each with its name, None for one that has none, and how
+    many lines were not understood. A line with blanks is a value in a list of values; beside
+    names it can as well be the rest of something else, and then it is only counted."""
     if text.lstrip()[:1] in ("{", "["):
         try:
             data = json.loads(text)
         except ValueError:
             data = None
         if data is not None:
-            yield from _json_pairs(data)
-            return
-    for m in _NETRC.finditer(text):
-        yield None, m.group(1)
+            return list(_json_pairs(data)), 0
+    pairs: List[Tuple[Optional[str], str]] = [(None, m.group(1)) for m in _NETRC.finditer(text)]
+    named, with_blanks = bool(pairs), []
     for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
         pgpass, pair = _PGPASS.fullmatch(line), _PAIR.fullmatch(line)
         if pgpass:
-            yield None, pgpass.group("value")
+            named = True
+            pairs.append((None, pgpass.group("value")))
         elif pair:
             name, value = pair.group("name"), pair.group("value")
             if value[:1] in ("'", '"') and value[-1] == value[0]:
                 value = value[1:-1]
-            if not value and len(name) >= 20:
+            if not value and (len(name) >= 20 or _BASE64.fullmatch(line)):
                 name, value = None, line  # a line of base64 that ends in one "="
-            yield name, value
-        elif not re.search(r"\s", line) and not line.endswith(":"):
-            yield None, line
+            named = named or name is not None
+            pairs.append((name, value))
+        elif _KEY_MARKER.fullmatch(line) or (named and _NETRC_LINE.fullmatch(line)):
+            continue  # a line of the format, with no value of its own
+        elif re.search(r"\s", line):
+            with_blanks.append(line)
+        elif not line.endswith(":"):
+            pairs.append((None, line))
+    if named:
+        return pairs, len(with_blanks)
+    return [*pairs, *((None, line) for line in with_blanks)], 0
 
 
 def _worth_finding(name: Optional[str], value: str) -> bool:
@@ -82,18 +95,22 @@ def _worth_finding(name: Optional[str], value: str) -> bool:
 
 
 class KnownSecrets(NamedTuple):
-    """The values to look for, and how many of the files' values were too plain to look for."""
+    """The values to look for, how many of the files' values were too plain to look for, and how
+    many of their lines were not understood."""
 
     values: Tuple[str, ...]
     skipped: int
+    not_understood: int
 
     @classmethod
     def read(cls, paths: Sequence[str]) -> KnownSecrets:
         values: Dict[str, None] = {}
-        skipped = 0
+        skipped = not_understood = 0
         for path in paths:
             text, _, _ = fsio.read_source_text(path, max_bytes=50_000_000)
-            for name, value in _pairs(text):
+            pairs, lines = _pairs(text)
+            not_understood += lines
+            for name, value in pairs:
                 url = _URL_PASSWORD.match(value)
                 if url:
                     value = url.group("value")
@@ -103,7 +120,15 @@ class KnownSecrets(NamedTuple):
                     values[value] = None
                 else:
                     skipped += 1
-        return cls(tuple(sorted(values, key=len, reverse=True)), skipped)
+        return cls(tuple(sorted(values, key=len, reverse=True)), skipped, not_understood)
+
+    def numbers(self) -> Dict[str, Any]:
+        """What was made of the files, for a report."""
+        return {
+            "values": len(self.values),
+            "skipped": self.skipped,
+            "not_understood": self.not_understood,
+        }
 
     def _forms(self, text: str, halves: bool = False) -> Dict[str, int]:
         """What of the values stands in ``text``, as written and as JSON writes it, each with its
@@ -161,7 +186,7 @@ def compare(known: KnownSecrets, before: str, after: str) -> Dict[str, Counter[i
 
 
 def rows(known: KnownSecrets, results: List[Dict[str, Counter[int]]]) -> Dict[str, Any]:
-    report: Dict[str, Any] = {"values": len(known.values), "skipped": known.skipped}
+    report = known.numbers()
     for name in ("found", "whole", "half"):
         times: Counter[int] = collections.Counter()
         files = 0

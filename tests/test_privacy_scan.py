@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import sqlite3
+from contextlib import closing
 
 import chromadb
 import pytest
@@ -19,8 +20,10 @@ from _old_palace import WORDS, _password, _rand, _token, _words, old  # noqa: F4
 from mempalace import daemon, paths
 from mempalace.backends import base, registry
 from mempalace.backends.sqlite_exact import SQLiteExactBackend
+from mempalace.config import normalize_wing_name
 from mempalace.logstream import Logstream
-from mempalace.privacy_check import judge
+from mempalace.privacy_check import judge, stores
+from mempalace.privacy_check.needles import says_something
 from mempalace.privacy_check.scan import scan
 from mempalace.privacy_check.scan_report import render
 from mempalace.privacy_check.stores import contents
@@ -107,6 +110,31 @@ def test_a_deleted_text_in_the_queue_of_chroma_is_counted_apart(home):
     assert _numbers(_store(report, "earlier writes")) == (1, 1, 1)
 
 
+def test_a_list_in_the_metadata_of_a_row_is_read(home):
+    """Chroma keeps it in a table of its own."""
+    token, password = home.secret(_token()), home.secret(_password())
+    home.drawers(
+        [
+            ("a", "plain", {"tags": ["one", token], "sizes": [1, 2]}),
+            ("b", "plain", {"tags": ["two", "three"]}),
+        ]
+    )
+    home.drawers([("a", "plain", {"tags": [f"DB_PASSWORD={password}"]})], "mempalace_closets")
+    report = home.scan(ids=True)
+    assert _numbers(_store(report, "drawers")) == (2, 1, 1) and report["ids"]["drawers"] == ["a"]
+    assert _numbers(_store(report, "closets")) == (1, 1, 1)
+    row = next(row for row in contents(str(home.palace)).stores[1].rows if row.id == "a")
+    assert row.value[1]["tags"] == ["one", token] and row.value[1]["sizes"] == [1, 2]
+
+
+def test_a_database_of_an_older_chroma_has_no_table_of_lists(home):
+    home.drawers([("a", f"seen {home.secret(_token())}", {})])
+    with sqlite3.connect(home.palace / "chroma.sqlite3") as conn:
+        conn.execute("DROP TABLE embedding_metadata_array")
+    conn.close()
+    assert _numbers(_store(home.scan(), "drawers")) == (1, 1, 1)
+
+
 def test_the_rows_of_a_sqlite_exact_palace_are_read(home):
     backend = SQLiteExactBackend()
     ref = base.PalaceRef(id=str(home.palace), local_path=str(home.palace))
@@ -124,6 +152,15 @@ def test_the_rows_of_a_sqlite_exact_palace_are_read(home):
     assert _numbers(_store(home.scan(), "drawers")) == (2, 2, 2)
     row = contents(str(home.palace)).stores[0].rows[1]
     assert row.value[0] == "with a \0 in it" and set(row.value[1]) == {"wing", "password"}
+    # Metadata that is damaged is text, and text is read.
+    with sqlite3.connect(home.palace / "sqlite_exact.sqlite3") as conn:
+        conn.execute(
+            "UPDATE documents SET metadata_json = ? WHERE id = 'b'",
+            (json.dumps(f"torn {home.secret(_token())}"),),
+        )
+    conn.close()
+    report = home.scan(ids=True)
+    assert not report["incomplete"] and report["wings"][""]["rows"] == 1
 
 
 def test_the_rows_of_a_backend_with_a_server_are_read_through_it(home, monkeypatch):
@@ -304,8 +341,18 @@ def test_a_value_seen_only_over_a_cut_is_looked_for_elsewhere_too(home):
 
 def test_a_file_with_a_missing_drawer_is_reported(home):
     meta = {"source_file": "/srv/a.md"}
-    home.drawers([("a", "x", {**meta, "chunk_index": 0}), ("c", "x", {**meta, "chunk_index": 2})])
+    home.drawers([("b", "x", {"source_file": "/srv/b.md", "chunk_index": 1})])
     assert home.scan()["cut"]["not_joined"] == 1
+    home.drawers([("a", "x", {**meta, "chunk_index": 0}), ("c", "x", {**meta, "chunk_index": 2})])
+    assert home.scan()["cut"]["not_joined"] == 2
+
+
+def test_a_swept_session_has_no_drawer_missing(home):
+    """``mempalace sweep`` files a drawer for each message, with no number."""
+    swept = {"source_file": "/srv/s.jsonl", "ingest_mode": "sweep"}
+    home.drawers([(f"sweep_s_{i}", f"USER: note {i}", swept) for i in range(4)])
+    report = home.scan()
+    assert report["cut"]["not_joined"] == 0 and "Read drawer by drawer" not in render(report)
 
 
 def test_a_value_hidden_in_a_drawer_is_looked_for_in_every_store(home):
@@ -323,9 +370,96 @@ def test_a_value_hidden_in_a_drawer_is_looked_for_in_every_store(home):
     report = home.scan(ids=True)
     assert report["elsewhere"] == {
         "values": 1,
+        "words": int(not says_something(password)),
+        "not_looked_for": 1,
         "stores": {"drawers": 1, "closets": 1, "graph entities": 1, "graph facts": 1},
     }
     assert report["ids"]["elsewhere"] == ["b"]
+
+
+def _elsewhere(home, value):
+    """What the scan says of a value that one drawer hides and four other places show."""
+    home.drawers(
+        [
+            ("a", f"DB_PASSWORD={value}", {}),
+            ("b", f"she typed {value} twice", {}),
+            ("c", "somewhere else", {}),
+        ]
+    )
+    home.drawers([("k", f'"{value}"|→a', {})], "mempalace_closets")
+    home.graph(("db", "opens_with", value))
+    report = scan(str(home.palace), ids=True)
+    return report["elsewhere"], render(report)
+
+
+EVERYWHERE = {"drawers": 1, "closets": 1, "graph entities": 1, "graph facts": 1}
+
+
+@pytest.mark.parametrize(
+    "value",
+    (
+        "correct-horse-battery",
+        "sunny_Mountains",
+        "pleis-wodtBhuip",
+        "correcthorsebattery",
+        "sunnymountainlake",
+    ),
+)
+def test_a_value_that_reads_as_words_is_looked_for_too(home, value):
+    elsewhere, text = _elsewhere(home, value)
+    assert elsewhere == {"values": 1, "words": 1, "not_looked_for": 0, "stores": EVERYWHERE}
+    assert "1 of them reads as words" in text and "Not looked for" not in text
+    home.values.append(value)
+    home.assert_shows_none(text)
+
+
+@pytest.mark.parametrize(
+    "value", ("somewhere", "qwertyuiopasdfg", "4821-7733", "k7-x", "aa-aaa-aaa")
+)
+def test_the_report_says_how_many_values_it_did_not_look_for(home, value):
+    elsewhere, text = _elsewhere(home, value)
+    assert elsewhere == {"values": 0, "words": 0, "not_looked_for": 1, "stores": {}}
+    assert "Not looked for in other places: 1 value" in text
+
+
+@pytest.mark.parametrize("value", ("kq_zvw_Xk29LmQpR", "kqzvw%Xk29LmQpR", "kqzvw%_Xk29LmQpR"))
+def test_a_value_is_looked_for_as_the_graph_spells_it(home, value):
+    """The ends of a fact are ids, where "_" is "%5F" and "%" is "%25"."""
+    elsewhere, text = _elsewhere(home, value)
+    assert elsewhere == {"values": 1, "words": 0, "not_looked_for": 0, "stores": EVERYWHERE}
+    assert "as words" not in text
+
+
+def test_only_the_values_that_were_found_are_said_to_read_as_words(home):
+    left, alone = home.secret("correct-horse-battery"), home.secret("sunny-mountain-lake")
+    home.drawers(
+        [
+            ("a", f"DB_PASSWORD={left}", {}),
+            ("b", f"API_PASSWORD={alone}", {}),
+            ("c", f"it was {left}", {}),
+        ]
+    )
+    elsewhere = home.scan()["elsewhere"]
+    assert (elsewhere["values"], elsewhere["words"]) == (1, 1)
+
+
+def test_a_value_is_looked_for_in_any_case_also_with_accents(home):
+    value = "Καλημέρα7-Κόσμε"
+    home.drawers([("a", f"DB_PASSWORD={value}", {}), ("b", f"it was {value.upper()}", {})])
+    assert home.scan()["elsewhere"]["stores"] == {"drawers": 1}
+
+
+def test_two_values_in_one_row_are_two_values_and_one_row(home):
+    one, two = home.secret(_password()), home.secret(_password())
+    home.drawers(
+        [
+            ("a", f"DB_PASSWORD={one}", {}),
+            ("b", f"API_PASSWORD={two}", {}),
+            ("c", f"it was {one}, then {two}, then {one}", {}),
+        ]
+    )
+    elsewhere = home.scan(ids=True)["elsewhere"]
+    assert elsewhere["values"] == 2 and elsewhere["stores"] == {"drawers": 1}
 
 
 def test_a_value_that_is_still_in_its_own_drawer_counts_as_elsewhere(home):
@@ -383,6 +517,55 @@ def test_the_index_of_chroma_is_no_unknown_file(home):
     files = home.scan()["files"]
     assert files["unknown"] == []
     assert [row["file"] for row in files["copies"]] == ["0d2c1d9e.drift-20261229"]
+
+
+def test_what_is_kept_for_other_palaces_is_named_and_searched(home, known):
+    """A palace that was moved leaves its state under its old key, where no scan would look."""
+    phrase = known()
+    home.drawers([("a", "plain", {})])
+    old = "0123456789abcdef01234567"
+    for folder in ("daemon", "server"):
+        for key in (old, paths.palace_key(str(home.palace))):
+            (home.state / folder / key).mkdir(parents=True)
+            (home.state / folder / key / "token").write_text(_rand(30))
+    (home.state / "daemon" / old / "daemon.log").write_text(f"stored {phrase}\n")
+    (home.state / "daemon" / "notes.txt").write_text("mine")
+    (home.state / "locks").mkdir()
+    (home.state / "locks" / "a.lock").write_text(phrase)
+    other = home.state.parent / "other"
+    other.mkdir()
+    home.drawers([("a", phrase, {})], palace=other)
+    own = paths.palace_key(str(home.palace))
+    report = home.scan(**known.options)
+    assert report["files"]["others"] == [f"~/.mempalace/{f}/{old}" for f in ("daemon", "server")]
+    assert report["files"]["unknown"] == ["~/.mempalace/daemon/notes.txt"]
+    assert report["files"]["by_design"] == [
+        "~/.mempalace/config.json",
+        f"~/.mempalace/daemon/{own}/token",
+        f"~/.mempalace/server/{own}/token",
+    ]
+    assert _files(report) == {
+        f"~/.mempalace/daemon/{old}": (1, 0),
+        "~/.mempalace/locks/a.lock": (1, 0),
+    }
+    text = render(home.scan())
+    assert "Other palaces" in text and f"~/.mempalace/daemon/{old}" in text
+    # The palace of the default place, when another one is scanned.
+    report = scan(str(other), explicit=True)
+    assert "~/.mempalace/palace" in report["files"]["others"]
+    shutil.rmtree(home.palace)
+    home.palace.mkdir()
+    assert "~/.mempalace/palace" not in scan(str(other), explicit=True)["files"]["others"]
+
+
+def test_a_state_folder_of_the_user_is_not_listed(home, tmp_path, monkeypatch):
+    home.drawers([("a", "plain", {})])
+    mine = tmp_path / "mine"
+    (mine / "0123456789abcdef01234567").mkdir(parents=True)
+    (mine / "letters.txt").write_text("x")
+    monkeypatch.setenv(daemon.STATE_ROOT_ENV, str(mine))
+    files = home.scan()["files"]
+    assert files["others"] == [str(mine / "0123456789abcdef01234567")] and files["unknown"] == []
 
 
 def _picture(folder):
@@ -473,6 +656,22 @@ def test_an_earlier_text_under_a_label_is_named_by_the_label(home, known):
     assert home.scan(**known.options)["ids"]["known"]["sources"] == [{"source_file": "notes.md"}]
 
 
+@pytest.mark.parametrize("source", (12, ["/srv/a.md"], {"a": 1}, True, None, ""))
+def test_an_earlier_text_with_an_odd_source_ends_no_scan(home, known, source):
+    phrase = known()
+    home.drawers([("a", "plain", {}), ("b", "plain", {"source_file": 12, "chunk_index": 0})])
+    lines = [
+        {"drawer_id": "gone", "document": phrase, "metadata": {"source_file": source}},
+        {"drawer_id": 5, "document": phrase, "metadata": "none"},
+        [1, phrase],
+    ]
+    journal = home.palace / "drawer_revisions.jsonl"
+    journal.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    report = home.scan(**known.options)
+    assert report["ids"]["known"] == {"drawers": [], "revised": ["gone", "5"], "sources": []}
+    assert report["known"]["stores"] == {"earlier texts": 3}
+
+
 def test_a_known_value_cut_by_the_end_of_a_drawer_names_both(home, known):
     phrase = known("plum k4 kettle")
     text = "x " * 396 + phrase + " and more"
@@ -482,6 +681,12 @@ def test_a_known_value_cut_by_the_end_of_a_drawer_names_both(home, known):
         [(f"d{i}", p, {"chunk_index": i, "parent_drawer_id": "d"}) for i, p in enumerate(parts)]
     )
     assert home.scan(**known.options)["ids"]["known"]["drawers"] == ["d0", "d1"]
+    # Also when the value stands whole in one of the two.
+    whole = [parts[0], f"{parts[1]}, again {phrase}"]
+    home.drawers(
+        [(f"e{i}", p, {"chunk_index": i, "parent_drawer_id": "e"}) for i, p in enumerate(whole)]
+    )
+    assert set(home.scan(**known.options)["ids"]["known"]["drawers"]) == {"d0", "d1", "e0", "e1"}
 
 
 def _files(report):
@@ -557,7 +762,107 @@ def test_a_known_value_in_a_name_is_not_shown(home, known):
     assert len(report["ids"]["known"]["drawers"]) == 1 and len(report["files"]["unknown"]) == 1
 
 
+@pytest.mark.parametrize(
+    "spell",
+    (
+        str.lower,
+        str.upper,
+        lambda value: normalize_wing_name(value),
+        lambda value: "wing_" + normalize_wing_name(value)[:14],
+        lambda value: "φάκελος İ " + value.lower() + " Ω",
+    ),
+)
+def test_a_known_value_in_a_name_is_hidden_as_mempalace_spells_it(home, known, spell):
+    value = known(f"Kq{_rand(6)}-{_rand(6)} {_rand(6)}+Z{_rand(5)}")
+    name = spell(value)
+    home.drawers([(f"drawer_{name}_1", f"x {value}", {"wing": name})])
+    append_drawer_revision(
+        str(home.palace), "gone", f"it was {value}", {"source_file": f"/srv/{name}/a.md"}
+    )
+    report = home.scan(**known.options)
+    seen = json.dumps(report, ensure_ascii=False)
+    bare = "".join(c for c in seen.lower() if c.isalnum())
+    letters = "".join(c for c in value.lower() if c.isalnum())
+    assert not any(letters[i : i + 8] in bare for i in range(len(letters) - 7))
+    assert len(report["ids"]["known"]["drawers"]) == 1 and len(report["wings"]) == 1
+    assert report["ids"]["known"]["sources"][0]["source_file"].startswith("/srv/")
+    assert "known secret>" in seen and "is not shown whole" in render(report)
+
+
 # ── What stops it ────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("extra", (None, "letter.txt", "notes/a.md", "rooms/a.json"))
+def test_a_folder_that_is_no_palace_is_an_error(home, extra):
+    if extra:
+        (home.palace / extra).parent.mkdir(exist_ok=True)
+        (home.palace / extra).write_text("mine")
+    with pytest.raises(FileNotFoundError, match="no palace at ~/.mempalace/palace"):
+        home.scan()
+
+
+def test_the_folder_around_a_palace_is_no_palace(home):
+    """The graph of an older version is in there, so the folder has a file of a palace."""
+    home.drawers([("a", "plain", {})])
+    home.graph(("a", "b", "c"), path=home.state / "knowledge_graph.sqlite3")
+    with pytest.raises(FileNotFoundError):
+        scan(str(home.state), explicit=True)
+
+
+@pytest.mark.parametrize(
+    "name",
+    (
+        "knowledge_graph.sqlite3",
+        "logstream.sqlite3",
+        "sqlite_exact.sqlite3",
+        "drawer_revisions.jsonl",
+        "chroma.sqlite3.backup.20261229",
+        "mempalace_embedder.json",
+    ),
+)
+def test_what_is_left_of_a_palace_is_scanned(home, name):
+    (home.palace / name).write_bytes(b"")
+    assert home.scan()["palace"] == "~/.mempalace/palace"
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root writes all")
+def test_a_palace_on_a_disk_that_takes_no_writes_is_read_whole(home):
+    """The graph is in WAL mode, and what SQLite wants beside it cannot be made there."""
+    home.graph(("db", "uses", home.secret(_token())))
+    backend = SQLiteExactBackend()
+    ref = base.PalaceRef(id=str(home.palace), local_path=str(home.palace))
+    backend.get_collection(palace=ref, collection_name="mempalace_drawers", create=True).add(
+        ids=["a"],
+        documents=[f"seen {home.secret(_token())}"],
+        metadatas=[{"wing": "shop"}],
+        embeddings=[[1.0, 0.0]],
+    )
+    backend.close()
+    names = sorted(path.name for path in home.palace.iterdir())
+    assert not any(name.endswith(("-wal", "-shm")) for name in names), names
+    home.palace.chmod(0o555)
+    try:
+        report = home.scan()
+    finally:
+        home.palace.chmod(0o755)
+    assert not report["incomplete"], report["not_read"]
+    assert _store(report, "drawers")["with"] == _store(report, "graph facts")["with"] == 1
+    assert sorted(path.name for path in home.palace.iterdir()) == names
+
+
+def test_only_a_database_that_needs_it_is_read_as_one_that_does_not_change(tmp_path, monkeypatch):
+    """What is told so is read without its -wal, and so without the last rows of a live one."""
+    monkeypatch.setattr(stores.os, "access", lambda folder, mode: folder != str(tmp_path))
+    for mode, wanted in (("wal", True), ("delete", False)):
+        path = tmp_path / f"{mode}.sqlite3"
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute(f"PRAGMA journal_mode={mode}")
+            conn.execute("CREATE TABLE t (x)")
+            assert not stores._frozen(str(path)), "it is open"
+        assert stores._frozen(str(path)) is wanted
+        monkeypatch.setattr(stores.os, "access", lambda folder, mode: True)
+        assert not stores._frozen(str(path)), "its folder takes writes"
+        monkeypatch.setattr(stores.os, "access", lambda folder, mode: folder != str(tmp_path))
 
 
 def test_no_palace_is_an_error_without_a_folder_made(home):

@@ -420,6 +420,7 @@ def test_known_secrets_are_counted_before_and_after(source, dotenv):
     assert known == {
         "values": 3,
         "skipped": 2,
+        "not_understood": 0,
         "found": {"values": 2, "times": 3, "files": 3},
         "whole": {"values": 1, "times": 1, "files": 1},
         "half": {"values": 0, "times": 0, "files": 0},
@@ -667,7 +668,68 @@ def test_a_plain_value_is_not_looked_for_even_under_a_secrets_name(tmp_path):
         "DB_PASSWORD=production\nAPI_TOKEN=/run/secrets/api_token\nAPP_SECRET=12345678.90\n"
         f"MAIL_PASSWORD={WEAK}\n"
     )
-    assert KnownSecrets.read([str(path)]) == ((WEAK,), 3)
+    assert KnownSecrets.read([str(path)]) == ((WEAK,), 3, 0)
+
+
+PHRASE = "plum k4Tz kettle"
+MARKERS = "-----BEGIN {0}-----\nabcdEFGH1234\n-----END {0}-----\n".format(
+    "OPENSSH PRIVATE" + " KEY"
+)
+
+
+@pytest.mark.parametrize(
+    "text, values, skipped, not_understood",
+    (
+        (f"{PHRASE}\n", {PHRASE}, 0, 0),
+        (f"  {PHRASE}  \n# mine\n\nfig\tKq82mZ\n{WEAK}\n", {PHRASE, "fig\tKq82mZ", WEAK}, 0, 0),
+        ("correct horse battery staple\n", {"correct horse battery staple"}, 0, 0),
+        ("a b\n", set(), 1, 0),
+        (f"DB_PASSWORD={WEAK}\n{PHRASE}\nplum tree\n", {WEAK}, 0, 2),
+        (f"db.example.org:5432:app:me:{WEAK}\n{PHRASE}\n", {WEAK}, 0, 1),
+        (f"machine a.org login me password {WEAK}\n{PHRASE}\n", {WEAK}, 0, 1),
+        (f"machine a.org\n  login me\n  account x\n  password {WEAK}\n", {WEAK}, 0, 0),
+        (f"default login me password {WEAK}\nmacdef init\n", {WEAK}, 0, 0),
+        (MARKERS, {"abcdEFGH1234"}, 0, 0),
+        (f"DB_PASSWORD={WEAK}\n{MARKERS}", {WEAK, "abcdEFGH1234"}, 0, 0),
+        (f"db:\n  password: {WEAK}\n  - read only\n", {WEAK}, 0, 1),
+        (f"Kq82mZtR9xLw4Tz=\n{PHRASE}\n", {"Kq82mZtR9xLw4Tz=", PHRASE}, 0, 0),
+        (f"API_KEY=\nApiToken1=\napikeyprod1=\nDB_PASSWORD={WEAK}\n", {WEAK}, 0, 0),
+        (f"apiPassword=\n{PHRASE}\n", set(), 0, 1),
+        (f"login with k4Tz plum\n{PHRASE}\n", {"login with k4Tz plum", PHRASE}, 0, 0),
+        ("", set(), 0, 0),
+    ),
+)
+def test_a_line_with_blanks_is_a_value_or_is_counted(
+    tmp_path, text, values, skipped, not_understood
+):
+    """In a list of values a line is one; beside names it can be anything, so the report says so."""
+    from mempalace.privacy_check.known import KnownSecrets
+
+    path = tmp_path / "secrets"
+    path.write_text(text)
+    known = KnownSecrets.read([str(path)])
+    assert (set(known.values), *known[1:]) == (values, skipped, not_understood)
+
+
+def test_the_lines_of_two_files_are_counted_together(tmp_path):
+    from mempalace.privacy_check.known import KnownSecrets
+
+    for name in "ab":
+        (tmp_path / name).write_text(f"DB_PASSWORD={WEAK}{name}\n{PHRASE}\n")
+    assert KnownSecrets.read([str(tmp_path / "a"), str(tmp_path / "b")]).not_understood == 2
+
+
+def test_the_report_says_how_many_lines_were_not_understood(source, tmp_path):
+    from mempalace.privacy_check.report import render
+
+    path = tmp_path / ".env"
+    path.write_text(f"DB_PASSWORD={WEAK}\n{PHRASE}\n")
+    report = privacy_check.check(str(source), known_secrets=[str(path)])
+    text = render(report, str(source))
+    assert "1 line not understood" in text and "NAME=value" in text and PHRASE not in text
+    path.write_text(f"DB_PASSWORD={WEAK}\n")
+    report = privacy_check.check(str(source), known_secrets=[str(path)])
+    assert "not understood" not in render(report, str(source))
 
 
 # ── The ids of Claude Code ───────────────────────────────────────────────

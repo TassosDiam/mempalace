@@ -173,6 +173,8 @@ mempalace privacy check --known-secrets ~/app/.env       # do these values survi
 | `--jobs N` | Processes to read with (default: half the cores) |
 | `--json` | Print the report as JSON |
 
+In a file of secrets with one value per line, a line with blanks in it is one value. In a file with names, such as `.env`, it can be anything, so it is counted as not understood and not looked for: give it a name, as in `PASSPHRASE="plum kettle 42"`.
+
 The report has three parts: what is replaced, by the rule names `secret_rules_off` takes; what is replaced only once the text is cut into drawers; and what is left where a secret would stand, such as after a password's name, or as a long random-looking run with no word such as `key` or `token` near it. Most of the last part is code, prose, digests and ids, so read it as a place to look, not as a count of leaks.
 
 It also checks that the ids Claude Code writes still have the form redaction leaves alone. If a later version changes it, the report names the new form by its prefix, its length and the version that first wrote it, never by an id.
@@ -183,7 +185,7 @@ A shell command is the exception, since an argument has no word beside it: in a 
 
 ## `mempalace privacy scan`
 
-Count the secrets a palace already holds. Redaction works on new text, so what was stored before it, or while it was off, is still there: tools hide it when they answer, and the files keep it. The scan judges every stored row as if it were written now. It changes nothing in the palace, prints no value, and can run while a server is up.
+Count the secrets a palace already holds. Redaction works on new text, so what was stored before it, or while it was off, is still there: tools hide it when they answer, and the files keep it. The scan judges every stored row as if it were written now. It changes no stored data, prints no value, and can run while a server is up. SQLite keeps files of its own beside a database, with the endings `-wal` and `-shm`: reading can make them, change them or leave them there.
 
 ```bash
 mempalace privacy scan                                   # numbers only
@@ -200,13 +202,13 @@ mempalace --palace ~/other-palace privacy scan           # another palace, or an
 | `--jobs N` | Processes to read with (default: half the cores) |
 | `--json` | Print the report as JSON |
 
-It exits with 1 when a store or a file could not be read, since the numbers are then not complete.
+It exits with 1 when a store or a file could not be read, since the numbers are then not complete, and when the folder holds no palace.
 
 The report counts rows and values by store, by rule and by wing. The stores are every collection, the knowledge graph the server reads, events and artifacts, tunnels, hallways, earlier texts of drawers, and MemPalace's own files, such as the write log and the hook state. Three kinds of secret do not show in a row of their own and are counted apart:
 
 - **Cut by the end of a drawer.** A long key or a signed address can stand in two drawers, so the drawers of a file are also read as one text.
-- **Hidden in one place and left in another.** A password is known by the word beside it. The scan takes each value it would hide in a drawer and looks for it in every other row, where it can stand alone.
-- **Files.** Old copies of the palace are named with their size, and so is any file MemPalace does not know. They are not read as rows.
+- **Hidden in one place and left in another.** A password is known by the word beside it. The scan takes each value it would hide in a drawer and looks for it in every other row, where it can stand alone. Some it does not look for, because they would be found by chance: a value under 8 characters, a number, an address, or one word of fewer than 16 letters. The report counts those. It also says how many of the values it found read as words, as `correct-horse-battery` does.
+- **Files.** Old copies of the palace are named with their size, and so is any file MemPalace does not know. They are not read as rows. Other palaces are named too, with what the daemon and the hub keep for them: a palace that was moved leaves its log and its queue behind.
 
 With `--known-secrets` the scan also searches the files byte by byte, copies included, because SQLite keeps deleted text until it uses the page again. A long value is looked for in pieces, so "in part" means that at least 8 characters of it are there.
 

@@ -16,7 +16,15 @@ from mempalace import redact, redact_gates
 from mempalace.convo_miner import chunk_exchanges
 from mempalace.miner import chunk_text
 from mempalace.privacy_check import judge
-from mempalace.privacy_check.needles import Needles
+from mempalace.privacy_check.known import _MIN_LENGTH
+from mempalace.privacy_check.needles import (
+    KEY,
+    Needles,
+    Search,
+    _key_at,
+    looked_for,
+    says_something,
+)
 
 _rng = random.Random(291226)
 
@@ -107,6 +115,182 @@ def test_a_file_is_searched_over_the_ends_of_its_blocks(tmp_path):
         path.write_bytes(b"\0" * at + value.encode() + b"\0" * 200)
         found = [needles.find_in_file(str(path), start, 100) for start in range(0, 350, 100)]
         assert {0} in [whole for whole, _ in found], at
+
+
+# ── Many strings in one pass ─────────────────────────────────────────────
+
+
+def _one_by_one(strings, data):
+    places = set()
+    for text in strings:
+        at = data.find(text)
+        while at != -1:
+            places.add((text, at))
+            at = data.find(text, at + 1)
+    return places
+
+
+@pytest.mark.parametrize("size", (0, 7, 8, 9, 300, 3_000, 40_000))
+def test_every_place_of_every_string_is_found(size):
+    """Few letters, so that strings overlap, repeat and begin alike."""
+    data = "".join(_rng.choice("abc") for _ in range(size)).encode()
+    strings = {data[at : at + _rng.randrange(8, 40)] for at in range(0, size, 1 + size // 60)}
+    strings = {text for text in strings if len(text) >= 8} | {b"abcabcabX", b"never in it"}
+    if size >= 8:
+        strings |= {data[:8], data[-8:]}
+    found = list(Search(strings).places(data))
+    assert len(found) == len(set(found)) and set(found) == _one_by_one(strings, data)
+
+
+def test_a_string_is_found_over_the_ends_of_the_steps_of_the_pass():
+    step = 1 << 20
+    text = b"k7Tq2-xB9wm4Rz8p"
+    search, size = Search([text]), 2 * step + len(text)
+    for start in (0, *(n * step + near for n in (1, 2) for near in range(-20, 10)), 2 * step):
+        data = b"\0" * start + text + b"\0" * (size - start - len(text))
+        if start + len(text) <= size:
+            assert list(search.places(data)) == [(text, start)], start
+
+
+def test_strings_of_many_kinds_are_told_apart():
+    tokens = [_token().lower().encode() for _ in range(3000)]
+    data = b" ".join(tokens[::2])
+    assert {text for text, _ in Search(tokens).places(data)} == set(tokens[::2])
+
+
+def test_a_string_is_not_looked_up_by_its_dashes():
+    """A key of dashes would stop at every line of a table; where it can, a string has another."""
+    line = b"-" * 40
+    for text in (line + b"kqzvw7Xk29", b"kqzvw7Xk29" + line, line + b"kqzvw7Xk29" + line):
+        at = _key_at(text)
+        assert len(set(text[at : at + KEY])) == KEY, text
+        assert list(Search([text]).places(b"\n".join([line, text, line]))) == [(text, 41)]
+    assert list(Search([line]).places(b"x" + line)) == [(line, 1)]
+
+
+def test_a_value_or_a_piece_of_one_stands_over_a_cut():
+    value = _password() + _rand(24)
+    needles = Needles([value])
+    assert needles.cut(f"x {value[:9]}", f"{value[9:]} x")
+    assert not needles.cut(f"x {value}", "and more") and not needles.cut("and", f"{value} x")
+    assert not needles.cut("and", "more")
+    # The piece is the last 16 characters, and the rest of the value is gone.
+    assert needles.cut(value[-16:-8], value[-8:])
+
+
+def test_a_pass_with_nothing_to_look_for_finds_nothing():
+    assert list(Search([]).places(b"x" * 5000)) == []
+    assert Needles([]).find(b"x" * 5000) == (set(), set())
+
+
+def test_no_value_is_shorter_than_what_a_pass_looks_up():
+    assert KEY <= _MIN_LENGTH
+
+
+def test_a_string_is_found_in_its_own_text_only():
+    texts = [b"one kqzvw-Xk", b"29LmQpR", b"", b"kqzvw-Xk29LmQpR kqzvw-Xk29LmQpR", b"x"]
+    assert set(Search([b"kqzvw-Xk29LmQpR"]).in_texts(texts)) == {(b"kqzvw-Xk29LmQpR", 3)}
+    assert set(Search([b"29LmQpR" + b"k"]).in_texts(texts)) == set()
+
+
+def test_many_values_cost_about_what_a_few_do():
+    """One look at the text for each value took minutes with some thousand of them."""
+    from time import perf_counter
+
+    data = (_words(2_000_000)).encode()
+    few, many = Needles([_token() for _ in range(5)]), Needles([_token() for _ in range(4000)])
+
+    def best(needles):
+        times = []
+        for _ in range(3):
+            began = perf_counter()
+            needles.find(data)
+            times.append(perf_counter() - began)
+        return min(times)
+
+    assert best(many) < 20 * best(few)
+
+
+# ── Which values are looked for ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "value, plain, wanted",
+    (
+        ("kqzvw-Xk29LmQpR", False, True),
+        ("correct-horse-battery", True, True),
+        ("plum kettle harbour", True, True),
+        ("my_pass", True, False),  # 7 characters
+        ("read-only", True, True),
+        ("ab-ab-ab", True, False),  # 3 different ones
+        ("sunnymountains", True, False),
+        ("sunnymountainlake", True, True),
+        ("SunnyMountain", True, False),
+        ("somewhere-", True, False),
+        ("2026-12-30", True, False),
+        ("4821 7733 9210 5543", True, False),
+        ("/run/secrets/api_token", True, False),
+        ("https://db.example.org/app", True, False),
+        ("db.internal.example.org", True, False),
+        ("db.internal.example.org:5432", True, False),
+        ("registry-internal.example.org", True, False),
+        ("10.20.30.40:5432", True, False),
+        ("release-2026.12.30", True, False),
+        ("kqzvw.Xk29LmQpR", False, True),
+        ("Xk29LmQpR.kqzvw", False, True),
+        ("abc.kqzvwXk29Lm:5432", False, True),
+        ("https://example.org/some-long-path", True, False),
+        ("", True, False),
+    ),
+)
+def test_which_hidden_values_are_looked_for(value, plain, wanted):
+    assert says_something(value) is not plain
+    assert looked_for(value) is wanted
+
+
+# ── Names ────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "value, name, shown",
+    (
+        ("kqzvw-Xk29LmQpR", "kqzvw-Xk29LmQpR", "<known secret>"),
+        ("kqzvw-Xk29LmQpR", "a_kqzvw_xk29lmqpr_1", "a_<known secret>_1"),
+        ("kqzvw-Xk29LmQpR", "KQZVW  xk29lmqpr", "<known secret>"),
+        ("kq+zvw=Xk29LmQpR", "kq_zvw_xk29lmqpr", "<known secret>"),
+        ("kqzvw-Xk29LmQpR7", "w_lmqpr7", "w_lmqpr7"),
+        ("kqzvw7Xk29LmQpR7", "w_29lmqpr7_x", "w_<known secret>_x"),
+        ("kqzvw7Xk29LmQpR7", "w_xk29lmqp_x", "w_<known secret>_x"),
+        ("kqzvw7Xk29LmQpR7", "w_xk29lmq_x", "w_xk29lmq_x"),  # 7 characters
+        (
+            "kq7zvwXk29LmQpR4tB8nHs3Jy6Wd1Fg5Cx0Mv2Pz",
+            "kq7zvwXk29LmQpR4tB8nHs3Jy6Wd1Fg5Cx0/a",
+            "<known secret>/a",
+        ),
+        ("abcdef-Kq7mZpLwRt-uvxyz", "w-def-kq7mzplwrt-uvxyz", "w-<known secret>"),
+        ("abcdef-Kq7mZpLwRt-uvxyz", "abcdef_kq7mzp/x", "<known secret>/x"),
+        ("correct mountains battery 7", "mountains_app", "mountains_app"),
+        ("correct mountains battery 7", "correct-mountains_app", "<known secret>_app"),
+        ("kqzvw-Xk29LmQpR", "drawer_shop_general_12", "drawer_shop_general_12"),
+        ("@@##kq$$%%^^&&zv", "w-@@##KQ$$%%^^&&zv.md", "w-<known secret>.md"),
+        ("Κωδικός-7Ξενία", "φάκελος κωδικός_7ξενία τέλος", "φάκελος <known secret> τέλος"),
+        ("kqzvw-Xk29LmQpR", "İİ kqzvw-xk29lmqpr İ", "İİ <known secret> İ"),
+        ("kqzvw-Xk29LmQpR", "kqzvw-Xk29LmQpRkqzvw_xk29lmqpr", "<known secret>"),
+        ("kqzvw-Xk29LmQpR", "", ""),
+    ),
+)
+def test_a_name_shows_no_value_in_any_spelling(value, name, shown):
+    assert Needles([value]).hide(name) == shown
+
+
+def test_a_name_with_two_values_shows_neither():
+    one, two = _token(), _password()
+    shown = Needles([one, two]).hide(f"{one.lower()}/x/{two.upper()}")
+    assert shown == "<known secret>/x/<known secret>"
+
+
+def test_with_no_values_a_name_is_left_as_it_is():
+    assert Needles([]).hide("drawer_shop_1") == "drawer_shop_1"
 
 
 # ── One row judged by its gate ───────────────────────────────────────────
@@ -278,6 +462,8 @@ def test_only_drawers_of_one_file_filed_one_way_are_joined():
         judge.Drawer("e", "x", {"source_file": "/srv/no-number"}),
     ]
     assert judge.series(alone) == ([], 0)
+    alone.append(judge.Drawer("f", "x", {"source_file": "/srv/no-number"}))
+    assert judge.series(alone) == ([], 0), "filed one by one, so none of them is missing"
     for key, values in {
         "ingest_mode": ("convos", "sweep"),
         "extract_mode": ("exchange", "general"),
@@ -286,6 +472,12 @@ def test_only_drawers_of_one_file_filed_one_way_are_joined():
     }.items():
         drawers = [d for v in values for d in _rows("ab", **{key: v})]
         assert [len(s) for s in judge.series(drawers)[0]] == [2, 2], key
+
+
+def test_a_drawer_with_no_number_beside_the_others_is_a_text_of_its_own():
+    drawers = [*_rows("ab"), judge.Drawer("n", "x", {"source_file": "/srv/a"})]
+    series, gaps = judge.series(drawers)
+    assert [[d.id for d in one] for one in series] == [["d0", "d1"]] and gaps == 0
 
 
 def test_the_parts_of_one_entry_are_joined_by_their_parent():

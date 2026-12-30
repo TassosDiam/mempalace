@@ -173,18 +173,20 @@ def _series_key(meta: Dict[str, Any]) -> Optional[Tuple[Any, ...]]:
 
 def series(drawers: Iterable[Drawer]) -> Tuple[List[List[Drawer]], int]:
     """The drawers that were cut from one text, in their order, and how many texts are missing a
-    drawer or have two in one place: those cannot be put together."""
+    drawer or have two in one place: those cannot be put together. A drawer with no number, as
+    ``mempalace sweep`` files one for each message, was not cut from anything."""
     groups: Dict[Tuple[Any, ...], List[Drawer]] = collections.defaultdict(list)
     for drawer in drawers:
         meta = drawer.metadata or {}
         key = None if is_bookkeeping(meta, drawer.id) else _series_key(meta)
-        if key is not None and isinstance(drawer.document, str):
+        numbered = meta.get("chunk_index") is not None
+        if key is not None and numbered and isinstance(drawer.document, str):
             groups[key].append(drawer)
     found, gaps = [], 0
     for group in groups.values():
         places = [drawer.metadata.get("chunk_index") for drawer in group]
         if sorted(p for p in places if type(p) is int) != list(range(len(group))):
-            gaps += len(group) > 1 or type(places[0]) is int
+            gaps += 1
         elif len(group) > 1:
             found.append(sorted(group, key=lambda drawer: drawer.metadata["chunk_index"]))
     return found, gaps

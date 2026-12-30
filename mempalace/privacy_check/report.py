@@ -31,12 +31,21 @@ def _files(files: Dict[str, Any]) -> str:
     return text
 
 
+def _looked_for(known: Dict[str, Any]) -> List[str]:
+    """What was made of the files of secrets."""
+    values, skipped = _count(known["values"], "value"), known["skipped"]
+    lines = [f"{values} looked for, {skipped:,} too short or too plain to look for"]
+    if known["not_understood"]:
+        lines.append(
+            f"{_count(known['not_understood'], 'line')} not understood, so not looked for: a value "
+            "with a blank in it needs a name, as in NAME=value"
+        )
+    return lines
+
+
 def _known(known: Dict[str, Any]) -> List[str]:
-    looked, skipped = _count(known["values"], "value"), known["skipped"]
-    lines = [
-        _head("Known secrets", "values", "times", "files"),
-        f"    {looked} looked for, {skipped:,} too short or too plain to look for",
-    ]
+    lines = [_head("Known secrets", "values", "times", "files")]
+    lines += [f"    {line}" for line in _looked_for(known)]
     for name, label in (
         ("found", "in the transcripts"),
         ("whole", "still whole once redacted"),

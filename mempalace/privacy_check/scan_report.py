@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from .report import _count, _head, _row
+from .needles import HIDDEN
+from .report import _count, _head, _looked_for, _row
 
 _FILES = 20  # names of one list that are printed; --json has all
 _NOT_SEEN = (
@@ -71,6 +72,16 @@ def _between(report: Dict[str, Any]) -> List[str]:
             f"  Hidden in one place and left in another: "
             f"{_count(elsewhere['values'], 'value')}. Rows that show one: {where}"
         )
+    if elsewhere["words"]:
+        reads = "reads" if elsewhere["words"] == 1 else "read"
+        lines.append(
+            f"    {elsewhere['words']:,} of them {reads} as words, so a row can hold them by chance"
+        )
+    if elsewhere["not_looked_for"]:
+        lines.append(
+            f"  Not looked for in other places: {_count(elsewhere['not_looked_for'], 'value')} "
+            "hidden in a drawer: short, a number, an address or one plain word"
+        )
     if report["tool_outputs"]:
         lines.append(
             f"  Old tool outputs: {_count(report['tool_outputs'], 'drawer')} of conversations with "
@@ -80,10 +91,8 @@ def _between(report: Dict[str, Any]) -> List[str]:
 
 
 def _known(known: Dict[str, Any]) -> List[str]:
-    lines = [
-        f"  Known secrets: {_count(known['values'], 'value')} looked for, {known['skipped']:,} too "
-        "short or too plain to look for"
-    ]
+    first, *more = _looked_for(known)
+    lines = [f"  Known secrets: {first}", *(f"    {line}" for line in more)]
     if known["stores"]:
         where = ", ".join(f"{name} {n:,}" for name, n in known["stores"].items())
         lines.append(f"    rows that hold one, or a part: {where}")
@@ -105,6 +114,10 @@ def _files(files: Dict[str, Any]) -> List[str]:
         ),
         *_names("Can hold secrets by design, not read:", files["by_design"]),
         *_names("Files MemPalace does not know, not read:", files["unknown"]),
+        *_names(
+            "Other palaces, and what is kept for one, not read (--palace scans another palace):",
+            files["others"],
+        ),
     ]
 
 
@@ -118,7 +131,7 @@ def _ids(ids: Dict[str, Any]) -> List[str]:
         lines += _all("Known secrets: files whose replaced text holds one", sources)
     lines += _all("Drawers with something to hide", ids["drawers"])
     lines += _all("Drawers that show a value hidden in another place", ids["elsewhere"])
-    if any("[redacted" in line for line in lines):
+    if any(mark in line for line in lines for mark in ("[redacted", HIDDEN)):
         lines += [
             "  An id with a secret in it is not shown whole, so no tool takes it as it is.",
             "",
@@ -134,7 +147,7 @@ def render(report: Dict[str, Any]) -> str:
     """The report for a terminal."""
     lines = [
         "",
-        "  MemPalace privacy scan: a report only, the palace is not changed",
+        "  MemPalace privacy scan: a report only, no stored data is changed",
         f"  {report['palace']}",
         "",
     ]

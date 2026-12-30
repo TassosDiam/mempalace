@@ -246,6 +246,37 @@ def test_scan_looks_for_known_secrets(filled, tmp_path, monkeypatch, capsys):
     filled.assert_shows_none(out + err)
 
 
+def test_scan_says_what_it_did_not_understand_in_the_file(filled, tmp_path, monkeypatch, capsys):
+    phrase = filled.secret("plum " + _rand(6) + " kettle")
+    filled.drawers([("d3", f"he wrote {phrase}", {})])
+    secrets = tmp_path / "list.txt"
+    secrets.write_text(f"{phrase}\n")
+    argv = ("scan", "--ids", "--known-secrets", secrets)
+    _, out, _ = _run(monkeypatch, capsys, *argv)
+    assert "drawers that hold one: 1\n    d3\n" in out and "not understood" not in out
+    secrets.write_text(f"DB_PASSWORD={_password()}\n{phrase}\n")
+    _, out, err = _run(monkeypatch, capsys, *argv)
+    assert "1 line not understood" in out and "NAME=value" in out
+    filled.assert_shows_none(out + err)
+
+
+def test_scan_says_that_stored_data_is_not_changed(filled, monkeypatch, capsys):
+    """Not that nothing is: SQLite makes files of its own beside a database that is read."""
+    assert "a report only, no stored data is changed" in _run(monkeypatch, capsys, "scan")[1]
+    code, out, _ = _run(monkeypatch, capsys, "scan", "--help")
+    assert code == 0 and "changes no stored data" in " ".join(out.split())
+
+
+def test_scan_of_a_folder_that_is_no_palace_leaves_no_record(filled, cfg, monkeypatch, capsys):
+    """A palace that is misspelled must not read as a clean one."""
+    letters = filled.state.parent / "letters"
+    letters.mkdir()
+    (letters / "a.txt").write_text("mine")
+    code, out, err = _run(monkeypatch, capsys, "scan", "--palace", letters)
+    assert code == 1 and out == "" and "no palace at ~/letters" in err
+    assert not (cfg / "privacy_scans.json").exists()
+
+
 def test_scan_of_a_part_exits_with_an_error(filled, monkeypatch, capsys):
     (filled.palace / "knowledge_graph.sqlite3").write_bytes(b"no database " * 99)
     code, out, _ = _run(monkeypatch, capsys, "scan")

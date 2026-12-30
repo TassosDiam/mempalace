@@ -12,7 +12,6 @@ before it goes in.
 
 from __future__ import annotations
 
-import bisect
 import collections
 import os
 from concurrent.futures import ProcessPoolExecutor
@@ -22,9 +21,9 @@ from .. import paths, redact, redact_gates
 from ..revisions import is_remine_revision
 from . import judge
 from .known import KnownSecrets
-from .needles import Needles, says_something
+from .needles import Needles, Search, encoded, forms, looked_for, says_something
 from .samples import _HASH
-from .stores import DRAWERS, REVISIONS, Contents, contents, files_in
+from .stores import DRAWERS, REVISIONS, Contents, Row, contents, files_in
 
 _BATCH = 200  # rows judged in one go
 _BLOCK = 32_000_000  # bytes of a file searched in one go
@@ -105,17 +104,22 @@ def _text(value: Any) -> str:
     return "\n".join(_strings(value))
 
 
+def _meta(row: Row) -> Dict[str, Any]:
+    """The metadata of a drawer. Metadata that is damaged is read as text, and names nothing."""
+    return row.value[1] if isinstance(row.value[1], dict) else {}
+
+
 class _Scan:
     def __init__(self, found: Contents, known: Optional[KnownSecrets], workers: _Workers):
         self.found = found
         self.known = known
         self.workers = workers
+        self.needles = Needles(known.values if known else ())
         self.not_read: List[Dict[str, Any]] = []
         for store in found.stores:
             if store.error:
                 self.failed(store.name, store.file, store.error)
         self.stores = [store for store in found.stores if not store.error]
-        self.needles = Needles(known.values if known else ())
         self.values: Dict[str, None] = {}  # hidden in a drawer, in the order they were found
         self.drawers: Set[str] = set()  # ids with a finding
 
@@ -124,7 +128,7 @@ class _Scan:
         with redact.trial():
             text = redact_gates.redact_value({key: text})[key]
         text = _HASH.sub("]", text)  # of a key made for this one name
-        return self.known.hide(text) if self.known else text
+        return self.needles.hide(text)
 
     def failed(self, store: str, file: str, error: str, **more: int) -> None:
         store, file = self.name("store", store), self.name("source_file", file)
@@ -206,7 +210,7 @@ class _Scan:
         """Drawers of conversations with a line as the output of a tool was written once."""
         return sum(
             isinstance(row.value[0], str)
-            and (row.value[1] or {}).get("ingest_mode") == "convos"
+            and _meta(row).get("ingest_mode") == "convos"
             and any(line.startswith(_TOOL_OUTPUT) for line in row.value[0].split("\n"))
             for store in self.stores
             if store.name == DRAWERS
@@ -219,7 +223,9 @@ class _Scan:
         found, gaps = [], 0
         for store in self.stores:
             if store.name == DRAWERS:
-                some, missing = judge.series(judge.Drawer(r.id, *r.value) for r in store.rows)
+                some, missing = judge.series(
+                    judge.Drawer(row.id, row.value[0], _meta(row)) for row in store.rows
+                )
                 found += some
                 gaps += missing
         return found, gaps
@@ -248,34 +254,46 @@ class _Scan:
     # ── Values hidden in a drawer and left elsewhere ─────────────────────
 
     def elsewhere(self, judged: List[List[Any]]) -> Tuple[Dict[str, Any], List[str]]:
-        values = {v.lower() for v in self.values if says_something(v)}
+        values: Dict[str, bool] = {}  # in lower case, and whether it reads as words
+        left_out: Set[str] = set()
+        for value in self.values:
+            if looked_for(value):
+                values.setdefault(value.lower(), not says_something(value))
+            else:
+                left_out.add(value.lower())
+        of_form = {form: value for value in values for form in forms(value)}
+        search = Search(of_form)
         seen: Set[str] = set()
         stores: Counter[str] = collections.Counter()
         ids: List[str] = []
         for store, rows in zip(self.stores, judged):
             texts = [
-                _text(row.value if found is None else found.clean).lower()
+                encoded(_text(row.value if found is None else found.clean).lower())
                 for row, found in zip(store.rows, rows)
             ]
             hits: Set[int] = set()
-            for value, n in _places(values, texts):
-                seen.add(value)
+            for form, n in search.in_texts(texts):
+                seen.add(of_form[form])
                 hits.add(n)
             if hits:
                 stores[self.name("store", store.name)] += len(hits)
             if store.name == DRAWERS:
                 ids += [store.rows[n].id for n in sorted(hits)]
-        return {"values": len(seen), "stores": dict(stores)}, ids
+        report = {
+            "values": len(seen),
+            "words": sum(values[value] for value in seen),
+            "not_looked_for": len(left_out),
+            "stores": dict(stores),
+        }
+        return report, ids
 
     # ── Values the user knows ────────────────────────────────────────────
 
     def known_rows(self) -> List[List[int]]:
         """The rows of each store that hold a known value or a piece of one."""
-        out = []
-        for store in self.stores:
-            texts = (_text(row.value).encode("utf-8", "surrogatepass") for row in store.rows)
-            out.append([n for n, text in enumerate(texts) if any(self.needles.find(text))])
-        return out
+        return [
+            self.needles.holding([_text(row.value) for row in store.rows]) for store in self.stores
+        ]
 
     def known_report(self, rows: List[List[int]]) -> Dict[str, Any]:
         stores: Counter[str] = collections.Counter()
@@ -283,8 +301,7 @@ class _Scan:
             if hits:
                 stores[self.name("store", store.name)] += len(hits)
         return {
-            "values": len(self.known.values),
-            "skipped": self.known.skipped,
+            **self.known.numbers(),
             "stores": dict(stores),
             "files": self.known_files(),
         }
@@ -334,8 +351,8 @@ class _Scan:
             holding.update((store.rows[n].id, None) for n in hits)
             for row in store.rows:
                 live.add(row.id)
-                source = (row.value[1] or {}).get("source_file")
-                if judge.is_bookkeeping(row.value[1], row.id):
+                source = _meta(row).get("source_file")
+                if judge.is_bookkeeping(_meta(row), row.id):
                     continue
                 if isinstance(source, str) and paths.is_full_path(source):
                     of_file.setdefault(source, row.id)
@@ -352,7 +369,8 @@ class _Scan:
                 drawer = str(revision.get("drawer_id"))
                 meta = revision.get("metadata")
                 source = meta.get("source_file") if isinstance(meta, dict) else None
-                if source and (is_remine_revision(revision) or drawer not in live):
+                named = isinstance(source, str) and bool(source)
+                if named and (is_remine_revision(revision) or drawer not in live):
                     sources[source] = None
                 else:
                     revised[drawer] = None
@@ -369,12 +387,8 @@ class _Scan:
 
     def cut_known(self, drawers: List[judge.Drawer]) -> Iterator[str]:
         """The drawers on both sides of a cut that went through a known value."""
-        size = self.needles.longest
         for one, two in zip(drawers, drawers[1:]):
-            end = one.document.encode("utf-8", "surrogatepass")[-size:]
-            start = two.document.encode("utf-8", "surrogatepass")[:size]
-            whole = self.needles.find(end + start)[0]
-            if whole - self.needles.find(end)[0] - self.needles.find(start)[0]:
+            if self.needles.cut(one.document, two.document):
                 yield one.id
                 yield two.id
 
@@ -395,6 +409,7 @@ class _Scan:
             "copies": copies,
             "by_design": [self.name("source_file", name) for name in self.found.by_design],
             "unknown": [self.name("source_file", name) for name in self.found.unknown],
+            "others": [self.name("source_file", name) for name in self.found.others],
         }
 
     def report(self, ids: bool) -> Dict[str, Any]:
@@ -429,22 +444,6 @@ class _Scan:
             if ids:
                 report["ids"]["known"] = self.known_ids(rows, series)
         return {"incomplete": bool(self.not_read), "not_read": self.not_read, **report}
-
-
-def _places(values: Set[str], texts: List[str]) -> Iterator[Tuple[str, int]]:
-    """Each value with the number of each text that it stands in."""
-    starts, at = [], 0
-    for text in texts:
-        starts.append(at)
-        at += len(text) + 1
-    whole = "\0".join(texts)
-    for value in values:
-        found = whole.find(value)
-        while found != -1:
-            n = bisect.bisect_right(starts, found) - 1
-            yield value, n
-            following = starts[n + 1] if n + 1 < len(starts) else len(whole)
-            found = whole.find(value, following)
 
 
 def _total(rows: List[Any]) -> Counter[str]:

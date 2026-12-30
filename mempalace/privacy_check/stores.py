@@ -12,6 +12,7 @@ import fnmatch
 import json
 import os
 import re
+import sqlite3
 import stat
 from contextlib import closing
 from pathlib import Path
@@ -20,7 +21,13 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Op
 from .. import paths
 from ..backends import registry
 from ..backends._inproc_sqlite import open_reader
-from ..config import DEFAULT_COLLECTION_NAME, MempalaceConfig, connect_sqlite_read
+from ..config import (
+    DEFAULT_COLLECTION_NAME,
+    MempalaceConfig,
+    _is_wal_without_sidecars,
+    connect_sqlite_read,
+    sqlite_read_uri,
+)
 from ..stored_text import decode_record
 from . import last_scan
 
@@ -50,6 +57,7 @@ class Contents(NamedTuple):
     copies: List[Tuple[str, str]]
     by_design: List[str]
     unknown: List[str]
+    others: List[str]
 
 
 DRAWERS = "drawers"
@@ -78,6 +86,15 @@ _PALACE_FOLDERS = {
 }
 _PALACE_COPIES = ("chroma.sqlite3.*", "*.drift-*", "*.corrupt-*", "*.backup", "*.backup.*")
 _NO_TEXT = (".blob_seq_ids_migrated", ".collection_type_fixed", "*.lock", "milvus.db")
+# One of these makes a folder a palace; the last two only outside MemPalace's own folders, where an
+# older version kept the graph.
+_PALACE_SIGNS = (
+    "chroma.sqlite3*",
+    "sqlite_exact.sqlite3*",
+    "drawer_revisions.jsonl",
+    *_PALACE_TEXT,
+)
+_PALACE_SIGNS_ELSEWHERE = (paths.KNOWLEDGE_GRAPH_FILENAME, "logstream.sqlite3")
 _PALACE_COPY_SUFFIXES = (".backup", ".pre-rebuild-", ".old.", ".pre-migrate.")
 
 # Files of MemPalace's own folder, which every palace of this user shares.
@@ -97,7 +114,10 @@ _HOME_FOLDERS = {
     "wal": "write log",
 }
 _HOME_DESIGN = ("config.json", paths.REDACTION_KEY_FILENAME)
-_HOME_SKIPPED = ("locks", "daemon", "server", "palace", "*.lock", last_scan.FILENAME)
+_HOME_LOCKS = ("locks", "*.lock")
+_BY_PALACE = ("daemon", "server")  # folders with one for each palace, named by its key
+_PALACE_KEY = re.compile(r"[0-9a-f]{24}")
+_DEFAULT_PALACE = "palace"
 _BESIDE = {"hallways.json*": "hallways", "tunnels.json*": "tunnels", "diary.jsonl*": "Hermes diary"}
 
 
@@ -129,7 +149,35 @@ def _entries(folder: str) -> List[str]:
         return []
 
 
+def _own_folders() -> Set[str]:
+    """MemPalace's own folders, which hold what the palaces of a user share."""
+    return {str(paths.state_home()), str(paths.config_dir())}
+
+
+def _is_palace(folder: str) -> bool:
+    """Whether a folder holds anything of a palace, also a damaged one or what is left of one."""
+    own = any(paths.same_path(folder, one) for one in _own_folders())
+    signs = _PALACE_SIGNS if own else (*_PALACE_SIGNS, *_PALACE_SIGNS_ELSEWHERE)
+    if any(_named(name, signs) for name in _entries(folder)):
+        return True
+    return bool(registry.detect_backends_for_path(folder))
+
+
 # ── Rows of a database ───────────────────────────────────────────────────
+
+
+def _frozen(path: str) -> bool:
+    """Whether SQLite has to be told that a database does not change. One in WAL mode that nobody
+    has open needs two files beside it, and a disk that takes no writes, as that of an old copy can
+    be, does not let them be made."""
+    return _is_wal_without_sidecars(path) and not os.access(os.path.dirname(path), os.W_OK)
+
+
+def _open(path: str):
+    """A connection that reads ``path``."""
+    if _frozen(path):
+        return sqlite3.connect(sqlite_read_uri(path) + "&immutable=1", uri=True)
+    return connect_sqlite_read(path)
 
 
 def _store(name: str, file: str, gate: str, read: Callable[[], Iterable[Row]]) -> Store:
@@ -180,6 +228,28 @@ def _chroma(palace: str) -> Iterator[Store]:
                 return []
             return [name for (name,) in conn.execute("SELECT name FROM collections ORDER BY name")]
 
+    def lists(name: str) -> Dict[str, Dict[str, List[Any]]]:
+        """The lists in the metadata of a collection, which Chroma keeps in a table of their own."""
+        found: Dict[str, Dict[str, List[Any]]] = {}
+        with closing(open_reader(path)) as conn:
+            if "embedding_metadata_array" not in _tables(conn):
+                return found
+            for row_id, key, *values in conn.execute(
+                "SELECT e.embedding_id, a.key, a.string_value, a.int_value, a.float_value, "
+                "a.bool_value FROM embedding_metadata_array a JOIN embeddings e ON e.id = a.id "
+                "JOIN segments s ON s.id = e.segment_id JOIN collections c ON c.id = s.collection "
+                "WHERE c.name = ? ORDER BY a.rowid",
+                (name,),
+            ):
+                value = next((value for value in values if value is not None), None)
+                found.setdefault(row_id, {}).setdefault(key, []).append(value)
+        return found
+
+    def rows(name: str) -> Iterator[Row]:
+        with_lists = lists(name)
+        for row_id, document, metadata in extract_via_sqlite(palace, name):
+            yield _drawer_row(row_id, document, {**metadata, **with_lists.get(row_id, {})})
+
     try:
         collections = names()
     except Exception as exc:  # noqa: BLE001 - reported by its type, as any store
@@ -191,7 +261,7 @@ def _chroma(palace: str) -> Iterator[Store]:
             _collection_store(name),
             file,
             "row",
-            lambda name=name: (_drawer_row(*row) for row in extract_via_sqlite(palace, name)),
+            lambda name=name: rows(name),
         )
         live.update((row.id, row.value[0]) for row in store.rows)
         yield store
@@ -220,14 +290,14 @@ def _sqlite_exact(palace: str) -> Iterator[Store]:
     file = "sqlite_exact.sqlite3"
     path = os.path.join(palace, file)
     try:
-        with closing(open_reader(path)) as conn:
+        with closing(_open(path)) as conn:
             collections = list(conn.execute("SELECT id, name FROM collections ORDER BY name"))
     except Exception as exc:  # noqa: BLE001
         yield Store(DRAWERS, file, "row", [], type(exc).__name__)
         return
 
     def rows(number: int) -> Iterator[Row]:
-        with closing(open_reader(path)) as conn:
+        with closing(_open(path)) as conn:
             for row_id, document, metadata in conn.execute(
                 "SELECT id, document, metadata_json FROM documents WHERE collection_id = ?",
                 (number,),
@@ -268,7 +338,7 @@ def _served(palace: str, backend: str) -> Iterator[Store]:
 
 
 def _table(path: str, table: str, columns: str = "*") -> Iterator[Dict[str, Any]]:
-    with closing(connect_sqlite_read(path)) as conn:
+    with closing(_open(path)) as conn:
         if table not in _tables(conn):
             return
         cursor = conn.execute(f"SELECT {columns} FROM {table}")
@@ -364,6 +434,7 @@ class _Finder:
         self.copies: List[Tuple[str, str]] = []
         self.by_design: List[str] = []
         self.unknown: List[str] = []
+        self.others: List[str] = []
 
     def shown(self, path: str) -> str:
         inside = os.path.relpath(path, self.palace)
@@ -397,12 +468,15 @@ class _Finder:
     def find(self) -> Contents:
         self.in_palace()
         beside = os.path.dirname(self.palace)
-        ours = {str(paths.state_home()), str(paths.config_dir())}
+        ours = _own_folders()
         for folder in sorted({beside} | ours, key=lambda folder: (folder != beside, folder)):
             self.around(folder, folder in ours, folder == beside)
         self.of_daemon()
+        self.of_other_palaces(ours)
         self.of_dsh()
-        return Contents(self.stores, self.search, self.copies, self.by_design, self.unknown)
+        return Contents(
+            self.stores, self.search, self.copies, self.by_design, self.unknown, self.others
+        )
 
     def in_palace(self) -> None:
         databases: Dict[str, Tuple[Callable[..., Iterator[Store]], Tuple[Any, ...]]] = {
@@ -470,7 +544,12 @@ class _Finder:
                 self.by_design.append(self.shown(path))
             elif ours and name == paths.KNOWLEDGE_GRAPH_FILENAME:
                 self.add_copy(path)
-            elif ours and not _named(name, _HOME_SKIPPED):
+            elif ours and _named(name, _HOME_LOCKS):
+                self.look_in(path)
+            elif ours and name == _DEFAULT_PALACE:
+                if _is_palace(path):
+                    self.others.append(self.shown(path))
+            elif ours and name not in (*_BY_PALACE, last_scan.FILENAME):
                 self.add_unknown(path)
 
     def of_daemon(self) -> None:
@@ -487,6 +566,24 @@ class _Finder:
         self.add_text("daemon log", str(daemon.state_dir(self.palace) / "daemon.log"))
         self.add_text("hub state", str(server_registry.mesh_state_path(self.palace)))
 
+    def of_other_palaces(self, ours: Set[str]) -> None:
+        """What the daemon and the hub keep for a palace, under its key. A palace that was moved
+        gets another key, and what is under the old one belongs to no palace that can be scanned."""
+        from .. import daemon, server_registry
+
+        for own in (daemon.state_dir(self.palace), server_registry.server_state_dir(self.palace)):
+            if _is_file(str(own / "token")):
+                self.by_design.append(self.shown(str(own / "token")))
+            for name in _entries(str(own.parent)):
+                path = str(own.parent / name)
+                if name == own.name:
+                    continue
+                if _PALACE_KEY.fullmatch(name):
+                    self.others.append(self.shown(path))
+                    self.look_in(path, self.shown(path))
+                elif str(own.parent.parent) in ours:
+                    self.add_unknown(path)
+
     def of_dsh(self) -> None:
         home = os.path.expanduser((os.environ.get("DSH_HOME") or "").strip() or "~/.dsh")
         self.add_text("DSH transcripts", os.path.join(home, "mempalace", "transcripts"))
@@ -495,6 +592,6 @@ class _Finder:
 def contents(palace: str, explicit: bool = False) -> Contents:
     """What the palace at ``palace`` holds, and what is around it. ``explicit`` says that the
     palace was named by its path, which decides whose graph it reads."""
-    if not Path(palace).is_dir():
+    if not Path(palace).is_dir() or not _is_palace(palace):
         raise FileNotFoundError(f"no palace at {paths.home_as_tilde(palace)}")
     return _Finder(paths.canonical_palace_path(palace), explicit).find()
