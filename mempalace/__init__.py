@@ -85,6 +85,15 @@ os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 # (including ``0``) wins: this is a default opt-out, not a ban.
 os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 
+# huggingface_hub names the coding agent it runs under in its user agent, and
+# gets the list of agents from huggingface.co: a request about once a day, also
+# when the model is already in its cache. Both ``embeddinggemma`` embedders load
+# through it, so a palace that never leaves the machine would still contact the
+# Hub. The library reads the variable when it is imported, so the same limit
+# holds as for ONNX Runtime above. setdefault, as above. A model that is not in
+# the cache yet is still downloaded.
+os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+
 # BLAS/OpenMP thread pools are capped by the long-lived server entry points
 # (``mempalace._blas_threads``), not here: a cap at package import also capped
 # CPU embedding, ``sqlite_exact`` scans and every host application that

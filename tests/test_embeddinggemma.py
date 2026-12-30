@@ -95,10 +95,12 @@ def patched_lazy_load(monkeypatch):
     """
     calls = {"hf_hub_download": 0, "InferenceSession": 0, "Tokenizer.from_file": 0}
     calls["download_revisions"] = []
+    calls["download_tokens"] = []
 
     def fake_download(repo, filename=None, subfolder=None, **kwargs):
         calls["hf_hub_download"] += 1
         calls["download_revisions"].append(kwargs.get("revision"))
+        calls["download_tokens"].append(kwargs.get("token"))
         return f"/tmp/fake/{subfolder or ''}/{filename}"
 
     fake_session_cls = _make_fake_session()
@@ -151,6 +153,12 @@ def test_every_download_is_pinned_to_one_commit(patched_lazy_load):
     revision = embedding._EMBEDDINGGEMMA_REVISION
     assert len(revision) == 40 and all(c in "0123456789abcdef" for c in revision)
     assert patched_lazy_load["download_revisions"] == [revision] * 3
+
+
+def test_downloads_send_no_token(patched_lazy_load):
+    """The model is public. Without ``token=False`` the library attaches the stored one."""
+    embedding.EmbeddinggemmaONNX()(["one"])
+    assert patched_lazy_load["download_tokens"] == [False] * 3
 
 
 def test_output_shape_is_truncated_to_384(patched_lazy_load):

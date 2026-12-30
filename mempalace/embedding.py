@@ -869,20 +869,27 @@ class EmbeddinggemmaONNX:
                 _EMBEDDINGGEMMA_REPO,
                 _EMBEDDINGGEMMA_ONNX,
             )
+            # token=False: the repo is public, and without it the library sends
+            # the user's stored Hugging Face token with each request.
             model_path = hf_hub_download(
                 _EMBEDDINGGEMMA_REPO,
                 subfolder="onnx",
                 filename=_EMBEDDINGGEMMA_ONNX,
                 revision=_EMBEDDINGGEMMA_REVISION,
+                token=False,
             )
             data_path = hf_hub_download(
                 _EMBEDDINGGEMMA_REPO,
                 subfolder="onnx",
                 filename=_EMBEDDINGGEMMA_ONNX + "_data",
                 revision=_EMBEDDINGGEMMA_REVISION,
+                token=False,
             )
             tok_path = hf_hub_download(
-                _EMBEDDINGGEMMA_REPO, filename="tokenizer.json", revision=_EMBEDDINGGEMMA_REVISION
+                _EMBEDDINGGEMMA_REPO,
+                filename="tokenizer.json",
+                revision=_EMBEDDINGGEMMA_REVISION,
+                token=False,
             )
             # Both downloads above are symlinks into the blob store; on a
             # sharded store they resolve apart and ORT rejects the model.
