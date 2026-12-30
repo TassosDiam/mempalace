@@ -6,13 +6,17 @@ def _rooms_llm_provider(args):
     """Build the LLM provider for `rooms propose` with init's flags and consent gate."""
     provider_name = getattr(args, "llm_provider", "ollama") or "ollama"
     provider_model = getattr(args, "llm_model", "gemma4:e4b") or "gemma4:e4b"
-    candidate = get_provider(
-        name=provider_name,
-        model=provider_model,
-        endpoint=getattr(args, "llm_endpoint", None),
-        api_key=getattr(args, "llm_api_key", None),
-        timeout=getattr(args, "llm_timeout", 600) or 600,
-    )
+    try:
+        candidate = get_provider(
+            name=provider_name,
+            model=provider_model,
+            endpoint=getattr(args, "llm_endpoint", None),
+            api_key=getattr(args, "llm_api_key", None),
+            timeout=getattr(args, "llm_timeout", 600) or 600,
+        )
+    except LLMError as exc:
+        print(f"  LLM unavailable ({provider_name}/{provider_model}): {exc}")
+        sys.exit(1)
     if candidate.is_external_service:
         from ..llm_client import require_external_consent
 

@@ -9,12 +9,14 @@ for it to ``elsewhere``. Nothing MemPalace talks to legitimately redirects a
 credentialed call, so this opener follows none: a 3xx is raised as the
 ``HTTPError`` it is, naming the target that was not followed.
 
-A request to an endpoint judged local (``llm_client.endpoint_is_local``)
-ignores the proxy variables. Such an endpoint is given content without the
-question an external one needs, so it must be where the request goes: with
-``http_proxy`` set and no ``no_proxy`` entry for it, urllib would hand
-``http://localhost:11434`` and everything sent there to the proxy, on whatever
-host the proxy runs. Any other endpoint keeps the proxy the user set.
+Where a request may go is judged by :mod:`mempalace.egress`. One to this machine or
+to the private network connects to the addresses that were judged, with no second
+lookup of the name, which stays in the ``Host`` header and in TLS. It also ignores
+the proxy variables: such an endpoint is given content without the question an
+external one needs, so it must be where the request goes, and with ``http_proxy``
+set and no ``no_proxy`` entry for it, urllib would hand ``http://localhost:11434``
+and everything sent there to the proxy, on whatever host the proxy runs. An
+external endpoint keeps the proxy the user set.
 
 Also the bind step the HTTP servers share, which skips the reverse DNS lookup
 ``http.server`` would do on the bind address, and what may be shown of an address.
@@ -22,12 +24,15 @@ Also the bind step the HTTP servers share, which skips the reverse DNS lookup
 
 from __future__ import annotations
 
+import http.client
 import re
 import socket
 import socketserver
 import urllib.request
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
+
+from . import egress
 
 
 class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -38,12 +43,35 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         raise HTTPError(
             req.full_url,
             code,
-            f"{msg} (redirect to {location!r} not followed: the request carries credentials)",
+            f"{msg} (redirect to {location!r} not followed: a request can carry credentials)",
             headers,
             fp,
         )
 
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _to_judged_address(kind, request):
+    """``kind``, a connection class, for a connection to where ``request`` was judged to go."""
+
+    def connection(*args, **kwargs):
+        made = kind(*args, **kwargs)
+        made._create_connection = lambda address, *options: egress.connect(
+            request.destination, address[1], *options
+        )
+        return made
+
+    return connection
+
+
+class _JudgedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_to_judged_address(http.client.HTTPConnection, req), req)
+
+
+class _JudgedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_to_judged_address(http.client.HTTPSConnection, req), req)
 
 
 _opener = None
@@ -53,13 +81,16 @@ _direct_opener = None
 def _no_redirect_opener(direct: bool = False):
     """Built on first use: building one loads ``ssl``, which most commands never need.
 
-    ``direct`` gives the opener with no proxy, for an endpoint judged local.
+    ``direct`` gives the opener with no proxy, which connects to the judged addresses.
     """
     global _opener, _direct_opener
     if direct:
         if _direct_opener is None:
             _direct_opener = urllib.request.build_opener(
-                urllib.request.ProxyHandler({}), NoRedirectHandler
+                urllib.request.ProxyHandler({}),
+                _JudgedHTTPHandler,
+                _JudgedHTTPSHandler,
+                NoRedirectHandler,
             )
         return _direct_opener
     if _opener is None:
@@ -67,22 +98,25 @@ def _no_redirect_opener(direct: bool = False):
     return _opener
 
 
-def _is_local_endpoint(url) -> bool:
-    """Whether ``url`` (a string or a ``Request``) names an endpoint judged local."""
-    # Imported here: llm_client imports this module.
-    from .llm_client import endpoint_is_local
-
-    full_url = url.full_url if isinstance(url, urllib.request.Request) else url
-    return bool(full_url) and endpoint_is_local(full_url)
-
-
 def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
-    """``urllib.request.urlopen`` that never follows a redirect.
+    """``urllib.request.urlopen`` that never follows a redirect, for ``http`` and ``https`` only.
 
-    Same arguments and return value; a 3xx reply raises ``HTTPError``. An
-    endpoint judged local is reached without a proxy.
+    Same arguments and return value; a 3xx reply raises ``HTTPError``, and an address that is
+    not one of a web server, or has a login in it, ``URLError``. This machine and the private
+    network are reached without a proxy, at the addresses that were judged.
     """
-    return _no_redirect_opener(direct=_is_local_endpoint(url)).open(url, data, timeout)
+    full_url = url.full_url if isinstance(url, urllib.request.Request) else url
+    try:
+        egress.check_address(full_url)
+    except ValueError as exc:
+        raise URLError(str(exc)) from None
+    if "@" in urlsplit(full_url).netloc:
+        # urllib takes all of "user:password@host" for the name of the host.
+        raise URLError("the address holds a login, which is not supported")
+    request = url if isinstance(url, urllib.request.Request) else urllib.request.Request(url)
+    request.destination = egress.judge(full_url)
+    direct = request.destination.where != egress.EXTERNAL
+    return _no_redirect_opener(direct=direct).open(request, data, timeout)
 
 
 def url_origin(url) -> str:

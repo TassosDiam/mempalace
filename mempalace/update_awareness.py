@@ -8,9 +8,10 @@ import sys
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from . import paths
+from ._net import urlopen
 from .fsio import atomic_publish, read_published_bytes
 from .timeutil import utc_now
 from .version import __version__

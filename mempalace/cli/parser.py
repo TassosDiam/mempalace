@@ -170,8 +170,9 @@ def _run_command():
         "--llm-api-key",
         default=None,
         help=(
-            "API key for the provider. For anthropic, defaults to $ANTHROPIC_API_KEY; "
-            "for openai-compat, defaults to $OPENAI_API_KEY."
+            "API key for the provider. Defaults to $ANTHROPIC_API_KEY for "
+            "https://api.anthropic.com and to $OPENAI_API_KEY for https://api.openai.com; "
+            "neither is sent to another endpoint."
         ),
     )
     p_init.add_argument(

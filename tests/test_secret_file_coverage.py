@@ -32,7 +32,7 @@ READERS = {
     "MEMPALACE_EMBEDDING_API_KEY": lambda: MempalaceConfig().embedding_api_key,
     "MEMPALACE_LLM_KEY": lambda: LLMConfig().key,
     "OPENAI_API_KEY": lambda: (
-        OpenAICompatProvider(model="m", endpoint="http://127.0.0.1:9").api_key
+        OpenAICompatProvider(model="m", endpoint="https://api.openai.com").api_key
     ),
     "ANTHROPIC_API_KEY": lambda: AnthropicProvider(model="m").api_key,
 }

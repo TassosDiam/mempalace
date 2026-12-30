@@ -643,7 +643,7 @@ def test_openai_compat_sends_authorization_when_key_present():
 
 def test_openai_compat_uses_env_var_fallback(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env")
-    p = OpenAICompatProvider(model="x", endpoint="http://localhost")
+    p = OpenAICompatProvider(model="x", endpoint="https://api.openai.com/v1")
     assert p.api_key == "sk-from-env"
 
 
@@ -827,7 +827,8 @@ def test_single_label_hostname_is_local_only_when_it_resolves_privately(monkeypa
     assert endpoint_is_local("http://gpu-box:11434/v1")
     # A search domain can expand a bare label to a public host: external.
     assert not endpoint_is_local("http://llm:8010/v1")
-    assert not endpoint_is_local("http://mixed:8010/v1")
+    # With a private address too it is local: a request goes to that one only.
+    assert endpoint_is_local("http://mixed:8010/v1")
     # Unresolvable is external too; the consent flag remains the override.
     assert not endpoint_is_local("http://nowhere:8010/v1")
     # An IPv6 literal is dotless too, but it is an address, not a LAN name.
@@ -945,7 +946,7 @@ def test_openai_compat_api_key_source_env_when_fallback(monkeypatch):
     This is the "stray key" case — user didn't explicitly authorize this
     run to use the env-resolved credential."""
     monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env")
-    p = OpenAICompatProvider(model="x", endpoint="http://localhost")
+    p = OpenAICompatProvider(model="x", endpoint="https://api.openai.com/v1")
     assert p.api_key == "sk-from-env"
     assert p.api_key_source == "env", (
         f"Env-fallback api_key must produce api_key_source='env'; got {p.api_key_source!r}"
@@ -1038,7 +1039,7 @@ def _served_models_request(monkeypatch, *, accepted):
     listing.read.return_value = json.dumps({"data": [{"id": "m"}]}).encode()
     listing.__enter__.return_value = listing
     listing.__exit__.return_value = False
-    p = OpenAICompatProvider(model="auto", endpoint="https://api.example.com")
+    p = OpenAICompatProvider(model="auto", endpoint="https://api.openai.com")
     assert p.api_key_source == "env" and p.is_external_service
     p.external_use_accepted = accepted
     with patch("mempalace.llm_client.urlopen", return_value=listing) as opened:
@@ -1125,21 +1126,15 @@ def test_trailing_dot_localhost_is_local_and_backslash_netloc_is_not():
 
 
 @pytest.mark.resolves_dns
-def test_docker_host_is_resolved_not_trusted(monkeypatch):
+@pytest.mark.parametrize("address, local", [("192.168.65.254", True), ("8.8.8.8", False)])
+def test_docker_host_is_resolved_not_trusted(monkeypatch, address, local):
+    """Outside Docker the same name can resolve anywhere."""
     import socket
 
-    answers = {"host.docker.internal": "192.168.65.254"}
-
-    def fake_getaddrinfo(host, *a, **k):
-        if host not in answers:
-            raise socket.gaierror("no such host")
-        return [(None, None, None, None, (answers[host], 0))]
-
-    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
-    assert endpoint_is_local("http://host.docker.internal:11434")
-    # Outside Docker the same name can resolve anywhere.
-    answers["host.docker.internal"] = "8.8.8.8"
-    assert not endpoint_is_local("http://host.docker.internal:11434")
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda host, *a, **k: [(None, None, None, None, (address, 0))]
+    )
+    assert endpoint_is_local("http://host.docker.internal:11434") is local
 
 
 @pytest.mark.resolves_dns
@@ -1160,18 +1155,89 @@ def test_resolution_uses_the_hostname_with_its_trailing_dot(monkeypatch):
     assert looked_up == ["gpu-box."]
 
 
-def test_classify_sends_env_key_to_local_endpoint(monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env")
-    captured = {}
+def _sent_authorization(provider):
+    """The ``Authorization`` of every request ``provider`` makes when all it does is allowed."""
+    sent = []
 
     def fake_urlopen(req, *, timeout):
-        captured["auth"] = req.get_header("Authorization")
+        sent.append(req.get_header("Authorization"))
         return _mock_openai_response('{"ok": true}')
 
+    provider.external_use_accepted = True
     with patch("mempalace.llm_client.urlopen", side_effect=fake_urlopen):
-        provider = OpenAICompatProvider(model="x", endpoint="http://127.0.0.1:11434/v1")
+        provider.served_models()
         provider.classify("s", "u")
-    assert captured["auth"] == "Bearer sk-from-env"
+    return sent
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://127.0.0.1:11434/v1",
+        "https://192.168.1.5/v1",
+        "https://openrouter.example/api/v1",
+        "https://api.openai.com.evil.example/v1",
+        "https://xapi.openai.com/v1",
+        "http://api.openai.com/v1",
+        "https://api.anthropic.com/v1",
+    ],
+)
+def test_the_openai_key_of_the_environment_goes_to_openai_only(monkeypatch, caplog, endpoint):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env")
+    with caplog.at_level("WARNING"):
+        providers = [OpenAICompatProvider(model="x", endpoint=endpoint) for _ in range(2)]
+    assert _sent_authorization(providers[0]) == [None, None]
+    (line,) = [r.getMessage() for r in caplog.records if "OPENAI_API_KEY" in r.getMessage()]
+    assert "--llm-api-key" in line and "sk-from-env" not in line
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    ["https://api.openai.com", "https://API.openai.com./v1", "https://api.openai.com:443"],
+)
+def test_the_openai_key_of_the_environment_goes_to_openai(monkeypatch, caplog, endpoint):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env")
+    with caplog.at_level("WARNING"):
+        provider = OpenAICompatProvider(model="x", endpoint=endpoint)
+    assert _sent_authorization(provider) == ["Bearer sk-from-env"] * 2
+    assert "OPENAI_API_KEY" not in caplog.text
+
+
+def test_a_key_given_for_mempalace_goes_where_the_user_sent_it(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env")
+    provider = OpenAICompatProvider(
+        model="x", endpoint="https://openrouter.example/api/v1", api_key="sk-flag"
+    )
+    assert _sent_authorization(provider) == ["Bearer sk-flag"] * 2
+
+
+def test_an_unset_key_gives_no_line(monkeypatch, caplog):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with caplog.at_level("WARNING"):
+        OpenAICompatProvider(model="x", endpoint="http://127.0.0.1:1234")
+    assert caplog.text == ""
+
+
+def test_the_anthropic_key_of_the_environment_goes_to_anthropic_only(monkeypatch, caplog):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-env")
+    gateway = "https://gateway.example"
+    with caplog.at_level("WARNING"):
+        assert AnthropicProvider(model="m").api_key == "sk-ant-env"
+        assert caplog.text == ""
+        provider = AnthropicProvider(model="m", endpoint=gateway)
+    assert provider.api_key is None and provider.api_key_source is None
+    assert "ANTHROPIC_API_KEY" in caplog.text and "sk-ant-env" not in caplog.text
+    ok, why = provider.check_available()
+    assert not ok and "--llm-api-key" in why
+    assert AnthropicProvider(model="m", endpoint=gateway, api_key="sk-flag").api_key == "sk-flag"
+
+
+@pytest.mark.parametrize("name", ["ollama", "openai-compat", "anthropic"])
+@pytest.mark.parametrize("endpoint", ["localhost:1234", "file:///etc/hostname", "http://[::1"])
+def test_an_endpoint_no_request_can_be_made_for_is_an_error_at_once(name, endpoint):
+    """Not a question about an external service, which is what a missing ``http://`` gave."""
+    with pytest.raises(LLMError, match="address"):
+        get_provider(name, model="m", endpoint=endpoint)
 
 
 def test_anthropic_classify_does_not_contact_with_env_key(monkeypatch):

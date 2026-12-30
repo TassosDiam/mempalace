@@ -226,9 +226,9 @@ def _reset_loaded_mcp_writer_state(mcp_server) -> None:
 def _no_dns_lookups(request, monkeypatch):
     """Keep the suite off the resolver.
 
-    ``llm_client.endpoint_is_local`` resolves a single-label host (``gpu-box``),
-    a ``.local`` name or ``host.docker.internal`` through ``getaddrinfo`` to
-    decide whether an endpoint is on the user's network, and every
+    ``egress.judge`` resolves a single-label host (``gpu-box``), a ``.local``
+    name or ``host.docker.internal`` through ``getaddrinfo`` to decide whether
+    an endpoint is on the user's network, and every
     ``OpenAICompatEmbeddingFunction`` construction runs that check. A failed
     lookup of a placeholder such as ``http://h`` costs about 2.7 s on Windows
     (milliseconds on Linux), which put several minutes of DNS timeouts into
@@ -238,11 +238,16 @@ def _no_dns_lookups(request, monkeypatch):
     Tests use literal addresses (``127.0.0.1``) or dotted names, which never
     resolve. One that must drive the resolver itself opts out with
     ``@pytest.mark.resolves_dns`` and stubs ``socket.getaddrinfo``.
+
+    A process keeps the verdict on a name, so each test starts with none.
     """
+    import mempalace.egress as egress
+
+    monkeypatch.setattr(egress, "_names", {})
+    monkeypatch.setattr(egress, "_moved", set())
     if request.node.get_closest_marker("resolves_dns"):
         yield
         return
-    import mempalace.llm_client as llm_client
 
     def _refuse(host):
         raise AssertionError(
@@ -251,7 +256,7 @@ def _no_dns_lookups(request, monkeypatch):
             "lookup), or mark the test @pytest.mark.resolves_dns"
         )
 
-    monkeypatch.setattr(llm_client, "_resolves_private", _refuse)
+    monkeypatch.setattr(egress, "_look_up", _refuse)
     yield
 
 

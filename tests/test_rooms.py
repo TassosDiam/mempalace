@@ -1129,3 +1129,14 @@ def test_load_pending_apply_refuses_overlapping_legacy_marker(tmp_path):
         )
     with pytest.raises(ValueError, match="overlapping closet targets"):
         load_pending_apply(cfg, "w")
+
+
+def test_an_endpoint_without_http_is_one_line_and_no_traceback(capsys):
+    from mempalace import cli
+
+    args = Namespace(llm_provider="ollama", llm_model="m", llm_endpoint="localhost:11434")
+    with pytest.raises(SystemExit) as stopped:
+        cli._rooms_llm_provider(args)
+    assert stopped.value.code == 1
+    (line,) = capsys.readouterr().out.splitlines()
+    assert "http://" in line

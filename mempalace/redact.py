@@ -156,7 +156,12 @@ from typing import (
 )
 
 from .bip39_words import BIP39_ENGLISH
-from .paths import REDACTION_KEY_FILENAME as KEY_FILE, home_as_tilde
+from .paths import (
+    REDACTION_KEY_FILENAME as KEY_FILE,
+    config_signature,
+    file_signature,
+    home_as_tilde,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1362,24 +1367,6 @@ def _shapes_anywhere(config: Dict[str, Any]) -> bool:
     return mode == "all"
 
 
-def _stat_sig(path: str) -> Optional[Tuple[int, ...]]:
-    try:
-        st = os.stat(path)
-    except FileNotFoundError:
-        return None
-    except OSError:
-        return (-1,)
-    # ctime moves on a chmod or a rename over the file, which mtime and size do not.
-    return (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
-
-
-def _config_signature() -> Tuple[str, Optional[Tuple[int, ...]]]:
-    from .config import _default_config_dir
-
-    path = os.path.join(str(_default_config_dir()), "config.json")
-    return path, _stat_sig(path)
-
-
 def _load() -> Tuple[List[Pass], _Settings]:
     from .config import MempalaceConfig
 
@@ -1406,7 +1393,7 @@ def _load() -> Tuple[List[Pass], _Settings]:
 
 
 def _state() -> Tuple[List[Pass], _Settings]:
-    key = _config_signature()
+    key = config_signature()
     with _lock:
         if _cache["key"] != key:
             _cache["key"] = None  # a failed reload leaves no compiled patterns
@@ -1549,7 +1536,7 @@ def _key_in(directory: str, make: bool) -> Optional[bytes]:
     ``None`` without ``make``."""
     path = os.path.join(directory, KEY_FILE)
     with _key_lock:
-        sig = (path, _stat_sig(path))
+        sig = (path, file_signature(path))
         if sig[1] is not None and _key_cache["sig"] == sig:
             return _key_cache["key"]
         _key_cache["sig"] = None
@@ -1562,7 +1549,7 @@ def _key_in(directory: str, make: bool) -> Optional[bytes]:
             except OSError as exc:
                 raise _key_not_made(path, type(exc).__name__) from None
         key = _read_key(path)
-        _key_cache.update(sig=(path, _stat_sig(path)), key=key, waited=None)
+        _key_cache.update(sig=(path, file_signature(path)), key=key, waited=None)
         return key
 
 

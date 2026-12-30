@@ -298,3 +298,46 @@ def test_a_reader_blocking_the_rename_does_not_drop_the_check(tmp_path, monkeypa
     assert result["latest"] == "3.9.0"
     cache = json.loads((tmp_path / "updates-cache.json").read_text(encoding="utf-8"))
     assert cache["latest"] == "3.9.0"
+
+
+def test_the_release_source_is_asked_without_following_a_redirect(monkeypatch):
+    """It has an opener of its own no more: a proxy or a mirror cannot send it elsewhere."""
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from urllib.error import HTTPError
+
+    from mempalace import _net, update_awareness
+
+    seen = []
+
+    class Mirror(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/landed")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Mirror)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    class ToMirror(urllib.request.HTTPSHandler):
+        """In place of the handler for ``https``: takes the request for PyPI to the mirror."""
+
+        def https_open(self, req):
+            to = f"http://127.0.0.1:{server.server_port}/"
+            return self.parent.open(urllib.request.Request(to), timeout=5)
+
+    opener = urllib.request.build_opener(ToMirror, _net.NoRedirectHandler)
+    monkeypatch.setattr(_net, "_opener", opener)
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(ToMirror))
+    try:
+        with pytest.raises(HTTPError, match="not followed"):
+            update_awareness.fetch_latest_stable()
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert seen == ["/"]

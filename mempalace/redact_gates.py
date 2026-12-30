@@ -65,6 +65,7 @@ from typing import Any, Callable, Iterator, NamedTuple, Optional, Tuple
 
 from . import redact as _redact
 from ._env import env_flag, env_str
+from .paths import config_signature
 from .privacy import hide_private_text
 from .tool_capabilities import READ_TOOLS
 
@@ -91,7 +92,7 @@ class _Switch:
             if env_flag(self.variable) is False:
                 return False, f"{self.variable}={env}"
             return True, ""
-        signature = _redact._config_signature()
+        signature = config_signature()
         with self._lock:
             cached, on = self._cached
         if cached != signature:

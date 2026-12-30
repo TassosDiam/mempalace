@@ -24,124 +24,33 @@ normalizes that away from the caller.
 from __future__ import annotations
 
 import http.client
-import ipaddress
 import json
 import logging
 import re
 from dataclasses import dataclass
 from typing import Optional
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
 from urllib.request import Request
 
+from . import egress
 from ._env import env_bool
 
 # Follows no redirect: an API key would travel to wherever a reply pointed.
-from ._net import urlopen
+from ._net import url_origin, urlopen
+from ._once import first_time
 from .secret_env import read_secret_env
 
 logger = logging.getLogger(__name__)
 
 
-# ── External-service heuristic (issue #24 — privacy warning support) ─────
-# Used by ``LLMProvider.is_external_service`` to decide whether the
-# provider's configured endpoint will send user content off the local
-# machine/network. Single source of truth so all three providers share
-# identical "local vs external" semantics.
-
-_LOCALHOST_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-
-
-# Tailscale and other CGNAT overlays hand out 100.64.0.0/10, which Python's
-# ``is_private`` does not cover; a local LLM reached over one is still the
-# user's own network.
-_CGNAT = ipaddress.ip_network("100.64.0.0/10")
-
-
-def _is_private_address(addr) -> bool:
-    """Loopback, private (RFC 1918, IPv6 unique-local), link-local or CGNAT."""
-    if addr.is_loopback or addr.is_private or addr.is_link_local:
-        return True
-    return addr.version == 4 and addr in _CGNAT
-
-
-def _resolves_private(host: str) -> bool:
-    """True when every address ``host`` resolves to stays on the user's network."""
-    import socket
-
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except (socket.gaierror, OSError, UnicodeError):
-        return False
-    addresses = {info[4][0] for info in infos if info and info[4]}
-    if not addresses:
-        return False
-    for raw in addresses:
-        try:
-            addr = ipaddress.ip_address(raw.split("%", 1)[0])
-        except ValueError:
-            return False
-        if not _is_private_address(addr):
-            return False
-    return True
-
-
 def endpoint_is_local(url: Optional[str]) -> bool:
-    """Return True if ``url``'s hostname is on the user's machine or
-    private network.
+    """Whether ``url`` names this machine or the user's private network (:mod:`mempalace.egress`).
 
-    Local includes:
-      - localhost, 127.0.0.1, ::1
-      - IP literals that are loopback, RFC 1918 (10/8, 172.16/12,
-        192.168/16), link-local, IPv6 unique-local (fc00::/7), or CGNAT
-        100.64.0.0/10 (Tailscale and similar overlays)
-      - a single-label, ``.local`` or ``host.docker.internal`` hostname
-        whose every resolved address is one of the above
-
-    None / empty / unparseable URLs are treated as local (defensive default —
-    no endpoint means no external request can happen yet).
-
-    Anything else (including public IPs and FQDNs) is external.
+    ``None`` and an empty one are local: with no endpoint nothing can be sent yet. An address
+    that cannot be read, or without ``http://`` or ``https://``, is not, and no request is made
+    for it.
     """
-    if not url:
-        return True
-    try:
-        parsed = urlparse(url)
-        host = (parsed.hostname or "").lower()
-    except (ValueError, AttributeError):
-        return False
-    # ``http://evil.com\@localhost`` parses to host ``localhost`` here, while
-    # urllib connects to the text before the backslash.
-    if "\\" in parsed.netloc:
-        return False
-    if not host:
-        return True
-    # The trailing dot is dropped only to judge the name's shape. Anything
-    # resolved below resolves ``host`` exactly as urllib will connect to it,
-    # since ``gpu-box.`` and ``gpu-box`` differ under a resolver search domain.
-    name = host.rstrip(".")
-    if name in _LOCALHOST_HOSTS:
-        return True
-    # An IP literal is judged by its address, never by how the text starts:
-    # ``10.example.com`` or ``fd.example.com`` are public names that merely
-    # begin like a private range, and a prefix test waved them through the
-    # consent gate that guards sending palace content.
-    try:
-        return _is_private_address(ipaddress.ip_address(host))
-    except ValueError:
-        pass
-    # A single-label hostname (``gpu-box``) or an mDNS name (``gpu-box.local``)
-    # usually names a LAN machine, but a resolver search domain, or an office
-    # network that uses ``.local`` for unicast DNS, can point it anywhere, so
-    # the name shape proves nothing: resolve it and require every address to
-    # be private, loopback, link-local or CGNAT. Unresolvable or public means
-    # external, and the user can still opt in with the explicit consent flag.
-    # ``host.docker.internal`` is Docker's name for the machine running the
-    # container; outside Docker it is an ordinary DNS name, so it resolves too.
-    if "." not in name or name.endswith(".local") or name == "host.docker.internal":
-        return _resolves_private(host)
-    # Any other domain name is external: DNS can point it anywhere.
-    return False
+    return not url or egress.judge(url).where != egress.EXTERNAL
 
 
 def resolve_openai_url(endpoint: str, leaf: str) -> str:
@@ -175,6 +84,27 @@ class LLMResponse:
     raw: dict
 
 
+def _provider_key(variable: str, endpoint: Optional[str], host: str) -> Optional[str]:
+    """The key in ``variable`` when ``endpoint`` is ``https`` at ``host``, else ``None``.
+
+    The user made it for one provider and exports it for every program, so another endpoint does
+    not get it, not even a local one: that takes a key given for MemPalace."""
+    key = read_secret_env(variable)
+    if not key or not endpoint:
+        return None
+    if egress.is_https_to(endpoint, host):
+        return key
+    if first_time("provider-key", variable, url_origin(endpoint)):
+        logger.warning(
+            "%s is not sent to %s, only to https://%s. If that endpoint needs a key, "
+            "give it with --llm-api-key.",
+            variable,
+            url_origin(endpoint),
+            host,
+        )
+    return None
+
+
 # ==================== BASE ====================
 
 
@@ -189,6 +119,11 @@ class LLMProvider:
         timeout: int = 120,
         api_key_source: Optional[str] = None,
     ):
+        if endpoint:
+            try:
+                egress.check_address(endpoint)
+            except ValueError as exc:
+                raise LLMError(f"Cannot use the LLM endpoint: {exc}") from None
         self.model = model
         self.endpoint = endpoint
         self.api_key = api_key
@@ -496,7 +431,7 @@ class OpenAICompatProvider(LLMProvider):
     """Any OpenAI-compatible ``/v1/chat/completions`` endpoint.
 
     Supply ``--llm-endpoint http://host:port`` (with or without ``/v1``).
-    API key via ``--llm-api-key`` or the ``OPENAI_API_KEY`` env var.
+    API key via ``--llm-api-key``, or the ``OPENAI_API_KEY`` env var for OpenAI itself.
     """
 
     name = "openai-compat"
@@ -513,7 +448,7 @@ class OpenAICompatProvider(LLMProvider):
             resolved_key = api_key
             source: Optional[str] = "flag"
         else:
-            env_key = read_secret_env("OPENAI_API_KEY")
+            env_key = _provider_key("OPENAI_API_KEY", endpoint, "api.openai.com")
             resolved_key = env_key or None
             source = "env" if env_key else None
         super().__init__(
@@ -694,7 +629,9 @@ class AnthropicProvider(LLMProvider):
             resolved_key = api_key
             source: Optional[str] = "flag"
         else:
-            env_key = read_secret_env("ANTHROPIC_API_KEY")
+            env_key = _provider_key(
+                "ANTHROPIC_API_KEY", endpoint or self.DEFAULT_ENDPOINT, "api.anthropic.com"
+            )
             resolved_key = env_key or None
             source = "env" if env_key else None
         super().__init__(
@@ -709,7 +646,9 @@ class AnthropicProvider(LLMProvider):
 
     def check_available(self) -> tuple[bool, str]:
         if not self.api_key:
-            return False, "ANTHROPIC_API_KEY not set (use --llm-api-key or env)"
+            return False, (
+                "no API key: use --llm-api-key, or ANTHROPIC_API_KEY for https://api.anthropic.com"
+            )
         # Don't probe — a live request would cost money. First real call will
         # surface auth errors if the key is invalid.
         return True, "ok"
@@ -722,7 +661,10 @@ class AnthropicProvider(LLMProvider):
         think: Optional[bool] = None,  # noqa: ARG002 — accepted for interface compat; Anthropic extended thinking is configured separately
     ) -> LLMResponse:
         if not self.api_key:
-            raise LLMError("Anthropic provider requires ANTHROPIC_API_KEY env or --llm-api-key")
+            raise LLMError(
+                "Anthropic provider requires ANTHROPIC_API_KEY for https://api.anthropic.com, "
+                "or --llm-api-key"
+            )
         self._refuse_unaccepted_external()
         sys_prompt = system
         if json_mode:

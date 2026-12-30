@@ -27,7 +27,7 @@ Keep this module import-light: hooks import it on their startup budget.
 import os
 import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Optional
+from typing import Optional, Tuple
 
 DIRNAME = ".mempalace"
 
@@ -253,6 +253,25 @@ def config_dir() -> Path:
     if _holds_settings(xdg) or (xdg / REDACTION_KEY_FILENAME).is_file():
         return xdg
     return legacy if _legacy_palace_has_store() else xdg
+
+
+def file_signature(path: str) -> Optional[Tuple[int, ...]]:
+    """What changes when the file at ``path`` does; ``None`` when there is no file."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return (-1,)
+    # ctime moves on a chmod or a rename over the file, which mtime and size do not.
+    return (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+
+
+def config_signature() -> Tuple[str, Optional[Tuple[int, ...]]]:
+    """The path of ``config.json`` and its :func:`file_signature`, for settings that a running
+    server reads again when they change."""
+    path = str(config_dir() / "config.json")
+    return path, file_signature(path)
 
 
 def config_palace_path(directory: Path) -> Path:

@@ -187,7 +187,7 @@ def test_status_counts_what_each_entry_keeps_out(settings, status, sessions, hom
     went = _tool("Bash", home / "work/app", command="cat ~/work/infra/.env")
     _session(home, home / "work/app", [*_talk(home / "work/app", OTHER), went], "2" + SESSION[1:])
     settings(exclude_projects=["~/work/infra", "~/work/infre", str(home / "work")])
-    said = [line for line in _lines(status()) if "work" in line]
+    said = [line for line in _lines(status()) if "/work" in line]
     assert [line.split()[:2] for line in said] == [
         ["~/work/infra", "3"],
         ["~/work/infre", "none:"],

@@ -160,6 +160,17 @@ def test_cmd_status_says_when_secret_redaction_is_off(tmp_path, monkeypatch, cap
         assert lines == []
 
 
+def test_cmd_status_says_the_network_level_and_where_it_was_set(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "config" / "config.json"
+    config.parent.mkdir()
+    config.write_text('{"egress_policy": "local-only"}')
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(config.parent))
+    with patch.dict("sys.modules", {"mempalace.miner": MagicMock()}):
+        cmd_status(argparse.Namespace(palace=str(tmp_path / "palace")))
+    (line,) = [line for line in capsys.readouterr().out.splitlines() if "Network" in line]
+    assert line.startswith(f'  Network: egress_policy "local-only" ({config}).')
+
+
 @pytest.mark.parametrize("works", [True, False])
 def test_cmd_status_says_whether_freed_memory_is_overwritten(tmp_path, monkeypatch, capsys, works):
     monkeypatch.setattr("mempalace._freed_memory._works", works)
