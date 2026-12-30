@@ -41,7 +41,6 @@ added to pyproject — uses stdlib urllib.
 import contextlib
 import json
 import os
-import re
 import time
 import urllib.parse
 from typing import Optional
@@ -152,11 +151,6 @@ class LLMConfig:
         )
 
 
-def _file_name(source: str) -> str:
-    """The name of a drawer's source without its folders, of a Windows path too."""
-    return re.split(r"[/\\]", source or "")[-1]
-
-
 def _call_llm(cfg: LLMConfig, source_file: str, wing: str, room: str, content: str):
     """Request a closet object via OpenAI-compatible /chat/completions.
 
@@ -174,7 +168,7 @@ def _call_llm(cfg: LLMConfig, source_file: str, wing: str, room: str, content: s
         lang_instruction = ""
 
     # Secrets are hidden before the text is cut and the prompt is built, for every endpoint.
-    shown = output_value({"source_file": _file_name(source_file), "wing": wing, "room": room})
+    shown = output_value({"source_file": paths.file_name(source_file), "wing": wing, "room": room})
     prompt = PROMPT_TEMPLATE.format(
         source_file=shown["source_file"][:100],
         wing=shown["wing"],
@@ -369,7 +363,7 @@ def _regenerate_closets_owned(
         w = meta.get("wing", "")
         r = meta.get("room", "")
         entities = meta.get("entities", "")
-        name = output_value({"source_file": _file_name(source)})["source_file"]
+        name = output_value({"source_file": paths.file_name(source)})["source_file"]
 
         if dry_run:
             print(f"  [{i}/{len(sources)}] {name} ({len(content)} chars)")

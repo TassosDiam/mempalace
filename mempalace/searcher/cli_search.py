@@ -11,7 +11,7 @@ def _shown_hit(hit: dict, meta: dict) -> dict:
         {
             "wing": meta.get("wing", "?"),
             "room": meta.get("room", "?"),
-            "source_file": Path(meta.get("source_file", "?")).name,
+            "source_file": file_name(meta.get("source_file", "?")),
             "text": hit.get("text") or "",
             "also_in": hit.get("also_in") or [],
         }
@@ -105,7 +105,7 @@ def _cli_hit_ref(hit: dict) -> dict:
     meta = hit.get("metadata") or {}
     source = meta.get("source_file")
     return {
-        "source_file": Path(source).name if source else "?",
+        "source_file": file_name(source) or "?",
         "wing": meta.get("wing"),
         "room": meta.get("room"),
         "chunk_index": meta.get("chunk_index"),
@@ -151,9 +151,9 @@ def _cli_ranked_hits(
             # message names the fix, so print it plainly.
             import sys
 
-            print(f"mempalace: {e}", file=sys.stderr)
+            print(f"mempalace: {home_as_tilde(e)}", file=sys.stderr)
             raise SearchError(str(e)) from e
-        print(f"\n  Search error: {e}")
+        print(f"\n  Search error: {home_as_tilde(e)}")
         raise SearchError(f"Search error: {e}") from e
 
     docs = _first_or_empty(results, "documents")

@@ -513,7 +513,7 @@ def tool_list_rooms(wing: str = None):
     try:
         wing = _sanitize_wing_filter(wing)
     except ValueError as e:
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
     # A wing lists the rooms of every spelling its project was filed under.
     fast = _sqlite_taxonomy()
     if fast is not None:
@@ -640,7 +640,7 @@ def tool_search(
         room = _sanitize_optional_name(room, "room")
         source_file = _sanitize_optional_source_file(source_file)
     except ValueError as e:
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
     source_of_drawer = (source_of_drawer or "").strip()
     # since/before are validated inside search_memories (shared
     # parse_window), which returns the same {"error": ...} shape. Argument
@@ -718,7 +718,7 @@ def tool_search(
                     )
                 )
         except SearchError as exc:
-            return {"error": str(exc)}
+            return {"error": _error_text(exc)}
         result = {"query": query, "cli_output": output}
         if error_output.getvalue():
             result["cli_error_output"] = paths.home_as_tilde(error_output.getvalue())
@@ -784,10 +784,6 @@ def tool_search(
         )
         if not _is_transient_index_error(result):
             result["index_recovered"] = True
-    # Why the palace or its vector index could not be opened names the folder.
-    for key in ("error", "details", "vector_disabled_reason"):
-        if isinstance(result.get(key), str):
-            result[key] = paths.home_as_tilde(result[key])
     if source_of_drawer and isinstance(result.get("filters"), dict):
         # As it was asked: the path that it stands for is not shown.
         result["filters"].pop("source_file", None)
@@ -884,7 +880,7 @@ def tool_traverse_graph(start_room: str, max_hops: int = 2):
     try:
         return traverse(start_room, max_hops=max_hops, config=_config)
     except GraphUnavailable as e:
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
 
 
 def tool_find_tunnels(wing_a: str = None, wing_b: str = None):
@@ -893,7 +889,7 @@ def tool_find_tunnels(wing_a: str = None, wing_b: str = None):
         wing_a = _sanitize_wing_filter(wing_a, "wing_a")
         wing_b = _sanitize_wing_filter(wing_b, "wing_b")
     except ValueError as e:
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
     if _graph_sqlite_reader() is None:
         col = _get_collection()
         if not col:
@@ -902,7 +898,7 @@ def tool_find_tunnels(wing_a: str = None, wing_b: str = None):
     try:
         return find_tunnels(wing_a, wing_b, config=_config)
     except GraphUnavailable as e:
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
 
 
 def tool_graph_stats():
@@ -994,7 +990,7 @@ def tool_list_tunnels(wing: str = None):
     try:
         wing = _sanitize_wing_filter(wing)
     except ValueError as e:
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
     return list_tunnels(wing, config=_config)
 
 
@@ -1019,7 +1015,7 @@ def tool_list_hallways(wing: str = None, limit: int = 100, offset: int = 0):
     try:
         wing = _sanitize_wing_filter(wing)
     except ValueError as e:
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
     # Hallways match the name alone, so there is nothing for a leading "=" to leave out.
     wing = wing and wing.removeprefix("=")
     page, total = list_hallways_page(wing, limit=limit, offset=offset, config=_config)
@@ -1073,7 +1069,7 @@ def tool_follow_tunnels(wing: str, room: str, record: bool = True):
         wing = sanitize_name(wing, "wing")
         room = _tunnel_room_name(room)
     except ValueError as e:
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
     col = _get_collection()
     if not col:
         return _collection_error_or_no_palace()

@@ -10,7 +10,7 @@ from ..backends.base import CollectionNotInitializedError, PalaceNotFoundError
 from ..config import MempalaceConfig
 from ..date_window import filed_at_in_window, parse_window
 from ..palace import get_collection, resolve_backend_name
-from ..paths import home_as_tilde
+from ..paths import file_name, home_as_tilde
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,7 @@ def search_with_media(
         _beyond_max_distance,
         _distance_to_similarity,
         _result_date_fields,
+        _search_error_result,
         _search_result_envelope,
         build_where_filter,
     )
@@ -127,7 +128,7 @@ def search_with_media(
                     "text": text or "",
                     "wing": metadata.get("wing", "unknown"),
                     "room": metadata.get("room", "unknown"),
-                    "source_file": Path(path).name if path else "?",
+                    "source_file": file_name(path) or "?",
                     "similarity": round(_distance_to_similarity(distance, "cosine"), 3),
                     "distance": round(distance, 4),
                     "matched_via": "shared_vector",
@@ -140,7 +141,7 @@ def search_with_media(
                         mime_type=metadata.get("mime_type"),
                         # All that there is to open of a picture, so it stays.
                         path=home_as_tilde(path),
-                        title=metadata.get("title", Path(path).name),
+                        title=metadata.get("title", file_name(path)),
                         project=metadata.get("project"),
                         drawer_id=metadata.get("related_drawer_id") or None,
                         available=Path(path).is_file(),
@@ -176,8 +177,8 @@ def search_with_media(
         # structured result (and MCP isError) as drawer-only search.
         refused = model_error_result(exc, palace_path=palace_path, log=logger)
         if refused is not None:
-            return {**refused, "results": []}
+            return _search_error_result(refused.pop("error"), **refused)
         return {
-            "error": str(exc),
+            "error": home_as_tilde(exc),
             "hint": "Use the isolated embeddinggemma2 palace and compatible indexes.",
         }

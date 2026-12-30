@@ -336,7 +336,7 @@ def cmd_compress(args):
             shown_doc, shown = _shown(doc), _shown(meta)
             if shown_doc is not doc or shown is not meta:
                 compressed = dialect.compress(shown_doc, metadata=shown)
-            source = Path(shown.get("source_file", "?")).name
+            source = paths.file_name(shown.get("source_file", "?"))
             print(f"  [{shown.get('wing', '?')}/{shown.get('room', '?')}] {source}")
             print(
                 f"    {stats['original_tokens_est']}t -> {stats['summary_tokens_est']}t ({stats['size_ratio']:.1f}x)"

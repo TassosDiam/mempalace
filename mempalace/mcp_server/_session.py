@@ -565,7 +565,8 @@ def _model_mismatch_error(exc) -> dict:
     """The tool result for a model error (a palace built with another model,
     or a misspelled embedding_model). Logs one line, no traceback: the full
     message once per palace and message, then a short line per refusal."""
-    return model_error_result(exc, palace_path=_config.palace_path, log=logger)
+    refused = model_error_result(exc, palace_path=_config.palace_path, log=logger)
+    return refused and {key: paths.home_as_tilde(value) for key, value in refused.items()}
 
 
 _unknown_embedding_model_error = _model_mismatch_error

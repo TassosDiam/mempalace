@@ -261,7 +261,7 @@ def _lexical_only_search(
                 "wing": meta.get("wing", "unknown"),
                 "room": meta.get("room", "general"),
                 "hall": meta.get("hall", ""),
-                "source_file": Path(full_source).name if full_source else "?",
+                "source_file": file_name(full_source) or "?",
                 **_result_date_fields(meta),
                 "bm25_score": round(float(getattr(hit, "score", 0.0) or 0.0), 3),
                 "similarity": None,
@@ -442,7 +442,7 @@ def search_memories(
             stop_words=stop_words,
         )
         result["vector_disabled"] = True
-        result["vector_disabled_reason"] = str(e)
+        result["vector_disabled_reason"] = home_as_tilde(e)
         result.setdefault("hint", f"Rebuild the vector index: {REBUILD_FROM_SQLITE_COMMAND}")
         return result
     if open_error:
@@ -564,7 +564,7 @@ def search_memories(
             "room": meta.get("room", "unknown"),
             # The name only: a result goes to a model, and the folders name the
             # user and their projects. ``source_of_drawer`` finds the file again.
-            "source_file": Path(source).name if source else "?",
+            "source_file": file_name(source) or "?",
             **_result_date_fields(meta),
             # Similarity is the raw vector score. Closet boost ranks via
             # effective_distance but must not inflate the advertised score.

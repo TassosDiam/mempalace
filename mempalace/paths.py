@@ -81,6 +81,12 @@ def home_as_tilde(text) -> str:
     return text
 
 
+def file_name(source) -> str:
+    """The name of a file without its folders, which can name a person. A palace can hold paths of
+    another system, and ``Path`` cuts one of Windows only there."""
+    return re.split(r"[/\\]", str(source or "").rstrip("/\\"))[-1]
+
+
 def is_home(folder: str) -> bool:
     """Whether ``folder`` is the home folder. Where that is a link, as when ``/home`` leads to
     ``/var/home``, it has two names."""

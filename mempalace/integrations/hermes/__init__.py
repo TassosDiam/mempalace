@@ -1155,7 +1155,7 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
             return {"error": f"{tool_name} failed: {why_unavailable(exc)}"}
         except Exception as exc:
             logger.exception("MemPalace tool %s failed", tool_name)
-            return {"error": f"{tool_name} failed: {exc}"}
+            return {"error": f"{tool_name} failed: {paths.home_as_tilde(exc)}"}
 
     # Tools that need name-remapping when dispatching to
     # ``mempalace.mcp_server.tool_*``. Everything else uses
@@ -1554,7 +1554,7 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
         out: Dict[str, Any] = {
             "total_drawers": total,
             "wings": wings,
-            "palace_path": self._palace_path,
+            "palace_path": paths.home_as_tilde(self._palace_path),
             "write_failures": self._write_failures,
         }
         if truncated:

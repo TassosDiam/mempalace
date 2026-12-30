@@ -22,6 +22,7 @@ from datetime import datetime
 from unicodedata import normalize
 from urllib.parse import quote
 
+from . import paths
 from .metadata_types import is_bookkeeping
 from .palace import get_collection
 from .redact_gates import check_output, counting_hidden, output_value
@@ -156,7 +157,7 @@ def _export_palace(palace_path: str, output_dir: str) -> dict:
                     "room": meta.get("room", "general"),
                     "id": doc_id,
                     "content": doc,
-                    "source_file": re.split(r"[/\\]", meta.get("source_file") or "")[-1],
+                    "source_file": paths.file_name(meta.get("source_file")),
                     "filed_at": meta.get("filed_at", ""),
                     "added_by": meta.get("added_by", ""),
                 }

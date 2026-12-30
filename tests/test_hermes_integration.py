@@ -477,6 +477,22 @@ def test_status_tool_counts_seeded_drawers(provider_on_seeded_palace):
     assert result["wings"]["notes"] == 1
 
 
+def test_an_answer_names_no_home_folder(provider_on_seeded_palace, tmp_path, monkeypatch):
+    provider, home = provider_on_seeded_palace, tmp_path / "maria"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(provider, "_palace_path", str(home / "palace"))
+    status = json.loads(provider.handle_tool_call("mempalace_status", {}))
+    assert status["palace_path"] == os.path.join("~", "palace") and status["total_drawers"] == 4
+
+    def fails():
+        raise OSError(f"cannot read {home}/palace/x")
+
+    monkeypatch.setattr(provider, "_tool_status", fails)
+    answer = json.loads(provider.handle_tool_call("mempalace_status", {}))
+    assert answer == {"error": "mempalace_status failed: cannot read ~/palace/x"}
+
+
 def test_list_wings_tool_returns_seeded_wings(provider_on_seeded_palace):
     result = json.loads(provider_on_seeded_palace.handle_tool_call("mempalace_list_wings", {}))
     assert result["wings"] == {"project": 3, "notes": 1}

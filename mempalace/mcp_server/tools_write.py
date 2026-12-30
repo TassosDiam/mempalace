@@ -27,7 +27,7 @@ def _response_safe_meta(meta):
         safe_meta["last_modified"] = safe_meta["filed_at"]
     for key in ("source_file", "source_path"):  # a picture has its path under both
         if safe_meta.get(key):
-            safe_meta[key] = Path(safe_meta[key]).name
+            safe_meta[key] = paths.file_name(safe_meta[key])
     # ``source_dir_ino`` is bookkeeping for ``sync``, which reads the metadata
     # directly. It says nothing a caller can use and it describes the host's
     # filesystem, which is the same reason the path above is cut to its name.
@@ -553,7 +553,7 @@ def tool_add_drawer(
             source_file = strip_lone_surrogates(source_file)
         added_by = strip_lone_surrogates(added_by)
     except ValueError as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": _error_text(e)}
 
     col = _get_collection(create=True)
     if not col:
@@ -771,7 +771,7 @@ def tool_delete_drawer(drawer_id: str):
     try:
         return _delete_resolved_drawer(col, drawer_id)
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": _error_text(e)}
 
 
 class _ProtocolStdoutRestoreFailure(BaseException):
@@ -1040,13 +1040,13 @@ def tool_mine(
         except MineAlreadyRunning as exc:
             return {
                 "success": False,
-                "error": f"another mine is in progress: {exc}",
+                "error": f"another mine is in progress: {_error_text(exc)}",
                 "error_class": LOCK_REFUSAL_ERROR_CLASS,
             }
         except MineValidationError as exc:
             return {
                 "success": False,
-                "error": f"palace integrity check failed after mine: {exc}",
+                "error": f"palace integrity check failed after mine: {_error_text(exc)}",
                 "error_class": "MineValidationError",
             }
         except ImportError as exc:
@@ -1057,13 +1057,18 @@ def tool_mine(
             if mode == "extract":
                 return {
                     "success": False,
-                    "error": f"mode 'extract' needs the mempalace[extract] extra: {exc}",
+                    "error": "mode 'extract' needs the mempalace[extract] extra: "
+                    + _error_text(exc),
                     "error_class": "MissingDependency",
                 }
             logger.exception("tool_mine: unexpected ImportError (mode=%s)", mode)
-            return {"success": False, "error": f"mine failed: {exc}", "error_class": "ImportError"}
+            return {
+                "success": False,
+                "error": f"mine failed: {_error_text(exc)}",
+                "error_class": "ImportError",
+            }
         except ValueError as exc:
-            return {"success": False, "error": str(exc), "error_class": "ValueError"}
+            return {"success": False, "error": _error_text(exc), "error_class": "ValueError"}
         except SystemExit as exc:
             # A library mine() must never terminate the MCP server. miner.mine
             # converts Ctrl-C into sys.exit(130) (CLI semantics); in-process
@@ -1082,6 +1087,8 @@ def tool_mine(
                 "error": f"mine failed: {_error_text(exc)}",
                 "error_class": type(exc).__name__,
             }
+        # The summary names the palace, and what was mined, by their paths.
+        output = home_as_tilde(output)
         # Cap the echoed summary so a very large mine cannot return a multi-MB
         # payload to the MCP client. The useful summary is at the tail, so keep
         # the end and flag the truncation (never silently).
@@ -1091,7 +1098,7 @@ def tool_mine(
             payload["error"] = str(_result)
             payload["error_class"] = "MineFileErrors"
             payload["files_failed"] = len(_result.failed_files)
-            payload["failed_files"] = list(_result.failed_files[:20])
+            payload["failed_files"] = [home_as_tilde(f) for f in _result.failed_files[:20]]
         cap = 4000
         if len(output) > cap:
             payload["output"] = output_tail(output, cap)
@@ -1175,7 +1182,7 @@ def tool_delete_by_source(
         if error:
             return {"success": False, **error}
         named = {"source_of_drawer": source_of_drawer}
-        shown = {**named, "source_file": Path(source_file).name}
+        shown = {**named, "source_file": paths.file_name(source_file)}
         if its_wing:
             shown["wing"] = its_wing
     else:
@@ -1204,7 +1211,7 @@ def tool_delete_by_source(
         else:
             metas = _fetch_all_metadata(col, where=where)
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": _error_text(e)}
 
     match_count = len(metas)
     sign = _delete_sign(source_file, match_count, its_wing)
@@ -1342,7 +1349,7 @@ def tool_delete_by_source(
             **purged,
         }
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": _error_text(e)}
 
 
 def tool_sync(project_dir: str = None, wing: str = None, apply: bool = False):
@@ -1432,7 +1439,7 @@ def tool_get_drawer(drawer_id: str, include_source_bytes: bool = False):
         if record is not None:
             return finish(_drawer_payload(record))
     except Exception as e:
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
 
     col = _get_collection()
     if not col:
@@ -1444,7 +1451,7 @@ def tool_get_drawer(drawer_id: str, include_source_bytes: bool = False):
             return {"error": f"Drawer not found: {drawer_id}"}
         return finish(_drawer_payload(record))
     except Exception as e:
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
 
 
 # Separate bulk tools sit beside the singular get and delete tools. Their
@@ -1516,7 +1523,7 @@ def tool_get_drawers(drawer_ids: list):
             error = None
         except Exception as e:
             record = None
-            error = str(e)
+            error = _error_text(e)
         if record is None:
             errors += 1
             results.append(
@@ -1527,7 +1534,7 @@ def tool_get_drawers(drawer_ids: list):
             results.append(_drawer_payload(record))
         except Exception as e:
             errors += 1
-            results.append({"drawer_id": drawer_id, "error": str(e)})
+            results.append({"drawer_id": drawer_id, "error": _error_text(e)})
 
     return {
         "results": results,
@@ -1616,7 +1623,7 @@ def tool_list_drawers(
         if since_dt is not None and before_dt is not None and since_dt >= before_dt:
             raise ValueError(f"since ({since!r}) must be earlier than before ({before!r})")
     except ValueError as e:
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
 
     try:
         known = _palace_known_wings() if wing else frozenset()
@@ -1759,7 +1766,7 @@ def tool_list_drawers(
         return result
     except Exception as e:
         logger.exception("tool_list_drawers failed")
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
 
 
 # Stamps that say how the source file was read. Text a caller writes into a
@@ -1802,7 +1809,7 @@ def tool_update_drawer(drawer_id: str, content: str = None, wing: str = None, ro
             try:
                 new_doc = redact_private_text(sanitize_content(content), config=_config)
             except ValueError as e:
-                return {"success": False, "error": str(e)}
+                return {"success": False, "error": _error_text(e)}
 
         new_meta = dict(old_meta)
         if content is not None:
@@ -1812,7 +1819,7 @@ def tool_update_drawer(drawer_id: str, content: str = None, wing: str = None, ro
             try:
                 wing = canonical_wing(wing, "wing")
             except ValueError as e:
-                return {"success": False, "error": str(e)}
+                return {"success": False, "error": _error_text(e)}
             # Case-sensitive comparison: a case-only rename IS a rename.
             # ``list_drawers`` is case-sensitive, so case-duplicate wings are
             # distinct destinations, and the caller's exact casing is
@@ -1824,7 +1831,7 @@ def tool_update_drawer(drawer_id: str, content: str = None, wing: str = None, ro
             try:
                 room = sanitize_name(room, "room")
             except ValueError as e:
-                return {"success": False, "error": str(e)}
+                return {"success": False, "error": _error_text(e)}
             if room != str(old_meta.get("room") or ""):
                 new_meta["room"] = room
 
@@ -1851,7 +1858,7 @@ def tool_update_drawer(drawer_id: str, content: str = None, wing: str = None, ro
             except OSError as exc:
                 return {
                     "success": False,
-                    "error": f"could not record prior drawer text: {exc}",
+                    "error": f"could not record prior drawer text: {_error_text(exc)}",
                 }
 
         _wal_log(
@@ -1970,7 +1977,7 @@ def tool_delete_drawers(drawer_ids: list):
                     outcome = _delete_record(col, drawer_id, record, bulk=True)
         except Exception as e:
             errors += 1
-            results.append({"drawer_id": drawer_id, "error": str(e)})
+            results.append({"drawer_id": drawer_id, "error": _error_text(e)})
             logger.exception("tool_delete_drawers: delete failed for %s", drawer_id)
             continue
         if not outcome.get("success"):

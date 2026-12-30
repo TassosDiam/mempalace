@@ -2,16 +2,28 @@
 begins with ``~`` or at the project, and the machine itself is not named.
 """
 
+import ast
+import contextlib
 import json
 import logging
 import os
 import platform
+import shlex
 import socket
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from mempalace import _net, embedding, mcp_server, paths, searcher, service, sync
+from mempalace import _net, embedding, layers, mcp_server, paths, searcher, service, sync
+from mempalace.backends.base import (
+    BackendError,
+    BackendMismatchError,
+    CollectionNotInitializedError,
+    EmbedderIdentityRecordError,
+    PalaceNotFoundError,
+)
+from mempalace.backends.chroma import HNSWReplayIncompleteError
 from mempalace.config import MempalaceConfig
 from mempalace.knowledge_graph import KnowledgeGraph
 
@@ -104,6 +116,28 @@ def test_a_home_folder_that_is_a_link(home, tmp_path, monkeypatch):
 def test_a_home_folder_that_is_the_root(monkeypatch):
     monkeypatch.setenv("HOME", "/")
     assert paths.home_as_tilde("/srv/x /") == "/srv/x /"
+
+
+@pytest.mark.parametrize(
+    "source, name",
+    [
+        ("/home/maria/acme-bank/plan.md", "plan.md"),
+        (r"C:\Users\maria\acme-bank\plan.md", "plan.md"),
+        ("C:/Users/maria/plan.md", "plan.md"),
+        (r"\\nas\maria\plan.md", "plan.md"),
+        (r"C:\Users\maria/docs\plan.md", "plan.md"),
+        ("/home/maria/", "maria"),
+        ("C:\\Users\\maria\\", "maria"),
+        ("hermes-session:s1", "hermes-session:s1"),
+        ("C:plan.md", "C:plan.md"),
+        ("plan.md", "plan.md"),
+        ("?", "?"),
+        ("", ""),
+        (None, ""),
+    ],
+)
+def test_the_name_of_a_file_from_any_system(source, name):
+    assert paths.file_name(source) == name
 
 
 # ── The embeddings ───────────────────────────────────────────────────────
@@ -222,6 +256,28 @@ def test_the_tool_names_no_machine(estate):
     assert shown["self"]["profile"]["roles"] is not None
 
 
+def test_a_token_file_that_cannot_be_read(estate, home, palace_path, caplog):
+    """Its path is in the error of the peer, which the tool, the log and the terminal repeat."""
+    from mempalace import logsync
+
+    tokens = home / "keys"
+    tokens.mkdir()
+    (tokens / "empty").write_text("")
+    peers = [
+        {"name": name, "url": "http://attic.example:8765", "token_file": str(tokens / name)}
+        for name in ("absent", "empty")
+    ]
+    (Path(palace_path) / "peers.json").write_text(json.dumps({"peers": peers}))
+    for stats in logsync.sync_all(None, palace_path):
+        mcp_server._record_peer_sync(stats)
+    shown = {peer["name"]: peer["last_error"] for peer in mcp_server.tool_mesh_peers()["peers"]}
+    where = os.path.join("~", "keys", "")
+    assert f"{where}absent" in shown["absent"] and "could not be read" in shown["absent"]
+    assert f"{where}empty" in shown["empty"] and "is empty" in shown["empty"]
+    assert "maria" not in json.dumps(mcp_server._mesh_peers_payload()["peers"])
+    assert "absent" in caplog.text and "maria" not in caplog.text
+
+
 def test_the_route_of_the_peers_says_what_it_did(estate):
     before = mcp_server.tool_mesh_peers()
     payload = mcp_server._mesh_peers_payload()
@@ -300,6 +356,7 @@ SEARCHES = [
 
 @pytest.mark.parametrize("how", SEARCHES, ids=str)
 def test_a_search_names_the_file_and_no_folder(mined, how, monkeypatch):
+    how = dict(how)
     if how.pop("vectors", None):
         monkeypatch.setattr(mcp_server, "_refresh_vector_disabled_flag", lambda: None)
         monkeypatch.setattr(mcp_server, "_vector_disabled", True)
@@ -325,6 +382,77 @@ def test_the_copies_of_a_passage_are_named_the_same_way(mined, home):
         assert {"copy.md", "README.md"} & {ref["source_file"] for ref in copies}
         assert all(ref["drawer_id"] and "source_path" not in ref for ref in copies)
         assert "acme-bank" not in text and "backup/" not in text
+
+
+WINDOWS = r"C:\Users\maria\acme-bank\plan.md"
+COPY = r"C:\Users\maria\backup\copy.md"
+
+
+@pytest.fixture
+def from_windows(mined):
+    """A drawer in the palace of :func:`mined` that was filed on Windows. Gives its id."""
+    filed = mcp_server.tool_add_drawer(
+        wing="abroad", room="general", content="The ferry leaves at noon. " * 4, source_file=WINDOWS
+    )
+    return filed["drawer_id"]
+
+
+def _names_only_the_plan(text):
+    assert "plan.md" in text and "maria" not in text and "acme-bank" not in text, text
+
+
+@pytest.mark.parametrize("how", SEARCHES, ids=str)
+def test_a_search_names_a_file_of_windows(from_windows, how, monkeypatch):
+    how = dict(how)
+    if how.pop("vectors", None):
+        monkeypatch.setattr(mcp_server, "_refresh_vector_disabled_flag", lambda: None)
+        monkeypatch.setattr(mcp_server, "_vector_disabled", True)
+    _names_only_the_plan(_ask("mempalace_search", query="the ferry leaves", wing="abroad", **how))
+
+
+def test_a_file_of_windows_that_only_the_words_find(from_windows, monkeypatch):
+    nothing = {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}
+    monkeypatch.setattr(searcher, "_query_drawers_with_filter_fallback", lambda *_: nothing)
+    text = _ask("mempalace_search", query="ferry noon", wing="abroad", candidate_strategy="union")
+    assert _result(text)["results"][0]["matched_via"] == "bm25_backend"
+    _names_only_the_plan(text)
+
+
+def test_a_file_of_windows_in_the_terminal(from_windows, capsys):
+    palace = str(mcp_server._config.palace_path)
+    _run("--palace", palace, "compress", "--dry-run", "--wing", "abroad")
+    printed = capsys.readouterr().out
+    assert "[abroad/general] plan.md\n" in printed
+
+
+def test_the_other_places_that_name_a_file_of_windows(from_windows, home):
+    from mempalace.exporter import export_palace
+
+    _names_only_the_plan(_ask("mempalace_get_drawer", drawer_id=from_windows))
+    _names_only_the_plan(_ask("mempalace_delete_by_source", source_of_drawer=from_windows))
+    palace = str(mcp_server._config.palace_path)
+    stack = layers.MemoryStack(palace_path=palace)
+    _names_only_the_plan(stack.wake_up(wing="abroad"))
+    _names_only_the_plan(stack.recall(wing="abroad"))
+    _names_only_the_plan(stack.search("the ferry leaves", wing="abroad"))
+    [hit] = stack.l3.search_raw("the ferry leaves", wing="abroad", n_results=1)
+    assert hit["source_file"] == "plan.md"
+    export_palace(palace, str(home / "out"))
+    _names_only_the_plan("".join(f.read_text() for f in (home / "out" / "abroad").iterdir()))
+
+
+def test_the_copies_of_a_passage_of_windows(from_windows, monkeypatch, capsys):
+    mcp_server.tool_add_drawer(
+        wing="abroad", room="other", content="The ferry leaves at noon. " * 4, source_file=COPY
+    )
+    for how in SEARCHES[:2]:
+        text = _ask("mempalace_search", query="the ferry leaves", wing="abroad", **how)
+        assert _result(text)["results"][0]["also_in"]
+        _names_only_the_plan(text)
+    searcher.search("the ferry leaves", str(mcp_server._config.palace_path), wing="abroad")
+    printed = capsys.readouterr().out
+    assert "Also in: copy.md" in printed or "Also in: plan.md" in printed
+    _names_only_the_plan(printed)
 
 
 def test_the_status_of_a_sound_and_of_a_damaged_palace(mined, monkeypatch):
@@ -388,8 +516,6 @@ def test_a_daemon_that_did_not_take_the_write(mined, monkeypatch):
 
 
 def test_a_closing_that_fails(mined, monkeypatch):
-    from types import SimpleNamespace
-
     from mempalace import backends, palace
 
     fails = _raises(OSError(f"cannot close {mcp_server._config.palace_path}/x"))
@@ -445,16 +571,277 @@ def test_a_file_of_tunnels_that_cannot_be_written(mined, name, monkeypatch, home
     assert "~/work/palace/tunnels.json" in answer["error"] and str(home) not in str(answer)
 
 
-def test_a_search_that_cannot_open_the_index(mined, monkeypatch, home):
-    said = {
-        "error": f"no index in {home}/work/palace",
-        "details": f"{home}/work/palace/chroma.sqlite3 is damaged",
-        "vector_disabled_reason": f"see {home}/work/palace",
-    }
-    monkeypatch.setattr(mcp_server, "search_memories", lambda *_a, **_k: dict(said))
-    answer = _result(_ask("mempalace_search", query="lantern"))
-    assert str(home) not in str(answer)
-    assert {k: answer[k] for k in said} == {k: v.replace(str(home), "~") for k, v in said.items()}
+OPENING = {
+    "refused": lambda at: HNSWReplayIncompleteError(f"cannot replay {at}/segment"),
+    "backend": lambda at: BackendMismatchError(f"{at} was written by another one"),
+    "unknown": lambda at: KeyError(f"no backend at {at}"),
+    "broken": lambda at: BackendError(f"{at}/chroma.sqlite3 is damaged"),
+    "any": lambda at: OSError(f"cannot read {at}/chroma.sqlite3"),
+    "model": lambda at: EmbedderIdentityRecordError(f"cannot write {at}/mempalace_embedder.json"),
+}
+
+
+@pytest.mark.parametrize("kind", OPENING)
+def test_a_search_that_cannot_open_the_palace(mined, kind, monkeypatch):
+    palace = mcp_server._config.palace_path
+    monkeypatch.setattr("mempalace.searcher.get_collection", _raises(OPENING[kind](palace)))
+    # A program that calls the search itself can hand its answer to a model too.
+    result = searcher.search_memories("lantern", palace)
+    said = result.get("vector_disabled_reason") or result["details"]
+    assert "~/.mempalace/palace" in said and "maria" not in json.dumps(result)
+    _names_the_palace(_ask("mempalace_search", query="lantern"))
+
+
+@pytest.mark.parametrize("media", [False, True])
+@pytest.mark.parametrize("kind", ["any", "model"])
+def test_a_search_that_fails_on_the_way(mined, media, kind, monkeypatch):
+    from mempalace.searcher import media_search
+
+    fails = _raises(OPENING[kind](mcp_server._config.palace_path))
+    monkeypatch.setattr(searcher, "_query_drawers_with_filter_fallback", fails)
+    monkeypatch.setattr(media_search, "resolve_backend_name", fails)
+    settings = SimpleNamespace(embedding_model="embeddinggemma2")
+    monkeypatch.setattr(media_search, "MempalaceConfig", lambda: settings)
+    text = _ask("mempalace_search", query="lantern", include_media=media)
+    _names_the_palace(text)
+    assert ("error_class" in _result(text)) == (kind == "model")
+
+
+@pytest.mark.parametrize("kind", ["any", "model"])
+def test_a_search_of_the_terminal_that_fails(mined, kind, monkeypatch, capsys):
+    palace = str(mcp_server._config.palace_path)
+    fails = _raises(OPENING[kind](palace))
+    monkeypatch.setattr(searcher, "_query_drawers_with_filter_fallback", fails)
+    with pytest.raises(searcher.SearchError):
+        searcher.search("lantern", palace)
+    _names_the_palace("".join(capsys.readouterr()))
+    _names_the_palace(_ask("mempalace_search", query="lantern", cli_compatible=True))
+
+
+# ── A mine ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("mode", ["projects", "convos", "extract"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_the_summary_of_a_mine(mined, mode, dry_run):
+    text = _ask("mempalace_mine", source=str(mined), mode=mode, dry_run=dry_run)
+    _names_the_palace(text)
+    assert _result(text)["success"] is True
+    if mode != "projects":
+        assert f"Source:  {os.path.join('~', 'clients', 'acme-bank', 'ledger')}" in text
+
+
+def test_a_summary_that_is_cut_inside_a_path(mined, home, monkeypatch):
+    """Its end is what is kept, so a path can lose the part by which it is known."""
+    line = f"{home}/x "
+    printed = iter(line + "y" * (4000 - len(line) + lost) for lost in range(1, len(str(home))))
+    monkeypatch.setattr("mempalace.miner.mine", lambda **_: print(next(printed), end=""))
+    for _ in range(1, len(str(home))):
+        output = _result(_ask("mempalace_mine", source=str(mined)))["output"]
+        assert "y" * 3000 in output and "aria/" not in output
+
+
+def test_the_command_in_a_summary_still_works(mined, home, monkeypatch, capsys):
+    """A shell leaves a quoted ``~`` as it is, so the command has to know it."""
+    from mempalace import cli
+
+    (home / "my palace").symlink_to(home / ".mempalace" / "palace", target_is_directory=True)
+    monkeypatch.setenv("MEMPALACE_PALACE_PATH", str(home / "my palace"))
+    monkeypatch.setenv("MEMPALACE_HALLWAY_AUTO_MAX_WING_DRAWERS", "1")
+    (mined / "README.md").write_text("# README\n\n" + TEXT * 7)
+    output = _result(_ask("mempalace_mine", source=str(mined), wing="ledger"))["output"]
+    [line] = [line for line in output.splitlines() if "Hallways not recomputed" in line]
+    command = shlex.split(line.split("until you run: ")[1])
+    assert command[:3] == ["mempalace", "--palace", "~/my palace"] and "maria" not in output
+    monkeypatch.setenv("MEMPALACE_PALACE_PATH", str(home / "elsewhere"))
+    monkeypatch.setattr("sys.argv", command)
+    capsys.readouterr()
+    cli.main()
+    assert "ledger" in capsys.readouterr().out
+    assert not (home / "elsewhere").exists()
+
+
+@pytest.mark.parametrize("mode", ["projects", "extract"])
+@pytest.mark.parametrize("kind", ["held", "import", "value", "other", "files"])
+def test_a_mine_that_fails(mined, home, kind, mode, monkeypatch):
+    from mempalace.palace import MineAlreadyRunning, MineFileErrors
+
+    said = f"it is at {mcp_server._config.palace_path}"
+    fails = {
+        "held": MineAlreadyRunning(said),
+        "import": ImportError(said),
+        "value": ValueError(said),
+        "other": OSError(said),
+        "files": MineFileErrors([f"{home}/.mempalace/palace/{n}.md" for n in range(3)], 3),
+    }[kind]
+    monkeypatch.setattr("mempalace.miner.mine", _raises(fails))
+    monkeypatch.setattr("mempalace.format_miner.mine_formats", _raises(fails))
+    text = _ask("mempalace_mine", source=str(mined), mode=mode)
+    _names_the_palace(text)
+    answer = _result(text)
+    assert answer["success"] is False
+    if kind == "files":
+        assert answer["failed_files"] == [f"~/.mempalace/palace/{n}.md" for n in range(3)]
+
+
+# ── A tool that fails ────────────────────────────────────────────────────
+
+
+def _drawer_of(source):
+    rows = mcp_server._get_collection().get(include=["metadatas"])
+    return next(
+        id
+        for id, meta in zip(rows["ids"], rows["metadatas"])
+        if meta["source_file"].endswith(source)
+    )
+
+
+READS = {
+    "traverse": ("palace_graph._get_palace_collection", {"start_room": "general"}),
+    "find_tunnels": ("palace_graph._get_palace_collection", {}),
+    "get_drawer": ("mcp_server._sqlite_logical_drawer_record", {"drawer_id": "d"}),
+    "get_drawer of a collection": (
+        "mcp_server._collection_logical_drawer_record",
+        {"drawer_id": "d"},
+    ),
+    "get_drawers": ("mcp_server._collection_logical_drawer_record", {"drawer_ids": ["d"]}),
+    "get_drawers, one of them": ("mcp_server._drawer_payload", {"drawer_ids": ["<drawer>"]}),
+    "list_drawers": ("mcp_server._fetch_drawer_rows", {"sort": "storage"}),
+    "delete_drawer": ("mcp_server._delete_resolved_drawer", {"drawer_id": "d"}),
+    "delete_drawers": ("mcp_server._delete_resolved_drawer", {"drawer_ids": ["d"]}),
+    "delete_by_source": ("mcp_server._fetch_all_metadata", {"source_file": "x"}),
+    "update_drawer": ("mcp_server._logical_drawer_record", {"drawer_id": "d", "room": "r"}),
+    "update_drawer, its journal": (
+        "revisions.append_drawer_revision",
+        {"drawer_id": "<drawer>", "content": "Another text."},
+    ),
+    "reconnect": ("mcp_server._get_collection", {}),
+}
+
+
+@pytest.mark.parametrize("case", READS)
+def test_a_tool_whose_reading_fails(mined, case, monkeypatch):
+    function, arguments = READS[case]
+    drawer = _drawer_of("README.md")
+    known = {"<drawer>": drawer, "['<drawer>']": [drawer]}
+    arguments = {key: known.get(str(value), value) for key, value in arguments.items()}
+    if "of a collection" in case:
+        monkeypatch.setattr(mcp_server, "_sqlite_logical_drawer_record", lambda _: None)
+    if case in ("get_drawers", "delete_drawers"):
+        monkeypatch.setattr(mcp_server, "_bulk_drawer_records", _raises(OSError()))
+    # The ways that read the file itself give up, and leave it to the collection.
+    monkeypatch.setattr("mempalace.palace_graph._try_sqlite_nodes_edges", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        "mempalace.backends.chroma_sqlite.sqlite_metadata_snapshot",
+        lambda *_a, **_k: contextlib.nullcontext(None),
+    )
+    fails = OSError(13, "Permission denied", f"{mcp_server._config.palace_path}/chroma.sqlite3")
+    monkeypatch.setattr(f"mempalace.{function}", _raises(fails))
+    _names_the_palace(_ask(f"mempalace_{case.split(' ')[0].rstrip(',')}", **arguments))
+
+
+def test_settings_that_cannot_be_read(home, monkeypatch):
+    monkeypatch.setattr("mempalace.config.MempalaceConfig", _raises(OSError(f"no {home}/x")))
+    assert mcp_server.tool_hook_settings() == {"success": False, "error": "no ~/x"}
+
+
+@pytest.mark.parametrize("name", ["add_drawer", "update_drawer", "diary_write", "check_duplicate"])
+def test_a_model_error(mined, name, monkeypatch):
+    palace = mcp_server._config.palace_path
+    fails = _raises(EmbedderIdentityRecordError(f"cannot write {palace}/mempalace_embedder.json"))
+    drawer = _drawer_of("README.md")
+    arguments = {
+        "add_drawer": {"wing": "ledger", "room": "general", "content": "A new text."},
+        "update_drawer": {"drawer_id": drawer, "content": "Another text."},
+        "diary_write": {"agent_name": "claude", "entry": "A new text."},
+        "check_duplicate": {"content": "A new text."},
+    }[name]
+    collection = mcp_server._get_collection()
+    for method in ("add", "upsert", "update", "query"):
+        monkeypatch.setattr(type(collection), method, fails)
+    text = _ask(f"mempalace_{name}", **arguments)
+    _names_the_palace(text)
+    assert _result(text)["error_class"] == "EmbedderIdentityRecordError"
+
+
+def test_a_diary_that_another_process_holds(mined, monkeypatch):
+    from mempalace.palace import MineAlreadyRunning
+
+    collection = mcp_server._get_collection()
+    held = MineAlreadyRunning(f"palace {mcp_server._config.palace_path} is held by pid 7")
+    monkeypatch.setattr(type(collection), "add", _raises(held))
+    text = _ask("mempalace_diary_write", agent_name="claude", entry="A new text.")
+    _names_the_palace(text)
+    assert "another mine is in progress" in _result(text)["error"]
+
+
+def test_no_handler_answers_with_the_error_as_it_was_raised():
+    """``_error_text`` is what an answer says of an exception. The log may say all of it."""
+    raw = []
+    for source in sorted(Path(mcp_server.__file__).parent.glob("tools_*.py")):
+        for handler in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+            if isinstance(handler, ast.ExceptHandler) and handler.name:
+                raw += [f"{source.name}:{line}" for line in _said_raw(handler)]
+    assert not raw
+
+
+def _said_raw(handler):
+    """The lines of ``handler`` that make text of its exception, outside a line for the log."""
+
+    def is_it(node):
+        return isinstance(node, ast.Name) and node.id == handler.name
+
+    def visit(node):
+        if isinstance(node, ast.Call):
+            called = node.func
+            if isinstance(called, ast.Attribute) and getattr(called.value, "id", "") == "logger":
+                return
+            if getattr(called, "id", "") in ("str", "repr") and any(map(is_it, node.args)):
+                yield node.lineno
+        if isinstance(node, ast.FormattedValue) and is_it(node.value):
+            yield node.lineno
+        for child in ast.iter_child_nodes(node):
+            yield from visit(child)
+
+    for statement in handler.body:
+        yield from visit(statement)
+
+
+@pytest.mark.parametrize(
+    "body, found",
+    [
+        ("return {'error': str(e)}", 1),
+        ("return {'error': f'failed: {e}'}", 1),
+        ("return {'error': f'failed: {e!r}'}", 1),
+        ("error = str(e)", 1),
+        ("return {'error': _error_text(e)}", 0),
+        ("return {'error': f'failed: {_error_text(e)}'}", 0),
+        ("return {'error': type(e).__name__}", 0),
+        ("logger.warning(f'failed: {e}', str(e))", 0),
+    ],
+)
+def test_what_counts_as_raw(body, found):
+    handler = ast.parse(f"try:\n    pass\nexcept OSError as e:\n    {body}\n").body[0].handlers[0]
+    assert len(list(_said_raw(handler))) == found
+
+
+def test_a_key_of_the_placeholders_that_cannot_be_used(mined, home, monkeypatch):
+    """The setting to fix is named to the client, and it is a file."""
+    from mempalace import redact
+
+    unusable = redact.RedactionKeyUnusable(f"redaction key {home}/settings/redaction.key is empty")
+    assert "maria" not in redact.why_unavailable(unusable)
+    monkeypatch.setattr("mempalace.redact_gates.redact_tool_arguments", _raises(unusable))
+    monkeypatch.setattr(mcp_server, "redact_tool_arguments", _raises(unusable), raising=False)
+    text = _ask("mempalace_add_drawer", wing="w", room="r", content="A text.")
+    assert "~/settings/redaction.key is empty" in text and "maria" not in text
+
+
+def test_a_local_server_that_does_not_start(home):
+    from mempalace import mcp_proxy
+
+    answer = mcp_proxy._local_server_error({"id": 1}, OSError(f"cannot open {home}/x"))
+    assert answer["error"]["message"].endswith("cannot open ~/x")
 
 
 def test_why_the_palace_did_not_open(mined, monkeypatch):
@@ -546,18 +933,155 @@ def test_a_folder_inside_another_project(home):
 def test_the_sync_of_the_terminal(mined, door, monkeypatch, capsys):
     palace = str(mcp_server._config.palace_path)
     if door == "daemon":
-        service.run_sync({"palace_path": palace, "wing": "ledger", "dry_run": True})
+        payload = {"palace_path": palace, "dir": str(mined), "wing": "ledger", "dry_run": True}
+        service.run_sync(payload)
     else:
-        from mempalace import cli
-
-        monkeypatch.setattr(
-            "sys.argv",
-            ["mempalace", "--palace", palace, "sync", "--dry-run", "--direct", "--wing", "ledger"],
-        )
-        cli.main()
-    lines = capsys.readouterr().out.splitlines()
-    listed = [line for line in lines if ".md" in line]
+        _run("--palace", palace, "sync", str(mined), "--dry-run", "--direct", "--wing", "ledger")
+    printed = capsys.readouterr().out
+    listed = [line for line in printed.splitlines() if ".md" in line]
     assert len(listed) == 3 and "acme-bank" not in "".join(listed)
+    assert "  Palace:   ~/.mempalace/palace\n" in printed and "maria" not in printed
+    assert "  Project:  ~/clients/acme-bank/ledger\n" in printed
+
+
+def _run(*arguments):
+    from mempalace import cli
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("sys.argv", ["mempalace", *arguments])
+        cli.main()
+
+
+def test_the_sync_of_the_terminal_through_a_hub(mined, monkeypatch, capsys):
+    from mempalace import cli
+
+    failed = {"success": False, "error": f"cannot read {mined}/x"}
+    answer = {"result": {"content": [{"type": "text", "text": json.dumps(failed)}]}}
+    hub = SimpleNamespace(
+        read_only=False,
+        healthy=lambda: True,
+        base_url="http://127.0.0.1:1",
+        pid=7,
+        call_tool=lambda *_a, **_k: answer,
+    )
+    monkeypatch.setattr(cli.HubClient, "discover", lambda *_a, **_k: hub)
+    args = SimpleNamespace(dir=str(mined), root=[], wing=None, dry_run=True)
+    with pytest.raises(SystemExit):
+        cli._forward_sync_to_hub(args, str(mcp_server._config.palace_path))
+    printed = capsys.readouterr()
+    assert "  Palace:   ~/.mempalace/palace\n" in printed.out
+    assert "  Project:  ~/clients/acme-bank/ledger\n" in printed.out
+    assert "cannot read ~/clients/acme-bank/ledger/x" in printed.err
+    assert "maria" not in printed.out + printed.err
+
+
+@pytest.mark.parametrize(
+    "door, state",
+    [
+        ("terminal", "absent"),
+        ("terminal", "empty"),
+        ("terminal", "unknown"),
+        ("daemon", "absent"),
+        ("daemon", "empty"),
+    ],
+)
+def test_a_sync_of_the_terminal_with_no_palace(home, door, state, monkeypatch, capsys):
+    palace = home / ".mempalace" / "palace"
+    if state != "absent":
+        palace.mkdir(parents=True)
+    if state == "unknown":
+        fails = _raises(OSError(f"no backend at {palace}"))
+        monkeypatch.setattr("mempalace.palace.resolve_backend_name", fails)
+    if door == "daemon":
+        service.run_sync({"palace_path": str(palace), "dry_run": True})
+    else:
+        _run("--palace", str(palace), "sync", "--dry-run", "--direct")
+    said = "".join(capsys.readouterr())
+    assert "~/.mempalace/palace" in said and "maria" not in said
+
+
+@pytest.mark.parametrize("command", ["sync --dry-run --direct", "compress --dry-run"])
+def test_a_command_of_the_terminal_that_cannot_open_the_palace(mined, command, monkeypatch, capsys):
+    palace = str(mcp_server._config.palace_path)
+    refused = _raises(HNSWReplayIncompleteError(f"cannot replay {palace}/segment"))
+    monkeypatch.setattr("mempalace.backends.chroma.ChromaBackend.get_collection", refused)
+    with pytest.raises(SystemExit):
+        _run("--palace", palace, *command.split())
+    printed = "".join(capsys.readouterr())
+    assert "~/.mempalace/palace/segment" in printed and "maria" not in printed
+
+
+WHY = {
+    "absent": (None, "No palace found at"),
+    "empty": (None, "exists but has no"),
+    "other": (BackendMismatchError, "Backend mismatch at"),
+    "unknown": (KeyError, "Unknown backend selected for"),
+    "new": (CollectionNotInitializedError, "is initialized but empty"),
+    "gone": (PalaceNotFoundError, "No palace found at"),
+    "model": (EmbedderIdentityRecordError, "mempalace: see"),
+    "broken": (OSError, "Error opening palace at"),
+}
+
+
+@pytest.mark.parametrize("state", WHY)
+def test_why_a_command_did_not_open_the_palace(home, state, monkeypatch, capsys):
+    from mempalace import palace as ops
+
+    palace = home / ".mempalace" / "palace"
+    if state != "absent":
+        palace.mkdir(parents=True)
+    error, says = WHY[state]
+    fails = _raises(error(f"see {palace}/x")) if error else None
+    if state in ("other", "unknown"):
+        monkeypatch.setattr(ops, "resolve_backend_name", fails)
+    elif fails:
+        monkeypatch.setattr(ops, "resolve_backend_name", lambda *_: "chroma")
+        monkeypatch.setattr(ops, "detect_backend_for_path", lambda *_: "chroma")
+    told = []
+    for out in (None, told.append):
+        assert ops._open_collection_or_explain(str(palace), opener=fails, out=out) is None
+    printed = "".join(capsys.readouterr())
+    for said in (printed, "".join(told)):
+        assert says in said and "~/.mempalace/palace" in said and "maria" not in said
+
+
+# ── The layers ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("kind", ["refused", "held"])
+def test_a_layer_that_cannot_open_the_palace(mined, kind, monkeypatch, capsys):
+    from mempalace.palace import MineAlreadyRunning
+
+    palace = str(mcp_server._config.palace_path)
+    fails = {"refused": HNSWReplayIncompleteError, "held": MineAlreadyRunning}[kind]
+    monkeypatch.setattr(layers, "_open_for_read", _raises(fails(f"see {palace}/x")))
+    monkeypatch.setattr(layers, "_open_recent_reader", lambda *_: None)
+    stack = layers.MemoryStack(palace_path=palace)
+    for text in (stack.recall(wing="ledger"), json.dumps(stack.status()) + capsys.readouterr().err):
+        assert "see ~/.mempalace/palace/x" in text and "maria" not in text
+
+
+def test_a_layer_whose_reading_fails(mined, monkeypatch, capsys):
+    palace = str(mcp_server._config.palace_path)
+    fails = _raises(OSError(f"cannot read {palace}/x"))
+    for reader in ("_get_drawer_rows", "_query_drawer_rows"):
+        monkeypatch.setattr(layers, reader, fails)
+    monkeypatch.setattr(layers, "_keyword_hits", lambda *_: None)
+    stack = layers.MemoryStack(palace_path=palace)
+    assert stack.l3.search_raw("lantern") == []
+    said = [stack.recall(wing="ledger"), stack.search("lantern"), capsys.readouterr().err]
+    assert all("cannot read ~/.mempalace/palace/x" in text for text in said), said
+    assert "maria" not in "".join(said)
+
+
+def test_the_status_of_the_layers(mined, home):
+    identity = home / ".mempalace" / "identity.txt"
+    identity.write_text("I am Atlas.")
+    stack = layers.MemoryStack(str(mcp_server._config.palace_path), str(identity))
+    status = stack.status()
+    assert status["palace_path"] == "~/.mempalace/palace" and status["total_drawers"] > 0
+    assert status["L0_identity"]["path"] == "~/.mempalace/identity.txt"
+    assert status["L0_identity"]["exists"] is True
 
 
 # ── Pictures ─────────────────────────────────────────────────────────────
@@ -571,25 +1095,18 @@ def test_the_metadata_of_a_drawer(home):
     assert stored["source_path"] == path
 
 
-def test_a_picture_can_still_be_opened(home, monkeypatch, capsys):
-    """Its path is all that an agent has of it, so it stays, from the home folder on."""
-    from types import SimpleNamespace
-
+def _found_with_media(monkeypatch, notes, picture):
+    """What a search answers that finds the text ``notes`` and the picture, given as metadata."""
     from mempalace.searcher import media_search
-
-    picture = home / "clients" / "a.png"
-    picture.parent.mkdir()
-    picture.write_bytes(b"x")
-    notes = str(home / "clients" / "notes.md")
 
     class Rows:
         distance_metric = "cosine"
 
-        def __init__(self, record, path):
+        def __init__(self, record, metadata):
             self.answer = {
                 "ids": [[record]],
                 "documents": [["a text"]],
-                "metadatas": [[{"source_file": path, "source_path": path, "title": "a.png"}]],
+                "metadatas": [[metadata]],
                 "distances": [[0.1]],
             }
 
@@ -599,7 +1116,7 @@ def test_a_picture_can_still_be_opened(home, monkeypatch, capsys):
         def query(self, **_):
             return self.answer
 
-    stores = {None: Rows("d1", notes), "mempalace_assets": Rows("media_1", str(picture))}
+    stores = {None: Rows("d1", notes), "mempalace_assets": Rows("media_1", picture)}
     monkeypatch.setattr(
         media_search, "get_collection", lambda *_a, collection_name, **_k: stores[collection_name]
     )
@@ -613,7 +1130,27 @@ def test_a_picture_can_still_be_opened(home, monkeypatch, capsys):
         "get_embedding_function",
         lambda: SimpleNamespace(embed_query=lambda texts: [[1.0]]),
     )
-    result = media_search.search_with_media("lantern", "p", include_media=True)
+    return media_search.search_with_media("lantern", "p", include_media=True)
+
+
+def _of_file(path, **more):
+    return {"source_file": str(path), "source_path": str(path), **more}
+
+
+def test_a_picture_and_a_text_of_windows(home, monkeypatch):
+    found = _found_with_media(monkeypatch, _of_file(WINDOWS), _of_file(COPY))
+    by_type = {hit["result_type"]: hit for hit in found["results"]}
+    assert by_type["text"]["source_file"] == "plan.md"
+    assert by_type["asset"]["source_file"] == by_type["asset"]["title"] == "copy.md"
+
+
+def test_a_picture_can_still_be_opened(home, monkeypatch, capsys):
+    """Its path is all that an agent has of it, so it stays, from the home folder on."""
+    picture = home / "clients" / "a.png"
+    picture.parent.mkdir()
+    picture.write_bytes(b"x")
+    notes = _of_file(home / "clients" / "notes.md", title="a.png")
+    result = _found_with_media(monkeypatch, notes, _of_file(picture, title="a.png"))
     by_type = {hit["result_type"]: hit for hit in result["results"]}
     assert by_type["asset"]["path"] == os.path.join("~", "clients", "a.png")
     assert by_type["asset"]["available"] is True

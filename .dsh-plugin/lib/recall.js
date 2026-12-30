@@ -69,6 +69,7 @@ const L1_UNAVAILABLE = [
   /^## L1 — No palace found\b/,
   /^## L1 — This folder is in no project\b/,
   /^## Palace is busy\b/,
+  /^## Palace vector index is damaged\b/,
 ]
 /** The line that opens a fence of stored words in `mempalace wake-up` output. */
 const FENCE_OPEN = /^<(stored-memory-[0-9a-f]{16})>$/

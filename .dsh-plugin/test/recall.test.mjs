@@ -51,6 +51,9 @@ test('parseWakeup drops CLI hints, never stored words that mention them', () => 
   const busy = 'Wake-up text (~9 tokens):\n=====\n## L0 — IDENTITY\nI am Atlas.\n\n## Palace is busy — another MemPalace process holds the write lock.\n'
   assert.equal(recall.parseWakeup(busy), '## L0 — IDENTITY\nI am Atlas.')
 
+  const damaged = `${busy.split('## Palace')[0]}## Palace vector index is damaged — the drawers are intact in SQLite.\ncannot replay ~/.mempalace/palace/x\nTo rebuild it in place, keeping the original palace: mempalace repair\n`
+  assert.equal(recall.parseWakeup(damaged), '## L0 — IDENTITY\nI am Atlas.')
+
   const nowhere = `${busy.split('## Palace')[0]}## L1 — This folder is in no project, so no memories are shown. --wing '*' shows those of every wing.\n`
   assert.equal(recall.parseWakeup(nowhere), '## L0 — IDENTITY\nI am Atlas.')
 

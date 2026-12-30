@@ -43,16 +43,16 @@ def cmd_sync(args):
     from ..wal import _wal_log
 
     if not os.path.isdir(palace_path):
-        print(f"\n  No palace found at {palace_path}")
+        print(f"\n  No palace found at {paths.home_as_tilde(palace_path)}")
         return
     try:
         backend_name = resolve_backend_name(palace_path)
     except Exception as exc:  # noqa: BLE001 - user-facing CLI guard
-        print(f"\n  Could not resolve palace backend: {exc}", file=sys.stderr)
+        print(f"\n  Could not resolve palace backend: {_error_text(exc)}", file=sys.stderr)
         return
     if detect_backend_for_path(palace_path) is None:
         print(
-            f"\n  Palace dir at {palace_path} exists but has no "
+            f"\n  Palace dir at {paths.home_as_tilde(palace_path)} exists but has no "
             f"{_backend_artifact_label(backend_name)} yet."
         )
         print("  Run: mempalace mine <dir>")
@@ -67,12 +67,12 @@ def cmd_sync(args):
     print(f"\n{'=' * 55}")
     print("  MemPalace Sync -- Gitignore-aware drawer prune")
     print(f"{'=' * 55}")
-    print(f"  Palace:   {palace_path}")
+    print(f"  Palace:   {paths.home_as_tilde(palace_path)}")
     if args.wing:
         print(f"  Wing:     {args.wing}")
     if project_dirs:
         for p in project_dirs:
-            print(f"  Project:  {p}")
+            print(f"  Project:  {paths.home_as_tilde(p)}")
     if args.dry_run:
         print("  Mode:     DRY RUN (no deletions)")
     else:

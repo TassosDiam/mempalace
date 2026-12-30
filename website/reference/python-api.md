@@ -44,7 +44,7 @@ recall = stack.recall(wing="myapp", room="auth", n_results=10)
 # Deep search: L3 semantic search
 results = stack.search("pricing change", wing="myapp")
 
-# Status
+# Status, for reading: its paths have ~ for the home folder
 status = stack.status()
 ```
 

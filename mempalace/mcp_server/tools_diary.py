@@ -37,7 +37,7 @@ def tool_diary_write(
         else:
             wing = f"wing_{normalize_wing_name(agent_name) or agent_name}"
     except ValueError as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": _error_text(e)}
 
     room = "diary"
     col = _get_collection(create=True)
@@ -174,7 +174,7 @@ def tool_diary_write(
         # silently drops refused entries again.
         return {
             "success": False,
-            "error": f"another mine is in progress: {e}",
+            "error": f"another mine is in progress: {_error_text(e)}",
             "error_class": LOCK_REFUSAL_ERROR_CLASS,
         }
     except Exception as e:
@@ -253,7 +253,7 @@ def tool_diary_read(agent_name: str, last_n: int = 10, wing: str = ""):
         agent_name = sanitize_name(agent_name, "agent_name").lower()
         wing = _sanitize_wing_filter(wing)
     except ValueError as e:
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
     last_n = max(1, min(last_n, 100))
     result = _sqlite_diary_read(agent_name, last_n, wing)
     if result is not None:
@@ -333,7 +333,7 @@ def tool_hook_settings(silent_save: bool = None, desktop_toast: bool = None):
     try:
         config = MempalaceConfig()
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": _error_text(e)}
 
     changed = []
     if silent_save is not None:
@@ -568,7 +568,7 @@ def _tool_reconnect_locked():
             }
         )
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": _error_text(e)}
 
 
 def tool_checkpoint(items, diary=None, dedup_threshold=0.9, added_by=None):

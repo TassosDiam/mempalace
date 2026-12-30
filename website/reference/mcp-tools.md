@@ -198,7 +198,7 @@ Delete many drawers by ID in one call. Irreversible. Each ID is removed the same
 
 ### `mempalace_mine`
 
-Mine a directory into the palace — the MCP equivalent of `mempalace mine`. `mode='convos'` also accepts a single conversation file. Wraps the same in-process miners the CLI uses; runs synchronously and returns the miner's summary as `output`. The palace write lock is automatic — a concurrent mine returns a structured already-running error. Orphan cleanup is separate (see `mempalace_sync`).
+Mine a directory into the palace — the MCP equivalent of `mempalace mine`. `mode='convos'` also accepts a single conversation file. Wraps the same in-process miners the CLI uses; runs synchronously and returns the miner's summary as `output`, with `~` for the home folder. The palace write lock is automatic — a concurrent mine returns a structured already-running error. Orphan cleanup is separate (see `mempalace_sync`).
 
 Over stdio, where each session has a server of its own, only the folder of the session can be mined, with what is in it, and the same folder of the main checkout when the session is in a git worktree. A `source` outside it is refused with `error_class: "PermissionError"`, also when it is a link inside the folder that leads out. A session in the home folder, in a folder that holds it, or in `/` is in no project, and mines only what you list in [`mine_allowed_roots`](/guide/configuration). With a list, a session in a project needs both: the source is in its folder and under one of the roots. `mempalace mine` in a terminal, the hooks and a client connected to the URL of a hub are not limited to a session's folder.
 

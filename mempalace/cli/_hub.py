@@ -448,11 +448,11 @@ def _forward_sync_to_hub(args, palace_path: str) -> bool:
     print(f"\n{'=' * 55}")
     print("  MemPalace Sync -- Gitignore-aware drawer prune")
     print(f"{'=' * 55}")
-    print(f"  Palace:   {palace_path}")
+    print(f"  Palace:   {paths.home_as_tilde(palace_path)}")
     if getattr(args, "wing", None):
         print(f"  Wing:     {args.wing}")
     for p in project_dirs:
-        print(f"  Project:  {p}")
+        print(f"  Project:  {paths.home_as_tilde(p)}")
     if getattr(args, "dry_run", True):
         print("  Mode:     DRY RUN (no deletions)")
     else:

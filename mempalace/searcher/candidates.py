@@ -368,11 +368,12 @@ def _search_error_result(error: str, **extra) -> dict:
 
     Always includes ``results: []`` so callers can safely index
     ``result["results"]`` without a KeyError when the palace failed to
-    open or the query raised mid-flight (Windows CI flake surface).
+    open or the query raised mid-flight (Windows CI flake surface). What went
+    wrong can name the palace by its path.
     """
     out = {"error": error, "results": []}
     out.update(extra)
-    return out
+    return {k: home_as_tilde(v) if isinstance(v, str) else v for k, v in out.items()}
 
 
 def _invalid_fusion_result(error: InvalidHybridRankFusionError) -> dict:

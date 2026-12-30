@@ -156,7 +156,7 @@ from typing import (
 )
 
 from .bip39_words import BIP39_ENGLISH
-from .paths import REDACTION_KEY_FILENAME as KEY_FILE
+from .paths import REDACTION_KEY_FILENAME as KEY_FILE, home_as_tilde
 
 logger = logging.getLogger(__name__)
 
@@ -557,7 +557,7 @@ def why_unavailable(exc: SecretPatternsUnavailable) -> str:
     if isinstance(exc, SecretRedactionFailed):
         return str(exc)
     if isinstance(exc, RedactionKeyUnusable):
-        fix = str(exc)
+        fix = home_as_tilde(exc)
     else:
         fix = f"fix {exc.setting} in config.json" if exc.setting else "fix config.json"
     return f"secret redaction is unavailable ({fix})"

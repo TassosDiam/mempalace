@@ -26,6 +26,7 @@ next) never touches the sync logic here.
 import logging
 
 from .logstream import MAX_ORIGIN_SEQ
+from .paths import home_as_tilde
 from .transport import (
     PEERS_FILENAME,
     TransportError,
@@ -166,12 +167,13 @@ def sync_with_peer(ls, url: str, token: str = "") -> dict:
 
 def _shown(said) -> str:
     """An error or a name for the log and the state of the peers, without its secrets: both can
-    hold the address of a peer, and the address a password."""
+    hold the address of a peer, and the address a password. An error can also name a file."""
     from .redact import SecretPatternsUnavailable, error_text
     from .redact_gates import output_value
 
     try:
-        return output_value(error_text(said) if isinstance(said, Exception) else str(said))
+        text = error_text(said) if isinstance(said, Exception) else str(said)
+        return output_value(home_as_tilde(text))
     except SecretPatternsUnavailable as exc:
         return f"{type(said).__name__}, not shown: {error_text(exc)}"
 

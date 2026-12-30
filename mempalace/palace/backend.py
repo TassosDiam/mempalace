@@ -143,8 +143,13 @@ def _open_collection_or_explain(
 
     ``out`` is the message sink; defaults to the builtin ``print``. Pass a
     callable (e.g. a repair progress emitter) to route messages through it.
+    The home folder is ``~`` in every message: an agent runs these commands too.
     """
-    emit = out if out is not None else print
+    say = out if out is not None else print
+
+    def emit(text: str) -> None:
+        say(paths.home_as_tilde(text))
+
     open_collection = opener or get_collection
 
     if not os.path.isdir(palace_path):
@@ -209,7 +214,7 @@ def _open_collection_or_explain(
             if out is None:
                 import sys
 
-                print(f"mempalace: {e}", file=sys.stderr)
+                print(f"mempalace: {paths.home_as_tilde(e)}", file=sys.stderr)
             else:
                 emit(f"mempalace: {e}")
             return None

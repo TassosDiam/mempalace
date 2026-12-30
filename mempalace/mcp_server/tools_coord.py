@@ -46,7 +46,7 @@ def tool_event_append(
             )
         )
     except ValueError as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": _error_text(e)}
     return {"success": True, "event": event}
 
 
@@ -76,7 +76,7 @@ def tool_task_create(
             )
         )
     except ValueError as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": _error_text(e)}
     return {"success": True, **result}
 
 
@@ -173,7 +173,7 @@ def tool_event_list(
             )
         )
     except ValueError as e:
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
     if preview:
         events = [_preview_event(e) for e in events]
     result = {"events": events, "count": len(events)}
@@ -223,7 +223,7 @@ def tool_event_wait(
             )
         )
     except ValueError as e:
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
     result["count"] = len(result["events"])
     if from_agent and not writer:
         result["note"] = _FROM_AGENT_NOTE
@@ -245,7 +245,7 @@ def tool_event_ack(
             )
         )
     except ValueError as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": _error_text(e)}
     return {"success": True, "event": event}
 
 
@@ -258,7 +258,7 @@ def tool_artifact_put(kind: str, content: str, created_by: str, metadata: dict =
             )
         )
     except ValueError as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": _error_text(e)}
     return {"success": True, "artifact": artifact}
 
 
@@ -274,7 +274,7 @@ def tool_artifact_get(artifact_id: str):
     try:
         artifact = _call_logstream(lambda ls: ls.get_artifact(artifact_id))
     except ValueError as e:
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
     if artifact is None:
         return {"error": f"artifact {artifact_id!r} not found"}
     from ..logstream import patch_placeholder_warning
@@ -318,5 +318,5 @@ def tool_patch_submit(
             )
         )
     except ValueError as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": _error_text(e)}
     return {"success": True, "artifact": result["artifact"], "event": result["event"]}

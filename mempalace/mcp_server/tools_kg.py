@@ -31,7 +31,7 @@ def tool_kg_query(entity: str, as_of: str = None, direction: str = "both"):
         entity = sanitize_kg_lookup(entity, "entity")
         as_of = sanitize_iso_temporal(as_of, "as_of")
     except ValueError as e:
-        return {"error": str(e)}
+        return {"error": _error_text(e)}
 
     if direction not in ("outgoing", "incoming", "both"):
         return {"error": "direction must be 'outgoing', 'incoming', or 'both'"}
@@ -109,7 +109,7 @@ def tool_kg_add(
         valid_from = sanitize_iso_temporal(valid_from, "valid_from")
         valid_to = sanitize_iso_temporal(valid_to, "valid_to")
     except ValueError as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": _error_text(e)}
 
     _wal_log(
         "kg_add",
@@ -175,7 +175,7 @@ def tool_kg_invalidate(subject: str, predicate: str, object: str, ended: str = N
         object = sanitize_kg_lookup(object, "object")
         ended = sanitize_iso_temporal(ended, "ended")
     except ValueError as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": _error_text(e)}
 
     resolved_ended = ended or date.today().isoformat()
 
@@ -246,7 +246,7 @@ def tool_kg_supersede(
         new_object = sanitize_kg_value(new_object, "new_object")
         at = sanitize_iso_temporal(at, "at")
     except ValueError as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": _error_text(e)}
 
     _wal_log(
         "kg_supersede",
@@ -286,7 +286,7 @@ def tool_kg_timeline(entity: str = None, limit: int = 100, offset: int = 0):
         try:
             entity = sanitize_kg_lookup(entity, "entity")
         except ValueError as e:
-            return {"error": str(e)}
+            return {"error": _error_text(e)}
 
     def _query(kg):
         return {

@@ -25,7 +25,6 @@ import sys
 import threading
 import time
 from collections import defaultdict
-from pathlib import Path
 from typing import Optional
 
 from . import paths
@@ -105,13 +104,13 @@ def _read_open_failure(exc: Exception) -> str:
     if isinstance(exc, HNSWReplayIncompleteError):
         return (
             "## Palace vector index is damaged — the drawers are intact in SQLite.\n"
-            f"{exc}\n"
+            f"{paths.home_as_tilde(exc)}\n"
             f"To rebuild it in place, keeping the original palace: {REBUILD_FROM_SQLITE_COMMAND}"
         )
     if isinstance(exc, MineAlreadyRunning):
         return (
             "## Palace is busy — another MemPalace process holds the write lock.\n"
-            f"{exc}\n"
+            f"{paths.home_as_tilde(exc)}\n"
             "This backend could not open the palace without that lock; "
             "stop that process or wait for it to finish."
         )
@@ -392,7 +391,7 @@ def shown_names(meta: dict) -> dict:
     """What a line shows of a drawer beside its text; the file by its name alone."""
     source = meta.get("source_file")
     shown = {key: meta[key] for key in ("wing", "room", "authored_at") if key in meta}
-    return output_value({**shown, "source_file": Path(source).name if source else ""})
+    return output_value({**shown, "source_file": paths.file_name(source)})
 
 
 def _or_why_not(show):
@@ -692,7 +691,7 @@ class Layer2:
         try:
             docs, metas, capped = _get_drawer_rows(col, kwargs, n_results)
         except Exception as e:
-            return f"Retrieval error: {output_value(str(e))}"
+            return f"Retrieval error: {output_value(paths.home_as_tilde(e))}"
 
         label = f"wing={wing}" if wing else ""
         if room:
@@ -755,7 +754,7 @@ class Layer3:
         except Exception as e:
             hits = _keyword_hits(e, self.palace_path, query, wing, room, n_results)
             if hits is None:
-                return f"Search error: {output_value(str(e))}"
+                return f"Search error: {output_value(paths.home_as_tilde(e))}"
             return self._keyword_text(query, hits)
 
         if not rows:
@@ -855,7 +854,7 @@ class Layer3:
             hits = _keyword_hits(exc, self.palace_path, query, wing, room, n_results)
             if hits is not None:
                 return self._keyword_raw(hits)
-            print(f"Search error: {output_value(str(exc))}", file=sys.stderr)
+            print(f"Search error: {output_value(paths.home_as_tilde(exc))}", file=sys.stderr)
             return []
 
         metric = _metric_for_collection(col)
@@ -873,7 +872,7 @@ class Layer3:
                     "text": doc,
                     "wing": meta.get("wing", "unknown"),
                     "room": meta.get("room", "unknown"),
-                    "source_file": Path(meta.get("source_file", "?")).name,
+                    "source_file": paths.file_name(meta.get("source_file", "?")),
                     "similarity": round(_distance_to_similarity(dist, metric), 3),
                     "metadata": meta,
                 }
@@ -952,9 +951,9 @@ class MemoryStack:
     def status(self) -> dict:
         """Status of all layers."""
         result = {
-            "palace_path": self.palace_path,
+            "palace_path": paths.home_as_tilde(self.palace_path),
             "L0_identity": {
-                "path": self.identity_path,
+                "path": paths.home_as_tilde(self.identity_path),
                 "exists": os.path.exists(self.identity_path),
                 "tokens": self.l0.token_estimate(),
             },

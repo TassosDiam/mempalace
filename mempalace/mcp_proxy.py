@@ -40,6 +40,7 @@ from .hub_client import (
 )
 from .mcp_session import refusal, scoped
 from .output_filter import answer
+from .paths import home_as_tilde
 from .stored_text import dumps_client
 from .update_awareness import cached_update_status, schedule_update_check
 
@@ -292,7 +293,7 @@ def _local_server_error(request: dict, exc: Exception):
     return _json_rpc_error(
         request.get("id"),
         -32000,
-        f"MemPalace hub unavailable and the local server could not start: {exc}",
+        "MemPalace hub unavailable and the local server could not start: " + home_as_tilde(exc),
     )
 
 

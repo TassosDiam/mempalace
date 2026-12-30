@@ -15,6 +15,7 @@ import os
 import sys
 from typing import Any
 
+from . import paths
 from .config import MempalaceConfig
 from .tool_capabilities import classify_tool
 
@@ -415,7 +416,7 @@ def run_sync(payload: dict[str, Any]) -> dict[str, Any]:
     from .palace import MineAlreadyRunning, _backend_artifact_label, resolve_backend_name
 
     if not os.path.isdir(palace_path):
-        print(f"\n  No palace found at {palace_path}")
+        print(f"\n  No palace found at {paths.home_as_tilde(palace_path)}")
         return {"success": True, "exit_code": 0}
 
     try:
@@ -429,7 +430,7 @@ def run_sync(payload: dict[str, Any]) -> dict[str, Any]:
 
     if detect_backend_for_path(palace_path) is None:
         print(
-            f"\n  Palace dir at {palace_path} exists but has no "
+            f"\n  Palace dir at {paths.home_as_tilde(palace_path)} exists but has no "
             f"{_backend_artifact_label(backend_name)} yet."
         )
         print("  Run: mempalace mine <dir>")
@@ -445,12 +446,12 @@ def run_sync(payload: dict[str, Any]) -> dict[str, Any]:
     print(f"\n{'=' * 55}")
     print("  MemPalace Sync -- Gitignore-aware drawer prune")
     print(f"{'=' * 55}")
-    print(f"  Palace:   {palace_path}")
+    print(f"  Palace:   {paths.home_as_tilde(palace_path)}")
     if payload.get("wing"):
         print(f"  Wing:     {payload['wing']}")
     if project_dirs:
         for project_dir in project_dirs:
-            print(f"  Project:  {project_dir}")
+            print(f"  Project:  {paths.home_as_tilde(project_dir)}")
     print(
         "  Mode:     DRY RUN (no deletions)" if dry_run else "  Mode:     APPLY (deleting drawers)"
     )

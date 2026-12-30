@@ -61,6 +61,7 @@ from ..palace import (
     is_aaak_row,
     resolve_backend_name,
 )
+from ..paths import file_name, home_as_tilde
 from ..redact import SecretPatternsUnavailable
 from ..search_util import (
     _boosted_cosine_distance,
