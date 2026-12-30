@@ -119,9 +119,8 @@ def wing_aliases(wing: str, known=()) -> list:
     workstation wing. ``known`` (the palace's wing names) adds every stored
     wing whose name slugs to the same thing. The name as given comes first.
 
-    ``=<name>`` leaves out ``wing_<name>`` and its spellings. The server of a
-    session asks so for the project it is in when that wing is one of
-    ``SHARED_WINGS``.
+    ``=<name>`` leaves out ``SHARED_WINGS``, in any spelling. The server of a
+    session asks so for the project it is in when one of them is among these.
 
     ``wing`` can also be the ``SessionWings`` of a folder, for all its names,
     or a list of names that are to be matched as they are.
@@ -131,8 +130,8 @@ def wing_aliases(wing: str, known=()) -> list:
             return list(wing)
         return list(dict.fromkeys(n for w in wing.filters() for n in wing_aliases(w, known)))
     if wing.startswith("="):
-        shared = "wing_" + normalize_wing_name(wing[1:]).removeprefix("wing_")
-        return [n for n in wing_aliases(wing[1:], known) if normalize_wing_name(n) != shared]
+        names = wing_aliases(wing[1:], known)
+        return [n for n in names if normalize_wing_name(n) not in SHARED_WINGS]
     bare = wing[len("wing_") :] if wing.startswith("wing_") else wing
     slug = normalize_wing_name(bare)
     hyphens = slug.replace("_", "-")

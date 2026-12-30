@@ -463,6 +463,16 @@ def test_the_three_lists_of_a_value_that_leaked(home, known):
     assert report["known"]["stores"] == {"drawers": 1, "earlier texts": 3}
 
 
+def test_an_earlier_text_under_a_label_is_named_by_the_label(home, known):
+    """A drawer that names a label stands for those of its own wing alone, and for what they had. This
+    text has no drawer left, so only the label finds it."""
+    gone = known()
+    home.drawers([("c", "plain", {"source_file": "notes.md", "wing": "one"})])
+    old = {"source_file": "notes.md", "wing": "one"}
+    append_drawer_revision(str(home.palace), "x", f"it was {gone}", old)
+    assert home.scan(**known.options)["ids"]["known"]["sources"] == [{"source_file": "notes.md"}]
+
+
 def test_a_known_value_cut_by_the_end_of_a_drawer_names_both(home, known):
     phrase = known("plum k4 kettle")
     text = "x " * 396 + phrase + " and more"

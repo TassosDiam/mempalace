@@ -48,14 +48,20 @@ To turn one row off without uninstalling, add a patch to the profile's own
 
 ### `mempalace-recall`
 
-When a top-level session starts, the row runs `mempalace wake-up --wing <wing>`
+When a top-level session starts, the row runs `mempalace wake-up` in its folder
 once and registers a `## MemPalace memory` section on that agent. The section
 serves the cached text on every model step; there is no further I/O.
 
-- **Wing.** The wing `mempalace mine` files the project under: `wing:` from the
-  workspace's `mempalace.yaml` (or `mempal.yaml`), else the directory name,
-  lowercased with spaces and hyphens turned into underscores. Set `wing` to pin one.
-  In a folder that gives no wing, only `identity.txt` is shown.
+- **Wings.** Those of the session's project, as MemPalace itself finds them: where
+  its hooks file the session (in a git worktree, the wing of the main checkout), the
+  folder's own name, and `wing:` of a `mempalace.yaml`. Set `wing` to pin one, or
+  to `'*'` for every wing: `search_scope: all` alone changes nothing here. A
+  MemPalace too old to say which wings it read shows none of its memory here, since
+  it would show the whole palace.
+- **Searching for more.** The section tells the agent to search these wings first, by
+  name, and every wing (`IN *`) only when they have no answer or the question is about
+  more than the project. The name matters: the MCP row is one process for all sessions,
+  so a search with no wing looks in the project of the folder `dsh web` was started in.
 - **First model call.** DSH builds the prompt before the first step can wait on
   anything else, so the row holds that one assembly until the memory arrives,
   for at most `firstAssemblyBudgetMs` (default 10000 ms). A cold `wake-up`
@@ -143,9 +149,9 @@ patch **replaces** a row's whole `config`, so restate every key you rely on:
 | `env` | both | `{}` | Extra environment for the CLI (e.g. `MEMPALACE_PALACE_PATH`) |
 | `timeoutMs` | recall | `30000` | Ceiling on `mempalace wake-up` (autosave hooks get 120 s) |
 | `subagents` | both | `false` | Also act on subagent sessions |
-| `wing` | recall | project wing | Wake up a fixed wing instead |
+| `wing` | recall | project wings | Wake up and search a fixed wing instead |
 | `firstAssemblyBudgetMs` | recall | `10000` | How long the first model call may wait for memory; `0` never waits |
-| `searchTool` | recall | `mcp__mempalace__palace_query` | Tool the memory section points at. A `palace_query` tool gets a PQL example; any other gets plain wing guidance |
+| `searchTool` | recall | `mcp__mempalace__palace_query` | Tool the memory section points at. A `palace_query` tool gets a PQL example; any other gets the `wing` to pass |
 | `transcriptDir` | autosave | `$DSH_HOME/mempalace/transcripts` | Where session transcripts are kept |
 
 The MCP row takes the standard `dsh-mcp-client` keys (`command`, `args`, `env`,
@@ -172,7 +178,7 @@ uv run pytest tests/test_dsh_plugin.py  # the same suite, as CI runs it
 uv run pytest tests/test_hooks_cli.py -k dsh
 ```
 
-`lib/palace.js` holds settings, the single CLI spawn path and the wing rule.
+`lib/palace.js` holds settings and the single CLI spawn path.
 `lib/transcript.js` is the transcript record filter and the append-only writer.
 `lib/recall.js` and `lib/autosave.js` are the two rows. `test/host.mjs` is a fake
 host shaped after the DSH typings. It resolves prompt text before the assemble

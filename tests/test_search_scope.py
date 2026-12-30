@@ -290,6 +290,27 @@ def test_the_file_of_a_drawer_says_enough(palace, session):
     }
 
 
+def test_the_label_of_a_drawer_does_not_reach_another_project(palace, session):
+    """It is no file, and what is filed by hand in any project can have the same one."""
+    text = "The harbour lantern, a note of {}."
+    drawers = [
+        _ask(
+            "mempalace_add_drawer",
+            wing=wing,
+            room="general",
+            content=text.format(wing),
+            source_file="notes.md",
+        )["drawer_id"]
+        for wing in ("shop_site", "billing")
+    ]
+    ask = session("shop_site")
+    for more in ({}, {"wing": "*"}):
+        asked = {"query": "lantern", "source_of_drawer": drawers[0], **more}
+        found = ask("mempalace_search", **asked)
+        assert [hit["drawer_id"] for hit in found["results"]] == drawers[:1]
+    assert ask("mempalace_delete_by_source", source_of_drawer=drawers[0])["match_count"] == 1
+
+
 # ── the wings that all share ────────────────────────────────────────────
 
 
@@ -341,6 +362,10 @@ def test_but_a_project_with_a_shared_name_does(palace, session):
         found = ask(name, **READS[name][0])
         assert ask.is_error and "hub" in found["error"] and "Update MemPalace" in found["error"]
         assert "=api" not in found["error"]
+    # The wing that all share need not have the name of the one that was asked for.
+    ask = session("claude.code", hub=_old_hub)
+    error = ask("mempalace_search", query="lantern")["error"]
+    assert "the wing claude.code" in error and "wing_claude.code" not in error
     # Another argument that is refused says nothing of the hub.
     for ask in (session("api"), session("shop_site", "feat_x")):
         found = ask("mempalace_search", query="lantern", room="a*")
@@ -954,6 +979,17 @@ def test_the_descriptions_say_what_no_wing_means(served, monkeypatch):
     assert _described(Scope(SessionWings(("shop",), True))) == plain
 
 
+def test_nothing_else_in_them_says_otherwise(served):
+    """Only that parameter is told of anew, so what stands around it holds with either setting."""
+    tools = _described(Scope(SessionWings(("shop",), True)))
+    for name in (*READS, "mempalace_diary_write", "mempalace_checkpoint"):
+        tool = tools[name]
+        texts = {k: v.get("description", "") for k, v in tool["inputSchema"]["properties"].items()}
+        texts.pop(READS.get(name, (None, "wing"))[1], None)
+        for said in (tool["description"], *texts.values()):
+            assert not re.search(r"\b(all|every|no wing|their own diary wing)\b", said, re.I), name
+
+
 def _tools():
     request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
     return json.loads(json.dumps(mcp_server.handle_request(request)))["result"]["tools"]
@@ -1070,8 +1106,8 @@ def test_every_route_looks_in_the_project(palace, folder, monkeypatch, route, na
 def test_the_wing_of_the_project_is_not_changed_for_one_like_it(
     served, folder, monkeypatch, route, live
 ):
-    """The light server takes ``shop`` for ``web_shop`` when it is all there is. That is for a name
-    an agent wrote."""
+    """The light server takes ``shop`` for ``web_shop`` when it is all there is. That is for the name
+    of another project that an agent wrote."""
     _ask("mempalace_add_drawer", wing="web_shop", room="r", content=LANTERN.format("sold"))
     folder("shop")
     hub = _Hub() if live else None
@@ -1079,6 +1115,155 @@ def test_the_wing_of_the_project_is_not_changed_for_one_like_it(
     found, said = _blocks(route(hub, monkeypatch, call))
     assert found["results"] == [] and said["searched_wings"] == ["shop"]
     assert "Nothing is stored" in said["note"] and said["wings"] == ["web_shop"]
+    # The agent has just been told that name, and can write it too.
+    call = _request("mempalace_search", {**READS["mempalace_search"][0], "wing": "shop"})
+    (found,) = _blocks(route(hub, monkeypatch, call))
+    assert found["results"] == [] and found["filters"]["wing"] == "shop"
+
+
+@pytest.fixture
+def web_shop(served):
+    """One wing, which the light server can take for ``shop``."""
+    _ask("mempalace_add_drawer", wing="web_shop", room="r", content=LANTERN.format("sold"))
+    _ask("mempalace_add_drawer", wing="wing_api", room="r", content=LANTERN.format("lost"))
+    _ask("mempalace_diary_write", agent_name="claude", entry="It was sold.", wing="web_shop")
+    ends = {"source_room": "r", "target_wing": "wing_api", "target_room": "r"}
+    _ask("mempalace_create_tunnel", source_wing="web_shop", **ends)
+
+
+@pytest.fixture(params=[True, False], ids=["hub", "no hub"])
+def light_door(request, monkeypatch):
+    """The light server over stdio, by the way that a hub serves and by the one with none."""
+    hub = _Hub() if request.param else None
+    monkeypatch.setattr(HubClient, "discover", classmethod(lambda cls, palace: hub))
+    monkeypatch.setattr(mcp_server, "_hub_proxy_target", lambda: hub)
+    proxy = light._LightHubProxy(hub or _Hub(), "/p")
+    proxy.hub, proxy._local_initialized = hub, True
+
+    def ask(name, **arguments):
+        return _blocks(proxy.handle(_request(name, arguments)))
+
+    ask.hub = hub
+    return ask
+
+
+LIKE_IT = {
+    "search": {"query": "harbour lantern"},
+    "drawers": {},
+    "diary_read": {"agent": "claude"},
+    "rooms": {},
+    "hallways": {},
+    "tunnels": {},
+    "follow_tunnels": {"room": "r"},
+    "taxonomy": {},
+}
+
+
+@pytest.mark.parametrize("target", LIKE_IT)
+def test_a_read_says_which_wing_it_took_for_the_one_named(web_shop, folder, light_door, target):
+    folder("depot")
+    asked = {"target": target, **LIKE_IT[target]}
+    named = light_door("palace_query", wing="web_shop", **asked)
+    assert len(named) == 1
+    found, said = light_door("palace_query", wing="shop", **asked)
+    assert found == named[0]
+    assert said["searched_wings"] == ["web_shop"] and '"shop"' in said["note"]
+
+
+@pytest.mark.parametrize("target", LIKE_IT)
+def test_a_wing_of_the_session_is_not_taken_for_another(web_shop, folder, light_door, target):
+    folder("shop")
+    (found,) = light_door("palace_query", target=target, wing="shop", **LIKE_IT[target])
+    assert "sold" not in json.dumps(found) and "web_shop" not in json.dumps(found)
+    assert target != "follow_tunnels" or found == []
+
+
+def test_but_for_its_own_older_spelling_it_is(served, folder, light_door):
+    """What matches a wing by its name alone does not find it otherwise."""
+    _ask("mempalace_add_drawer", wing="wing_shop", room="r", content=LANTERN.format("sold"))
+    folder("shop")
+    found, said = light_door("palace_query", target="taxonomy", wing="shop")
+    assert set(found["taxonomy"]) == {"wing_shop"} == set(said["searched_wings"])
+
+
+@pytest.mark.parametrize("project", ["shop", "depot"])
+def test_what_is_written_is_filed_in_the_wing_it_names(web_shop, folder, light_door, project):
+    """It would otherwise be in a project that nobody named, where no later search looks for it."""
+    folder(project)
+    added = light_door("palace_exec", command='ADD IN shop/r "The new shop has a copper kettle."')
+    assert added[0]["wing"] == "shop"
+    entry = {"action": "diary_write", "agent": "claude", "content": "A kettle.", "wing": "shop"}
+    assert light_door("palace_exec", **entry)[0]["success"]
+    assert all(("outside_this_project" in b) == (project == "depot") for b in added[1:])
+    counts = _ask("mempalace_list_wings")["wings"]
+    assert counts["shop"] == 2 and counts["web_shop"] == 2
+
+
+@pytest.mark.parametrize("action", ["mine", "sync", "create_tunnel", "checkpoint"])
+def test_no_wing_of_a_write_is_changed(web_shop, folder, action, monkeypatch):
+    sent = []
+    folder("depot")
+    monkeypatch.setattr(mcp_server, "_hub_proxy_target", lambda: None)
+    monkeypatch.setattr(light, "_dispatch_light_stdio_tool", sent.append)
+    wings = {"wing": "shop", "source_wing": "shop", "target_wing": "shop"}
+    call = _request("palace_exec", {"action": action, **wings})
+    light.dispatch_light_stdio_request(call)
+    given = sent[0]["params"]["arguments"]
+    assert set(v for k, v in given.items() if k in wings) <= {"shop"}
+
+
+def test_a_read_of_no_wing_says_nothing_of_one(web_shop, folder, light_door):
+    folder("depot")
+    assert len(light_door("palace_query", target="kg_stats", wing="shop")) == 1
+    asked = light_door.hub.sent if light_door.hub else []
+    assert not [r for r in asked if (r.get("params") or {}).get("name") == "mempalace_list_wings"]
+
+
+def test_a_read_that_failed_does_not_say_it_searched(web_shop, folder, light_door):
+    folder("depot")
+    asked = {"target": "search", "query": "lantern", "room": "a*", "wing": "shop"}
+    (found,) = light_door("palace_query", **asked)
+    assert "room contains invalid characters" in found["error"]
+
+
+def test_a_star_is_no_name_to_match(web_shop, folder, light_door):
+    folder("depot")
+    (found,) = light_door("palace_query", target="drawers", wing="*")
+    assert _words(found) == {"sold", "lost"}
+    asked = light_door.hub.sent if light_door.hub else []
+    assert not [r for r in asked if r["params"].get("name") == "mempalace_list_wings"]
+
+
+def test_a_wing_that_is_new_since_the_last_read(web_shop, folder, light_door):
+    folder("depot")
+    asked = {"target": "drawers", "wing": "shop"}
+    assert light_door("palace_query", **asked)[1]["searched_wings"] == ["web_shop"]
+    light_door("palace_exec", command='ADD IN shop/r "The harbour lantern was found again."')
+    (found,) = light_door("palace_query", **asked)
+    assert _words(found) == {"found"}
+
+
+def test_a_hub_that_does_not_tell_its_wings(web_shop, folder, monkeypatch):
+    """The read then goes on with the name as it is."""
+    folder("depot")
+
+    def handle(request):
+        if request["params"].get("name") == "mempalace_list_wings":
+            return {"jsonrpc": "2.0", "id": 1, "result": {"content": [], "isError": True}}
+        return mcp_server.handle_request(request)
+
+    call = _request("palace_query", {"target": "drawers", "wing": "shop"})
+    proxy = light._LightHubProxy(_Hub(handle), "/p")
+    (found,) = _blocks(proxy.handle(call))
+    assert found["drawers"] == []
+
+
+def test_a_hub_knows_of_no_session(web_shop, folder):
+    """It was started in some folder, which is not that of who asks it over HTTP."""
+    folder("shop")
+    call = _request("palace_query", {"target": "drawers", "wing": "shop"})
+    found, said = _blocks(light._dispatch_light_request(call, mcp_server.handle_request))
+    assert _words(found) == {"sold"} and said["searched_wings"] == ["web_shop"]
 
 
 @pytest.mark.parametrize("live", [True, False], ids=["hub", "no hub"])

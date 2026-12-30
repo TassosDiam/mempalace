@@ -148,16 +148,26 @@ def is_remine_revision(row: dict) -> bool:
     return meta.get("revision_reason") in REMINE_REASONS
 
 
-def count_source_revisions(palace_path: str, source_file: str) -> int:
-    """How many journaled revisions record ``source_file`` (what deleting it would purge)."""
+def count_drawer_revisions(
+    palace_path: str,
+    drawer_ids=(),
+    source_file: str | None = None,
+) -> int:
+    """How many journaled revisions :func:`purge_drawer_revisions` would remove."""
     if not palace_path:
         return 0
-    return sum(
-        1
-        for row in load_drawer_revisions(palace_path)
-        if isinstance(row.get("metadata"), dict)
-        and row["metadata"].get("source_file") == source_file
-    )
+    ids = set(drawer_ids)
+    return sum(_goes_with(row, ids, source_file) for row in load_drawer_revisions(palace_path))
+
+
+def _goes_with(row: dict, ids: set, source_file: str | None) -> bool:
+    """Whether a revision goes when the drawers ``ids``, or those of ``source_file``, do."""
+    meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    # A re-mine revision holds text an earlier version of the source kept
+    # at a positional id the current drawer reuses; deleting the current
+    # drawer is not a decision about that text. Deleting the source is.
+    by_id = row.get("drawer_id") in ids and not is_remine_revision(row)
+    return by_id or (source_file is not None and meta.get("source_file") == source_file)
 
 
 def purge_drawer_revisions(
@@ -198,12 +208,7 @@ def _purge_locked(path: Path, ids: set, source_file: str | None) -> int:
             continue
         if not isinstance(row, dict):
             continue
-        meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-        # A re-mine revision holds text an earlier version of the source kept
-        # at a positional id the current drawer reuses; deleting the current
-        # drawer is not a decision about that text. Deleting the source is.
-        by_id = row.get("drawer_id") in ids and not is_remine_revision(row)
-        if by_id or (source_file is not None and meta.get("source_file") == source_file):
+        if _goes_with(row, ids, source_file):
             removed += 1
         else:
             kept.append(line)

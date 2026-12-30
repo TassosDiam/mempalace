@@ -441,7 +441,10 @@ def test_light_hub_proxy_rewrites_pql_and_enriches_tunnels_without_loading_serve
     ]
     assert len(search_reqs) == 2
     assert search_reqs[0]["params"]["arguments"]["wing"] == "patient_1042"
-    assert len(wing_reqs) == 1
+    assert len(wing_reqs) == 2  # a name that is not stored may be by now
+    req["params"]["arguments"]["query"] = 'FIND "potassium" IN patient_1042 LIMIT 5'
+    proxy.handle(req)
+    assert len([r for r in forwarded if r["params"].get("name") == "mempalace_list_wings"]) == 2
 
 
 def test_light_hub_proxy_does_not_replay_mutating_errors() -> None:

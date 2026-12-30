@@ -46,9 +46,7 @@ class SessionWings:
 
     def filters(self) -> Tuple[str, ...]:
         """The names as a wing filter asks for them, so that none opens a wing all projects share."""
-        return tuple(
-            f"={n}" if f"wing_{normalize_wing_name(n)}" in SHARED_WINGS else n for n in self.names
-        )
+        return tuple(n if SHARED_WINGS.isdisjoint(wing_aliases(n)) else f"={n}" for n in self.names)
 
     def holds(self, stored) -> bool:
         """Whether a wing of the palace is one that :meth:`filters` finds."""

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import * as recall from '../lib/recall.js'
-import { createAgent, createHost, render, tick } from './host.mjs'
+import { createAgent, createHost, render, tick, wingsLine } from './host.mjs'
 
 const WAKEUP = [
   'Wake-up text (~20 tokens):',
@@ -21,7 +21,7 @@ const WAKEUP = [
   '',
 ].join('\n')
 
-const reply = (spec) => (spec.argv.includes('wake-up') ? { stdout: WAKEUP } : {})
+const reply = (spec) => (spec.argv.includes('wake-up') ? { stdout: WAKEUP, stderr: wingsLine('my_project') } : {})
 
 for (const [label, wrap] of [
   ['{ agent } payload (DSH 0.2.x shape)', (agent) => ({ agent })],

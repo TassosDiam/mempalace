@@ -125,7 +125,7 @@ mempalace wake-up --wing '*'
 
 | Option | Description |
 |--------|-------------|
-| `--wing` | Wake up on this wing. The default is the project of the folder, and `'*'` is every wing. In no project it shows the identity alone |
+| `--wing` | Wake up on this wing. The default is the project of the folder, whose wings it then names on stderr, and `'*'` is every wing. In no project it shows the identity alone |
 
 ## `mempalace compress`
 
@@ -217,7 +217,7 @@ It does not see the vectors, nor what a database server keeps besides the rows i
 Change the secret itself first, where it is used. Then take it out of the file it was mined from, or add its form to `secret_patterns`, or the next mine brings it back. After that:
 
 1. Run `mempalace privacy scan --known-secrets FILE --ids`. It prints three lists.
-2. Let an agent delete by id. For each entry of the third list, use `mempalace_delete_by_source` with `source_of_drawer`, or with `source_file` where the list has a path. This deletes **every** drawer of that file. For the first two lists, use `mempalace_delete_drawers`.
+2. Let an agent delete by id. For each entry of the third list, use `mempalace_delete_by_source` with `source_of_drawer`, or with `source_file` where the list has a path or a label. This deletes **every** drawer of that file, or with that label. For the first two lists, use `mempalace_delete_drawers`.
 3. Close the sessions, the hub and the daemon, and run `mempalace repair --mode from-sqlite --archive-existing --yes`. A delete alone leaves the text in the files of the database.
 4. Delete the folder `<palace>.pre-rebuild-<timestamp>`: it is the whole old palace.
 5. Run the scan of step 1 again.

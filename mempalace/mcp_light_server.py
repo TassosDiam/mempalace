@@ -46,7 +46,7 @@ from .hub_client import (  # noqa: E402
     tool_result,
 )
 from .mcp_instructions import LIGHT_MCP_SERVER_INSTRUCTIONS  # noqa: E402
-from .mcp_session import refuse_tool, scoped  # noqa: E402
+from .mcp_session import of_this_session, refuse_tool, scoped  # noqa: E402
 from .output_filter import answer  # noqa: E402
 from .query_parser import (  # noqa: E402
     QueryParseError,
@@ -55,6 +55,7 @@ from .query_parser import (  # noqa: E402
     parse_query_input,
 )
 from .search_util import _cosine_scale_distance  # noqa: E402
+from .session_scope import _block, _payload, _with_block  # noqa: E402
 from .stored_text import dumps_client  # noqa: E402
 from .timeutil import recency_key  # noqa: E402
 from .tool_capabilities import (  # noqa: E402
@@ -397,10 +398,10 @@ def tool_palace_query(arguments: Dict[str, Any] | str) -> Dict[str, Any]:
     except QueryParseError as e:
         return {"success": False, "error": f"PQL query parse error: {e}"}
 
-    _resolve_wing_params(params)
     name = _allowlisted_tool(_QUERY_TARGET_TO_TOOL, target)
     if name is None:
         return {"success": False, "error": f"Unknown palace_query target: '{target}'"}
+    _match_wing(name, params, _resolve_fuzzy_wing)
     res = _call_handler_safe(name, _query_arguments(name, params))
     if name == "mempalace_search":
         return _enrich_search_results(res)
@@ -420,7 +421,6 @@ def tool_palace_exec(arguments: Dict[str, Any] | str) -> Dict[str, Any]:
     except QueryParseError as e:
         return {"success": False, "error": f"PQL exec parse error: {e}"}
 
-    _resolve_wing_params(params)
     name = _allowlisted_tool(_EXEC_ACTION_TO_TOOL, action)
     if name is None:
         return {"success": False, "error": f"Unknown palace_exec action: '{action}'"}
@@ -876,14 +876,41 @@ def _query_arguments(name: str, params: Dict[str, Any]) -> Dict[str, Any]:
     return {} if name == "mempalace_hook_settings" else params
 
 
-def _resolve_wing_params(params: Dict[str, Any], *, read_lock=nullcontext) -> None:
-    keys = [
-        key for key in ("wing", "source_wing", "target_wing") if isinstance(params.get(key), str)
-    ]
-    if keys:
-        with read_lock():
-            for key in keys:
-                params[key] = _resolve_fuzzy_wing(params[key])
+def _match_wing(underlying: str, params: Dict[str, Any], match, own=None) -> Optional[str]:
+    """Look in the one stored wing with a name like the one that a read names, if that is not stored.
+    Returns what was named when ``params`` is changed so.
+
+    A write is filed where it says, so this is for ``palace_query`` alone. ``own`` tells a wing of
+    the project the session is in: such a name is not taken for the wing of another project.
+    """
+    asked = params.get("wing")
+    if not isinstance(asked, str) or asked.strip() in ("", "*") or not _looks_in_a_wing(underlying):
+        return None
+    found = match(asked)
+    if found == asked or (own is not None and own(asked) and not own(found)):
+        return None
+    params["wing"] = found
+    return asked
+
+
+def _looks_in_a_wing(underlying: str) -> bool:
+    # The taxonomy is cut to a wing here, since its tool gives that of the palace.
+    takes = TOOL_ARGUMENTS.get(underlying, "").split()
+    return "wing" in takes or underlying == "mempalace_get_taxonomy"
+
+
+def _say_what_matched(resp, asked: Optional[str], found: Optional[str]):
+    """The answer with a block after the result for a read whose wing :func:`_match_wing` changed."""
+    if asked is None:
+        return resp
+    at, result = _payload(resp)
+    if at is None or (isinstance(result, dict) and "error" in result):
+        return resp
+    said = {
+        "searched_wings": [found],
+        "note": f'No wing is named "{asked}", so the one with a name like it was searched.',
+    }
+    return _with_block(resp, at + 1, _block(said), insert=True)
 
 
 def _classify_underlying_tool(tool_name: str, arguments: Any) -> Optional[str]:
@@ -1135,7 +1162,7 @@ def _alias_args_for_handler(handler, params: Dict[str, Any]) -> Dict[str, Any]:
     return _alias_args_for_names(names, params, has_var_keyword=has_var_keyword)
 
 
-def _rewrite_tools_call_for_hub(request: Dict[str, Any], *, read_lock=nullcontext):
+def _rewrite_tools_call_for_hub(request: Dict[str, Any], *, read_lock=nullcontext, own=None):
     """Translate palace_* tools/call into the underlying mempalace_* JSON-RPC."""
     params = request.get("params") or {}
     if not isinstance(params, dict) or not isinstance(params.get("name"), str):
@@ -1156,17 +1183,21 @@ def _rewrite_tools_call_for_hub(request: Dict[str, Any], *, read_lock=nullcontex
     except (QueryParseError, ValueError, TypeError) as exc:
         return {"_parse_error": True, "message": str(exc)}
 
-    taxonomy_wing = None
-    if tool_name in ("palace_query", "palace_exec"):
-        _resolve_wing_params(parsed, read_lock=read_lock)
-        if tool_name == "palace_query" and query_target in ("taxonomy", "get_taxonomy"):
-            taxonomy_wing = parsed.get("wing")
-
     underlying = _classify_underlying_tool(tool_name, arguments)
     if not underlying:
         return {"_unknown_target": True}
+    taxonomy_wing = asked_wing = None
     if tool_name == "palace_query":
+
+        def match(wing):
+            with read_lock():
+                return _resolve_fuzzy_wing(wing)
+
+        asked_wing = _match_wing(underlying, parsed, match, own)
+        if query_target in ("taxonomy", "get_taxonomy"):
+            taxonomy_wing = parsed.get("wing")
         parsed = _query_arguments(underlying, parsed)
+    searched_wing = parsed.get("wing")
     tool_def = _get_mcp_server().TOOLS.get(underlying) or {}
     handler = tool_def.get("handler")
     if handler is not None:
@@ -1178,6 +1209,7 @@ def _rewrite_tools_call_for_hub(request: Dict[str, Any], *, read_lock=nullcontex
         "params": {"name": underlying, "arguments": parsed},
         "_light_tool": tool_name,
         "_taxonomy_wing": taxonomy_wing,
+        "_matched_wing": (asked_wing, searched_wing),
     }
 
 
@@ -1199,6 +1231,7 @@ def _postprocess_light_response(
 ):
     if not resp or "result" not in resp:
         return resp
+    resp = _say_what_matched(resp, *rewritten.get("_matched_wing", (None, None)))
     underlying = ((rewritten.get("params") or {}).get("name")) or ""
     taxonomy_wing = rewritten.get("_taxonomy_wing")
     if underlying not in ("mempalace_search", "mempalace_get_taxonomy"):
@@ -1295,8 +1328,10 @@ class _LightHubProxy:
             raise urllib.error.URLError("hub unavailable")
         return self.hub.post(request)
 
-    def _known_wings(self) -> list:
-        if self._wings_cache is not None:
+    def _known_wings(self, wing: str) -> list:
+        """The wings of the palace. They are asked for again while ``wing`` is none of them, since a
+        write can have made it."""
+        if self._wings_cache is not None and wing in self._wings_cache:
             return self._wings_cache
         resp = self._forward(
             {
@@ -1332,18 +1367,6 @@ class _LightHubProxy:
                     schemas[entry["name"]] = set(props.keys())
             self._tool_schemas = schemas
         return self._tool_schemas.get(tool_name)
-
-    def _resolve_wings(self, params: Dict[str, Any]) -> None:
-        wing_keys = [
-            k for k in ("wing", "source_wing", "target_wing") if isinstance(params.get(k), str)
-        ]
-        if not wing_keys:
-            return
-        known = self._known_wings()
-        if not known:
-            return
-        for key in wing_keys:
-            params[key] = _match_fuzzy_wing(params[key], known)
 
     def _fallback_local(self, request: Dict[str, Any], *, degraded: bool = False):
         if not self._local_initialized:
@@ -1389,12 +1412,17 @@ class _LightHubProxy:
         raw_parsed: Dict[str, Any],
     ):
         parsed = dict(raw_parsed)
-        taxonomy_wing = None
-        if tool_name in ("palace_query", "palace_exec"):
-            self._resolve_wings(parsed)
-            if tool_name == "palace_query" and query_target in ("taxonomy", "get_taxonomy"):
-                taxonomy_wing = parsed.get("wing")
+        rewritten = {"params": {"name": underlying}}
         if tool_name == "palace_query":
+            asked = _match_wing(
+                underlying,
+                parsed,
+                lambda wing: _match_fuzzy_wing(wing, self._known_wings(wing)),
+                of_this_session,
+            )
+            rewritten["_matched_wing"] = asked, parsed.get("wing")
+            if query_target in ("taxonomy", "get_taxonomy"):
+                rewritten["_taxonomy_wing"] = parsed.get("wing")
             parsed = _query_arguments(underlying, parsed)
 
         listed_before = self._tool_schemas is not None
@@ -1417,9 +1445,9 @@ class _LightHubProxy:
             )
             error = {"code": -32602, "message": message}
             refusal = {"jsonrpc": "2.0", "id": request.get("id"), "error": error}
-            return forwarded, taxonomy_wing, refusal
+            return forwarded, rewritten, refusal
         # After the names of the wings are matched: the wing of the session's project is exact.
-        return forwarded, taxonomy_wing, scoped(forwarded, self._forward)
+        return forwarded, rewritten, scoped(forwarded, self._forward)
 
     def handle(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Answer one request. The hub can be older than the filter, or have it off."""
@@ -1490,7 +1518,7 @@ class _LightHubProxy:
             self._set_hub(rediscovered)
 
         try:
-            forwarded, taxonomy_wing, resp = self._dispatch_to_hub(
+            forwarded, rewritten, resp = self._dispatch_to_hub(
                 request, tool_name, query_target, underlying, parsed
             )
         except FORWARD_ERRORS as exc:
@@ -1510,7 +1538,7 @@ class _LightHubProxy:
             ):
                 self._set_hub(restarted)
                 try:
-                    forwarded, taxonomy_wing, resp = self._dispatch_to_hub(
+                    forwarded, rewritten, resp = self._dispatch_to_hub(
                         request, tool_name, query_target, underlying, parsed
                     )
                 except FORWARD_ERRORS as retry_exc:
@@ -1533,16 +1561,16 @@ class _LightHubProxy:
             from .mcp_proxy import _annotate_forwarded_update_status
 
             resp = _annotate_forwarded_update_status(forwarded, resp)
-        rewritten = {
-            "params": {"name": underlying},
-            "_taxonomy_wing": taxonomy_wing,
-        }
         return _postprocess_light_response(rewritten, resp, palace_path=self.palace_path)
 
 
 def dispatch_light_stdio_request(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Translate palace_* calls and dispatch them through the stdio transport."""
-    return scoped(request, lambda call: _dispatch_light_request(call, _dispatch_light_stdio_tool))
+
+    def send(call):
+        return _dispatch_light_request(call, _dispatch_light_stdio_tool, own=of_this_session)
+
+    return scoped(request, send)
 
 
 def _dispatch_light_stdio_tool(request):
@@ -1562,21 +1590,22 @@ def _dispatch_light_stdio_tool(request):
         )
 
 
-def _dispatch_light_request(request, dispatch, *, read_lock=nullcontext):
-    """Answer a request for the light catalog through a transport's ``dispatch``."""
+def _dispatch_light_request(request, dispatch, *, read_lock=nullcontext, own=None):
+    """Answer a request for the light catalog through a transport's ``dispatch``. ``own``: where that
+    is of one session, what tells the wings of its project (see :func:`_match_wing`)."""
     return _answer_light(
-        request, lambda _: _translate_light_request(request, dispatch, read_lock=read_lock)
+        request, lambda _: _translate_light_request(request, dispatch, read_lock=read_lock, own=own)
     )
 
 
-def _translate_light_request(request, dispatch, *, read_lock=nullcontext):
+def _translate_light_request(request, dispatch, *, read_lock=nullcontext, own=None):
     """Translate the light catalog to core tools before dispatching through a transport."""
     if (
         isinstance(request, dict)
         and request.get("jsonrpc") == "2.0"
         and request.get("method") == "tools/call"
     ):
-        rewritten = _rewrite_tools_call_for_hub(request, read_lock=read_lock)
+        rewritten = _rewrite_tools_call_for_hub(request, read_lock=read_lock, own=own)
         if isinstance(rewritten, dict) and rewritten.get("_unknown_target"):
             return _unknown_target_error(request.get("id"))
         if isinstance(rewritten, dict) and rewritten.get("_parse_error"):

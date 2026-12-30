@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import * as recall from '../lib/recall.js'
-import { createAgent, createHost, render, tick, waitFor } from './host.mjs'
+import { createAgent, createHost, render, tick, waitFor, wingsLine } from './host.mjs'
 
 const WAKEUP = [
   'Wake-up text (~20 tokens):',
@@ -42,7 +42,7 @@ test('a failed first read is retried on a later assembly and recovers', async ()
     reply: (spec) => {
       if (!spec.argv.includes('wake-up')) return {}
       calls += 1
-      return calls === 1 ? { exitCode: 1, stderr: 'palace busy' } : { stdout: WAKEUP }
+      return calls === 1 ? { exitCode: 1, stderr: 'palace busy' } : { stdout: WAKEUP, stderr: wingsLine('my_project') }
     },
   })
   recall.apply(host.ctx, { firstAssemblyBudgetMs: 50 })

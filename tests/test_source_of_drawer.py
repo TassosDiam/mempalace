@@ -328,6 +328,135 @@ def test_a_secret_in_a_path_is_not_shown_and_can_be_deleted(served, monkeypatch)
     assert done["deleted"] == 1 and value not in json.dumps([preview, done]) + served.read_text()
 
 
+# ── A label in place of a file ───────────────────────────────────────────
+
+
+LABELS = [
+    "notes.md",
+    "hermes-session:unknown",
+    "docs/notes.md",
+    "~/notes.md",
+    "https://example.com/x",
+]
+
+
+@pytest.fixture
+def labelled(served):
+    """Drawers filed by hand under one label, in three wings that have nothing to do with each other.
+    ``wing_api`` is also what the wing ``api`` finds, as the older spelling of its name."""
+
+    def file(label):
+        return {
+            "one": _add("The harbour lantern was moved.", wing="api", source=label),
+            "one too": _add("The harbour lantern was lit.", wing="api", source=label),
+            "two": _add("The harbour lantern was sold.", wing="two", source=label),
+            "all": _add("The harbour lantern was lost.", wing="wing_api", source=label),
+        }
+
+    return file
+
+
+@pytest.mark.parametrize("label", LABELS)
+def test_a_label_is_one_wing_s(labelled, label):
+    """Any two projects can have used it, so what it names is not one file wherever it is."""
+    ids = labelled(label)
+    asked = {"query": "harbour lantern", "limit": 50}
+    for drawer, its in (("one", {"one", "one too"}), ("two", {"two"}), ("all", {"all"})):
+        found = _ask("mempalace_search", source_of_drawer=ids[drawer], **asked)
+        assert {hit["drawer_id"] for hit in found["results"]} == {ids[name] for name in its}
+        preview = _ask("mempalace_delete_by_source", source_of_drawer=ids[drawer])
+        wing = {"one": "api", "two": "two", "all": "wing_api"}[drawer]
+        assert preview["by_wing"] == {wing: len(its)} and preview["match_count"] == len(its)
+        # Which wing that is, since who asks has not named one.
+        assert found["filters"]["wing"] == wing and preview["wing"] == wing
+        assert "a label" in preview["hint"]
+    # By the label itself, or with a wing, it is the choice of who asks.
+    assert len(_ask("mempalace_search", source_file=label, **asked)["results"]) == 4
+    found = _ask("mempalace_search", source_of_drawer=ids["one"], wing="two", **asked)
+    assert [hit["drawer_id"] for hit in found["results"]] == [ids["two"]]
+    assert _ask("mempalace_delete_by_source", source_file=label)["match_count"] == 4
+
+
+def test_a_label_with_no_vectors(labelled, monkeypatch):
+    ids = labelled("notes.md")
+    monkeypatch.setattr(mcp_server, "_refresh_vector_disabled_flag", lambda: None)
+    monkeypatch.setattr(mcp_server, "_vector_disabled", True)
+    found = _ask("mempalace_search", query="harbour lantern", source_of_drawer=ids["two"])
+    assert [hit["drawer_id"] for hit in found["results"]] == [ids["two"]]
+    assert found["filters"]["wing"] == "two"
+
+
+@pytest.mark.parametrize(
+    "path", ["/srv/README.md", "C:\\srv\\README.md", "\\\\nas\\srv\\README.md"]
+)
+def test_a_path_is_one_file_in_every_wing(labelled, path):
+    """Also one of another system: a palace can be moved."""
+    ids = labelled(path)
+    found = _ask("mempalace_search", query="harbour lantern", limit=50, source_of_drawer=ids["one"])
+    assert len(found["results"]) == 4 and found["filters"]["wing"] is None
+    preview = _ask("mempalace_delete_by_source", source_of_drawer=ids["one"])
+    assert preview["match_count"] == 4 and "wing" not in preview and "label" not in preview["hint"]
+
+
+def test_a_label_in_no_wing_is_refused(labelled):
+    """Nothing then says which of the drawers with that label belong together."""
+    ids = labelled("notes.md")
+    col = mcp_server._get_collection()
+    meta = col.get(ids=[ids["one"]], include=["metadatas"])["metadatas"][0]
+    text = "The harbour lantern."
+    col.upsert(ids=["bare"], documents=[text], metadatas=[{**meta, "wing": ""}])
+    for name, more in (("mempalace_search", {"query": "x"}), ("mempalace_delete_by_source", {})):
+        assert "no source file" in _ask(name, source_of_drawer="bare", **more)["error"]
+
+
+def _delete(drawer, **more):
+    sign = _ask("mempalace_delete_by_source", source_of_drawer=drawer)["confirm"]
+    asked = {"source_of_drawer": drawer, "dry_run": False, "confirm": sign, **more}
+    return _ask("mempalace_delete_by_source", **asked)
+
+
+def test_a_delete_by_a_label_keeps_to_its_wing(labelled):
+    ids = labelled("notes.md")
+    done = _delete(ids["one"])
+    assert (done["deleted"], done["wing"]) == (2, "api")
+    assert _left(ids) == {"two", "all"}
+
+
+def test_the_sign_of_a_label_in_another_wing(labelled):
+    """As many drawers under the same label, but not the ones that were shown."""
+    ids = labelled("notes.md")
+    other = _ask("mempalace_delete_by_source", source_of_drawer=ids["all"])["confirm"]
+    assert "changed since" in _delete(ids["two"], confirm=other)["error"]
+    assert _left(ids) == set(ids)
+
+
+def test_what_a_delete_by_a_label_takes_along(labelled):
+    """The earlier texts and the summaries of its own drawers, also of one in chunks and of one that
+    was in another wing then, and of no other drawer with that label."""
+    from mempalace.palace import get_aaak_collection
+    from mempalace.revisions import load_drawer_revisions
+
+    ids = labelled("notes.md")
+    ids["long"] = _add("The harbour lantern again. " * 200, wing="api", source="notes.md")
+    ids["came"] = _add("The harbour lantern came.", wing="two", source="notes.md")
+    for name in ("one", "two", "long", "came"):
+        text = "A newer text. " * (400 if name == "long" else 1)
+        _ask("mempalace_update_drawer", drawer_id=ids[name], content=f"{name}: {text}")
+    _ask("mempalace_update_drawer", drawer_id=ids["came"], wing="api")
+    palace = mcp_server._config.palace_path
+    get_aaak_collection(palace, create=True).upsert(
+        ids=[ids["one"], ids["two"]],
+        documents=["SUMMARY", "SUMMARY"],
+        metadatas=[{"kind": "aaak", "source_file": "notes.md"}] * 2,
+    )
+    preview = _ask("mempalace_delete_by_source", source_of_drawer=ids["one"])
+    assert preview["revision_match_count"] == 3 and "3 earlier text" in preview["hint"]
+    assert _delete(ids["one"])["revisions_deleted"] == 3
+    assert {row["drawer_id"] for row in load_drawer_revisions(palace)} == {ids["two"]}
+    assert get_aaak_collection(palace, create=False).get(include=[])["ids"] == [ids["two"]]
+    assert _left(ids) == {"two", "all"}
+
+
 # ── The light server ─────────────────────────────────────────────────────
 
 

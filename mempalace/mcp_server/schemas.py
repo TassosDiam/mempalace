@@ -17,11 +17,14 @@ TOOLS = {
         "handler": tool_list_wings,
     },
     "mempalace_list_rooms": {
-        "description": "List rooms within a wing (or all rooms if no wing given)",
+        "description": "List the rooms of a wing with their drawer counts",
         "input_schema": {
             "type": "object",
             "properties": {
-                "wing": {"type": "string", "description": "Wing to list rooms for (optional)"},
+                "wing": {
+                    "type": "string",
+                    "description": "Wing to list rooms for (optional). Without one: every room",
+                },
             },
         },
         "handler": tool_list_rooms,
@@ -224,7 +227,7 @@ TOOLS = {
         "handler": tool_create_tunnel,
     },
     "mempalace_list_tunnels": {
-        "description": "List all explicit cross-wing tunnels. Optionally filter by wing.",
+        "description": "List explicit cross-wing tunnels. Optionally filter by wing.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -330,8 +333,9 @@ TOOLS = {
                     "type": "string",
                     "description": (
                         "Search only the file that this drawer came from (optional): the "
-                        "'drawer_id' of a result. Not together with source_file. A drawer "
-                        "filed by hand or a diary entry has no file and is refused."
+                        "'drawer_id' of a result. Not together with source_file. When it was "
+                        "filed by hand under a label in place of a path: the drawers of its "
+                        "wing with that label. One with no source is refused."
                     ),
                 },
                 "since": {
@@ -625,7 +629,7 @@ TOOLS = {
                 },
                 "source_of_drawer": {
                     "type": "string",
-                    "description": "Drawer ID of any drawer from the file to remove, in place of source_file. A drawer filed by hand or a diary entry has no file and is refused.",
+                    "description": "Drawer ID of any drawer from the file to remove, in place of source_file. When it was filed by hand under a label in place of a path: the drawers of its wing with that label. One with no source is refused.",
                 },
                 "dry_run": {
                     "type": "boolean",
@@ -771,7 +775,7 @@ TOOLS = {
             "properties": {
                 "agent_name": {
                     "type": "string",
-                    "description": "Your name — each agent gets their own diary wing",
+                    "description": "Your name — each agent has their own diary",
                 },
                 "entry": {
                     "type": "string",
@@ -804,7 +808,7 @@ TOOLS = {
             "properties": {
                 "agent_name": {
                     "type": "string",
-                    "description": "Your name — each agent gets their own diary wing",
+                    "description": "Your name — each agent has their own diary",
                 },
                 "last_n": {
                     "type": "integer",

@@ -226,6 +226,33 @@ def test_wake_up_has_every_wing_of_the_project_in_one_text(palace, at, tmp_path)
     assert at("work/api", "wake-up") == {"found"}
 
 
+@pytest.mark.parametrize(
+    "folder, yaml, said",
+    [
+        ("work/shop-site", "wing: Billing Service\n", "shop_site, Billing Service"),
+        ("work/api", None, "api"),
+        ("", None, "none"),
+    ],
+)
+def test_wake_up_says_whose_it_is(served, at, tmp_path, folder, yaml, said):
+    """Beside the text and not in it, which goes into a prompt. The plugin of DSH reads it."""
+    if yaml:
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "mempalace.yaml").write_text(yaml)
+    at(folder, "wake-up")
+    line = f"Wings of this folder's project: {said}. --wing '*' is every wing."
+    assert line in at.err.splitlines() and "Wings of" not in at.out
+
+
+def test_but_not_when_it_is_told(served, at, monkeypatch):
+    for wing in ("*", "billing"):
+        at("work/shop-site", "wake-up", "--wing", wing)
+        assert "Wings of" not in at.err + at.out
+    monkeypatch.setenv("MEMPALACE_SEARCH_SCOPE", "all")
+    at("work/shop-site", "wake-up")
+    assert "Wings of" not in at.err + at.out
+
+
 def test_wake_up_in_no_project_is_the_identity_and_why(palace, at):
     assert at("", "wake-up") == set()
     assert at.code == 0 and "I am Atlas." in at.out

@@ -42,7 +42,7 @@ List all wings with drawer counts.
 
 ### `mempalace_list_rooms`
 
-List rooms within a wing (or all rooms if no wing given).
+List the rooms of a wing with their drawer counts.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -82,9 +82,11 @@ Semantic search. Returns verbatim drawer content with similarity scores.
 
 `source_file` is the file's name without its folders, since a result goes to a
 model. To search one file, or to delete what was mined from it, pass a result's
-`drawer_id` as `source_of_drawer`. A drawer filed by hand or a diary entry has no
-file and is refused. An image, video or audio result has its `path`, with `~`
-for the home folder, because nothing else opens it.
+`drawer_id` as `source_of_drawer`. A drawer filed by hand can have a label in
+place of a path, such as `notes.md`. Other projects can use the same label, so it
+then stands for the drawers of its own wing that have it. A drawer with no source,
+such as a diary entry, is refused. An image, video or audio result has its `path`,
+with `~` for the home folder, because nothing else opens it.
 
 When `max_distance` drops results, the response says how many in
 `filtered_by_max_distance`. With `candidate_strategy: "union"`, a lexical-only
@@ -239,10 +241,10 @@ Bulk-delete every drawer mined from one file, named by its stored path (`source_
 | `dry_run` | boolean | No | Preview the match count without deleting; default `true`. Pass `false` to actually delete |
 | `confirm` | string | With `source_of_drawer` | The `confirm` value that the dry run returned |
 
-**Returns (dry run):** `{ success, dry_run, source_file, source_of_drawer?, match_count, confirm, by_wing, by_class, sample, hint }`
-**Returns (commit):** `{ success, dry_run, source_file, source_of_drawer?, deleted, closets_deleted, revisions_deleted, revisions_error? }`
+**Returns (dry run):** `{ success, dry_run, source_file, source_of_drawer?, wing?, match_count, confirm, by_wing, by_class, sample, hint }`
+**Returns (commit):** `{ success, dry_run, source_file, source_of_drawer?, wing?, deleted, closets_deleted, revisions_deleted, revisions_error? }`
 
-With `source_of_drawer` the answer and the write-ahead log hold the drawer ID, and `source_file` in the answer is the file's name only. Two files can share a name, so look at the match count and at `by_wing`, the count per wing, before you commit. The commit needs the `confirm` value of that dry run, and is refused if the drawer's file or the number of its drawers has changed since. A drawer filed by hand or a diary entry has no file and is refused: an empty source would match every such drawer in the palace.
+With `source_of_drawer` the answer and the write-ahead log hold the drawer ID, and `source_file` in the answer is the file's name only. Two files can share a name, so look at the match count and at `by_wing`, the count per wing, before you commit. The commit needs the `confirm` value of that dry run, and is refused if the drawer's file or the number of its drawers has changed since. A drawer filed by hand under a label in place of a path stands for the drawers of its own wing with that label, and the answer names that `wing`. A drawer with no source, such as a diary entry, is refused: an empty source would match every such drawer in the palace.
 
 ---
 
@@ -472,7 +474,7 @@ Create a cross-wing tunnel linking two palace locations. Use when content in one
 
 ### `mempalace_list_tunnels`
 
-List all explicit cross-wing tunnels. Optionally filter by wing.
+List explicit cross-wing tunnels. Optionally filter by wing.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -539,7 +541,7 @@ Write to your personal agent diary.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `agent_name` | string | **Yes** | Your name — each agent gets its own wing |
+| `agent_name` | string | **Yes** | Your name — each agent has its own diary |
 | `entry` | string | **Yes** | Diary entry (in AAAK format recommended) |
 | `topic` | string | No | Topic tag (default: "general") |
 | `wing` | string | No | Wing of the entry (default: that of the project; in no project, `wing_<agent_name>`) |

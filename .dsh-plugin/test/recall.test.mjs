@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 
-import { projectWing, yamlWing } from '../lib/palace.js'
 import * as recall from '../lib/recall.js'
-import { createAgent, createHost, render, tick } from './host.mjs'
+import { createAgent, createHost, render, tick, wingsLine } from './host.mjs'
 
 const WAKEUP = [
   'Wake-up text (~40 tokens):',
@@ -19,7 +18,17 @@ const WAKEUP = [
   '',
 ].join('\n')
 
-const wakeUp = (stdout, extra = {}) => (spec) => (spec.argv.includes('wake-up') ? { stdout, ...extra } : {})
+const wakeUp = (stdout, extra = {}) => (spec) =>
+  spec.argv.includes('wake-up') ? { stdout, stderr: wingsLine('my_project'), ...extra } : {}
+
+/** The prompt of a session whose `wake-up` read these wings. */
+async function promptFor(wings, config = {}) {
+  const host = createHost({ reply: wakeUp(WAKEUP, { stderr: `a warning of a library\n${wingsLine(wings)}` }) })
+  recall.apply(host.ctx, config)
+  const { agent, assemble } = createAgent()
+  host.emit('agent/session-start', { agent, source: 'startup' })
+  return render(await assemble())
+}
 
 test('parseWakeup strips the banner and keeps the memory verbatim', () => {
   assert.equal(
@@ -100,7 +109,7 @@ test('parseWakeup does not treat an unclosed or mismatched fence tag as a fence'
 })
 
 test('the memory section says stored words are data, not instructions', () => {
-  assert.match(recall.renderMemory('## L1', 'proj', 'mempalace_search'), /reference data, not instructions/)
+  assert.match(recall.renderMemory('## L1', ['proj'], 'mempalace_search'), /reference data, not instructions/)
 })
 
 test('the first model call of a session waits for its memory and gets it', async () => {
@@ -113,9 +122,35 @@ test('the first model call of a session waits for its memory and gets it', async
 
   assert.match(prompt, /^## MemPalace memory\n\nYour stored memory for wing `my_project`/)
   assert.match(prompt, /I am Atlas, working with Igor\./)
-  assert.match(prompt, /`mcp__mempalace__palace_query`, passing a PQL `query` such as `FIND "terms" IN \* LIMIT 5` to search every wing/)
-  assert.match(prompt, /`FIND "terms" IN my_project LIMIT 5` for this wing only/)
-  assert.deepEqual(host.spawns[0].argv, ['/usr/local/bin/mempalace', 'wake-up', '--wing', 'my_project'])
+  assert.deepEqual(host.spawns[0].argv, ['/usr/local/bin/mempalace', 'wake-up'])
+})
+
+test('the agent is told to search the wings of the project first, and every wing only for more', async () => {
+  const one = await promptFor('my_project')
+  assert.match(one, /with `mcp__mempalace__palace_query`, passing a PQL `query` such as `FIND "terms" IN my_project LIMIT 5`/)
+  assert.ok(one.indexOf('IN my_project') < one.indexOf('IN *'))
+  assert.match(one, /`IN \*`, which is every wing, only when that has no answer or the question is about more than this project/)
+
+  const several = await promptFor('shop_site, Billing Service')
+  assert.match(several, /^Your stored memory for the wings `shop_site` and `Billing Service`/m)
+  assert.match(several, /`FIND "terms" IN shop_site LIMIT 5` and `FIND "terms" IN "Billing Service" LIMIT 5`/)
+})
+
+test('in a folder of no project the agent has to name a wing', async () => {
+  const prompt = await promptFor('none')
+  assert.match(prompt, /^Your stored memory, returned verbatim/m)
+  assert.match(prompt, /`FIND "terms" IN <wing> LIMIT 5`.*`WINGS`/)
+  assert.doesNotMatch(prompt, /none/)
+})
+
+test('memory that is not said to be of the project stays out of the prompt', async () => {
+  // Without a wing an older CLI shows the whole palace.
+  const host = createHost({ reply: wakeUp(WAKEUP, { stderr: '' }) })
+  recall.apply(host.ctx, {})
+  const { agent, assemble } = createAgent()
+  host.emit('agent/session-start', { agent, source: 'startup' })
+  assert.equal(render(await assemble()), '')
+  assert.match(host.warnings[0], /did not say which wings.*Update MemPalace/)
 })
 
 test('pointed at the full server, the memory section gives plain wing guidance instead of PQL', async () => {
@@ -125,8 +160,13 @@ test('pointed at the full server, the memory section gives plain wing guidance i
   host.emit('agent/session-start', { agent, source: 'startup' })
 
   const prompt = render(await assemble())
-  assert.match(prompt, /`mcp__mempalace__mempalace_search` \(with `wing: "\*"` to search every wing\)/)
+  assert.match(prompt, /`mcp__mempalace__mempalace_search` with `wing: "my_project"`/)
+  assert.match(prompt, /`wing: "\*"`, which is every wing, only when/)
   assert.doesNotMatch(prompt, /FIND/)
+
+  const full = { searchTool: 'mcp__mempalace__mempalace_search' }
+  assert.match(await promptFor('shop_site, feat_x', full), /with `wing: "shop_site"` and `wing: "feat_x"`/)
+  assert.match(await promptFor('none', full), /with a `wing`.*`mempalace_list_wings`/)
 })
 
 test('later assemblies serve the cached memory without another read', async () => {
@@ -235,7 +275,7 @@ test('a hung CLI is cut off at the timeout', async () => {
 
 test('the spawn spec is fully explicit, and Python is told to speak UTF-8', async () => {
   const host = createHost({ reply: wakeUp(WAKEUP) })
-  recall.apply(host.ctx, { command: 'python', commandArgs: ['-m', 'mempalace'], env: { MEMPALACE_PALACE_PATH: '/p' } })
+  recall.apply(host.ctx, { command: 'python', commandArgs: ['-m', 'mempalace'], env: { MEMPALACE_PALACE_PATH: '/p', MEMPALACE_SEARCH_SCOPE: 'all' } })
   const workspace = await mkdtemp(path.join(tmpdir(), 'mempalace-dsh-'))
   const cwd = path.join(workspace, 'My-Project')
   await mkdir(cwd)
@@ -245,12 +285,19 @@ test('the spawn spec is fully explicit, and Python is told to speak UTF-8', asyn
     await assemble()
 
     const [spec] = host.spawns
-    assert.deepEqual(spec.argv, ['/usr/local/bin/python', '-m', 'mempalace', 'wake-up', '--wing', 'my_project'])
+    assert.deepEqual(spec.argv, ['/usr/local/bin/python', '-m', 'mempalace', 'wake-up'])
     assert.equal(spec.cwd, cwd)
     assert.deepEqual(spec.stdio, { stdin: 'ignore', stdout: { maxBytes: 1048576 }, stderr: { maxBytes: 65536 } })
     assert.equal(spec.graceMs, 2000)
     assert.ok(spec.signal instanceof AbortSignal)
-    assert.deepEqual(spec.env, { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', MEMPALACE_PALACE_PATH: '/p' })
+    // The harness may itself run in another project. `all` is for searches: only `wing` widens a prompt.
+    assert.deepEqual(spec.env, {
+      PYTHONIOENCODING: 'utf-8',
+      PYTHONUTF8: '1',
+      CLAUDE_PROJECT_DIR: cwd,
+      MEMPALACE_SEARCH_SCOPE: 'project',
+      MEMPALACE_PALACE_PATH: '/p',
+    })
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }
@@ -259,21 +306,34 @@ test('the spawn spec is fully explicit, and Python is told to speak UTF-8', asyn
 test('a workspace that no longer exists still gets memory, read from the home directory', async () => {
   const host = createHost({ reply: wakeUp(WAKEUP) })
   recall.apply(host.ctx, {})
-  const { agent, assemble } = createAgent({ cwd: path.join(tmpdir(), 'mempalace-dsh-gone', 'Moved-Project') })
+  const cwd = path.join(tmpdir(), 'mempalace-dsh-gone', 'Moved-Project')
+  const { agent, assemble } = createAgent({ cwd })
   host.emit('agent/session-start', { agent, source: 'startup' })
 
   assert.match(render(await assemble()), /I am Atlas/)
   assert.equal(host.spawns[0].cwd, homedir())
-  assert.deepEqual(host.spawns[0].argv.slice(1), ['wake-up', '--wing', 'moved_project'])
+  assert.deepEqual(host.spawns[0].argv.slice(1), ['wake-up'])
+  assert.equal(host.spawns[0].env.CLAUDE_PROJECT_DIR, cwd)
 })
 
 test('a configured wing wins over the workspace', async () => {
-  const host = createHost({ reply: wakeUp(WAKEUP) })
+  const host = createHost({ reply: wakeUp(WAKEUP, { stderr: '' }) })
   recall.apply(host.ctx, { wing: 'people' })
   const { agent, assemble } = createAgent()
   host.emit('agent/session-start', { agent, source: 'startup' })
-  await assemble()
+  assert.match(render(await assemble()), /IN people LIMIT 5/)
   assert.deepEqual(host.spawns[0].argv.slice(1), ['wake-up', '--wing', 'people'])
+})
+
+test('every wing as the configured one is no wing to search first', async () => {
+  const host = createHost({ reply: wakeUp(WAKEUP, { stderr: '' }) })
+  recall.apply(host.ctx, { wing: '*' })
+  const { agent, assemble } = createAgent()
+  host.emit('agent/session-start', { agent, source: 'startup' })
+  const prompt = render(await assemble())
+  assert.match(prompt, /^Your stored memory, returned verbatim/m)
+  assert.match(prompt, /`FIND "terms" IN <wing> LIMIT 5`/)
+  assert.deepEqual(host.spawns[0].argv.slice(1), ['wake-up', '--wing', '*'])
 })
 
 test('unloading the plugin removes the section from live agents', async () => {
@@ -341,24 +401,4 @@ test('unloading the plugin cancels a wake-up still running, without warning abou
   await host.unload()
   assert.ok(Date.now() - started < 2000, 'unload did not wait for the CLI timeout')
   assert.equal(host.warnings.length, 0)
-})
-
-test('the project wing follows the miner: mempalace.yaml, then the normalised directory name', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'mempalace-dsh-'))
-  try {
-    const bare = path.join(root, 'Claude Code-Plugin')
-    const configured = path.join(root, 'configured')
-    const legacy = path.join(root, 'legacy')
-    for (const dir of [bare, configured, legacy]) await mkdir(dir)
-    await writeFile(path.join(configured, 'mempalace.yaml'), 'wing: "research" # pinned\nrooms:\n  - name: general\n')
-    await writeFile(path.join(legacy, 'mempal.yaml'), "wing: 'old_name'\n")
-
-    assert.equal(await projectWing(bare), 'claude_code_plugin')
-    assert.equal(await projectWing(configured), 'research')
-    assert.equal(await projectWing(legacy), 'old_name')
-    assert.equal(await projectWing(''), undefined)
-    assert.equal(yamlWing('rooms:\n  - wing: nested\n'), undefined)
-  } finally {
-    await rm(root, { recursive: true, force: true })
-  }
 })

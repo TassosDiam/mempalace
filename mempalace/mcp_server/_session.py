@@ -798,7 +798,7 @@ def _sanitize_optional_name(value: str = None, field_name: str = "name") -> str:
 
 def _sanitize_wing_filter(value: str = None, field_name: str = "wing") -> str:
     """Validate an optional wing filter. ``*`` is every wing, as no wing is, and a leading ``=``
-    leaves out the wing all projects share (see ``wing_aliases``)."""
+    leaves out those all projects share (see ``wing_aliases``)."""
     value = (value or "").strip()
     if value in ("", "*"):
         return None

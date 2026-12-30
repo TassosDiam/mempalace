@@ -110,14 +110,23 @@ def _search_one_wing(args, palace_path):
 
 
 def cmd_wakeup(args):
-    """Show L0 (identity) + L1 (essential story) — the wake-up context."""
+    """Show L0 (identity) + L1 (essential story) — the wake-up context.
+
+    Without ``--wing`` it says beside the text whose wings these are; the DSH plugin goes by it.
+    """
     from ..layers import MemoryStack
-    from ..session_wings import wing_here
+    from ..session_wings import SessionWings, wing_here
 
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
     stack = MemoryStack(palace_path=palace_path)
 
-    text = stack.wake_up(wing=wing_here(args.wing))
+    wing = wing_here(args.wing)
+    text = stack.wake_up(wing=wing)
+    if isinstance(wing, SessionWings):
+        shown = ", ".join(_shown_as("wing", name) for name in wing.names) or "none"
+        print(
+            f"Wings of this folder's project: {shown}. --wing '*' is every wing.", file=sys.stderr
+        )
     tokens = len(text) // 4
     print(f"Wake-up text (~{tokens} tokens):")
     print("=" * 50)

@@ -26,7 +26,7 @@ Keep this module import-light: hooks import it on their startup budget.
 
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Optional
 
 DIRNAME = ".mempalace"
@@ -79,6 +79,11 @@ def home_as_tilde(text) -> str:
             whole = rf"(?<![\w.~-]){re.escape(folder)}(?![\w-]|\.\w)"
             text = re.sub(whole, "~", text, flags=re.IGNORECASE if os.name == "nt" else 0)
     return text
+
+
+def is_full_path(text: str) -> bool:
+    """Whether ``text`` is an absolute path, on this system or on another one: a palace can be moved."""
+    return PurePosixPath(text).is_absolute() or PureWindowsPath(text).is_absolute()
 
 
 def default_palace_path() -> str:

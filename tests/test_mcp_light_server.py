@@ -658,6 +658,17 @@ class TestFuzzyWing:
         )
         assert mcp_light_server._resolve_fuzzy_wing("auth") == "project_auth"
 
+    def test_the_handlers_match_what_is_read_and_not_what_is_written(self, monkeypatch):
+        wings = {"wings": {"project_auth": 2}}
+        monkeypatch.setattr(mcp_server, "tool_list_wings", lambda: wings)
+        called = []
+        monkeypatch.setattr(
+            mcp_light_server, "_call_handler_safe", lambda _, given: called.append(given) or {}
+        )
+        mcp_light_server.tool_palace_query("DRAWERS IN auth")
+        mcp_light_server.tool_palace_exec('ADD IN auth/r "words"')
+        assert [given["wing"] for given in called] == ["project_auth", "auth"]
+
     def test_ambiguous_suffix_left_unchanged(self, monkeypatch):
         monkeypatch.setattr(
             mcp_server,
@@ -758,7 +769,7 @@ class TestHubDispatch:
         payload = json.loads(res["result"]["content"][0]["text"])
         assert payload == {"taxonomy": {"backend": {"auth": 2}}}
 
-    def test_exec_add_resolves_unique_suffix_wing_before_forward(self, monkeypatch, config, kg):
+    def test_exec_add_forwards_the_wing_it_names(self, monkeypatch, config, kg):
         _patch_light_server(monkeypatch, config, kg)
         monkeypatch.setattr(
             mcp_server,
@@ -788,7 +799,7 @@ class TestHubDispatch:
         }
         mcp_light_server.dispatch_light_stdio_request(req)
         assert captured["name"] == "mempalace_add_drawer"
-        assert captured["arguments"]["wing"] == "project_auth"
+        assert captured["arguments"]["wing"] == "auth"
         assert captured["arguments"]["room"] == "room"
 
     def test_read_only_blocks_exec_before_hub_forward(self, monkeypatch, config, kg):

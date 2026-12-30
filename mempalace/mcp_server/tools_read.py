@@ -734,9 +734,11 @@ def tool_search(
         dist = max_distance
 
     if source_of_drawer:
-        source_file, error = _source_of_drawer(source_of_drawer, source_file)
+        source_file, its_wing, error = _source_of_drawer(source_of_drawer, source_file)
         if error:
             return error
+        # In a list a name is matched as it is, not in the spellings that other tools gave it.
+        wing = wing or (its_wing and [its_wing])
 
     # Ensure the vector-disabled probe has been run via the safe
     # sqlite/pickle path before we touch chromadb. Calling _get_client()
@@ -790,6 +792,8 @@ def tool_search(
         # As it was asked: the path that it stands for is not shown.
         result["filters"].pop("source_file", None)
         result["filters"]["source_of_drawer"] = source_of_drawer
+        if isinstance(wing, list):
+            result["filters"]["wing"] = wing[0]
     if _vector_disabled:
         result["vector_disabled"] = True
         result["vector_disabled_reason"] = _vector_disabled_reason

@@ -142,6 +142,9 @@ export function render(assembly) {
     .join('\n\n')
 }
 
+/** What `mempalace wake-up` says on stderr of the wings it read. */
+export const wingsLine = (wings) => `Wings of this folder's project: ${wings}. --wing '*' is every wing.\n`
+
 export const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** Wait until `check()` is true; a slow machine only makes this take longer, never fail early. */

@@ -19,6 +19,7 @@ Public:
     refusal(request) -> dict | None
     refuse_tool(req_id, name) -> dict | None
     scoped(request, send) -> dict | None
+    of_this_session(wing) -> bool
 """
 
 from __future__ import annotations
@@ -157,6 +158,11 @@ def _with_full_path(request) -> tuple:
         return _with(request, arguments), None
     refused = {"success": False, "error": why, "error_class": "PermissionError"}
     return None, _result(request, [_block(refused)], True)
+
+
+def of_this_session(wing: str) -> bool:
+    """Whether a wing is one of those of the project this session is in, in any spelling."""
+    return _SCOPE.wings.holds(wing)
 
 
 def scoped(request, send: Callable[[dict], Optional[dict]]) -> Optional[dict]:

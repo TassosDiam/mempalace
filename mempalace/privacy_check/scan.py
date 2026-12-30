@@ -323,7 +323,8 @@ class _Scan:
     def known_ids(self, rows: List[List[int]], series: List[List[judge.Drawer]]) -> Dict[str, Any]:
         """What to delete for a value that leaked: the drawers that hold it, the drawers whose
         earlier text does, and for text that a new mine replaced the file it came from, by a drawer
-        of it or by its path when none is left."""
+        of it or by its path when none is left. A label in place of a path is given as it is: by a
+        drawer it would be only what that drawer's wing has now."""
         holding: Dict[str, None] = {}
         of_file: Dict[str, str] = {}
         live: Set[str] = set()
@@ -334,7 +335,9 @@ class _Scan:
             for row in store.rows:
                 live.add(row.id)
                 source = (row.value[1] or {}).get("source_file")
-                if source and not judge.is_bookkeeping(row.value[1], row.id):
+                if judge.is_bookkeeping(row.value[1], row.id):
+                    continue
+                if isinstance(source, str) and paths.is_full_path(source):
                     of_file.setdefault(source, row.id)
         for drawers in series:
             holding.update(dict.fromkeys(self.cut_known(drawers)))

@@ -210,15 +210,20 @@ def _logical_drawer_record(col, drawer_id: str):
 
 
 def _source_of_drawer(drawer_id: str, source_file=None):
-    """``(source, None)`` with the stored source of a drawer, or ``(None, error)``.
+    """``(source, wing, None)`` with the stored source of a drawer, or ``(None, None, error)``.
 
     ``source_file`` is what the caller gave beside it: one of the two names a
     file, not both. A drawer filed by hand has an empty source and a diary
     entry has none. As a filter that would match every such drawer, in every
     wing, so it is an error and never a source.
+
+    ``wing`` is None for a path, which is one file wherever its drawers are.
+    Who files by hand can give any label for a source, and drawers of other
+    projects can have the same one, so a label comes with the drawer's own
+    wing, and means those that have it there.
     """
     if isinstance(source_file, str) and source_file.strip():
-        return None, {"error": "Give source_file or source_of_drawer, not both"}
+        return None, None, {"error": "Give source_file or source_of_drawer, not both"}
     record = _sqlite_logical_drawer_record(drawer_id)
     if record is None:
         # Opening an index that is out of step can crash the process.
@@ -226,16 +231,18 @@ def _source_of_drawer(drawer_id: str, source_file=None):
         if not _vector_disabled:
             col = _get_collection()
             if not col:
-                return None, _collection_error_or_no_palace()
+                return None, None, _collection_error_or_no_palace()
             record = _collection_logical_drawer_record(col, drawer_id)
     if record is None:
-        return None, {"error": f"Drawer not found: {drawer_id}"}
-    source = record["metadata"].get("source_file")
-    if not isinstance(source, str) or not source.strip():
-        return None, {
-            "error": f"Drawer {drawer_id} has no source file: it was filed by hand or as a diary entry"
-        }
-    return source, None
+        return None, None, {"error": f"Drawer not found: {drawer_id}"}
+    source, wing = (record["metadata"].get(key) for key in ("source_file", "wing"))
+    if isinstance(source, str) and source.strip():
+        if paths.is_full_path(source):
+            return source, None, None
+        if isinstance(wing, str) and wing:
+            return source, wing, None
+    error = f"Drawer {drawer_id} has no source file: it was filed by hand or as a diary entry"
+    return None, None, {"error": error}
 
 
 def _bulk_drawer_records(col, drawer_ids):
@@ -1117,10 +1124,11 @@ def _return_freed_heap_to_os() -> None:
         pass
 
 
-def _delete_sign(source_file: str, match_count: int) -> str:
-    """What a dry run gives and the delete takes back: this file, with this many drawers."""
-    shown = f"{match_count} {source_file}".encode("utf-8", "surrogatepass")
-    return hashlib.sha256(shown).hexdigest()[:16]
+def _delete_sign(source_file: str, match_count: int, wing: Optional[str] = None) -> str:
+    """What a dry run gives and the delete takes back: this file, or this label in ``wing``, with
+    this many drawers."""
+    shown = f"{match_count} {source_file}" + (f"\0{wing}" if wing else "")
+    return hashlib.sha256(shown.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 def tool_delete_by_source(
@@ -1156,15 +1164,20 @@ def tool_delete_by_source(
     delete also needs the ``confirm`` value of a dry run, and is refused when
     the drawer's file or the number of its drawers is no longer the same. The
     answer and the write-ahead log hold the drawer id in place of the path.
+    When its source is a label and not a path, only the drawers of its own
+    wing go (see :func:`_source_of_drawer`).
     """
     global _metadata_cache
     source_of_drawer = (source_of_drawer or "").strip()
+    its_wing = None  # of a drawer whose source is a label
     if source_of_drawer:
-        source_file, error = _source_of_drawer(source_of_drawer, source_file)
+        source_file, its_wing, error = _source_of_drawer(source_of_drawer, source_file)
         if error:
             return {"success": False, **error}
         named = {"source_of_drawer": source_of_drawer}
         shown = {**named, "source_file": Path(source_file).name}
+        if its_wing:
+            shown["wing"] = its_wing
     else:
         if not isinstance(source_file, str) or not source_file.strip():
             return {"success": False, "error": "source_file must be a non-empty string"}
@@ -1179,14 +1192,22 @@ def tool_delete_by_source(
         return _collection_error_or_no_palace()
 
     where = {"source_file": source_file}
+    # What else goes: all there is of a file, but of a label only what these drawers have.
+    ids, of_file = [], source_file
     try:
         # Paginated to survive palaces larger than the 10k get() truncation.
-        metas = _fetch_all_metadata(col, where=where)
+        if its_wing:
+            where, of_file = {"$and": [where, {"wing": its_wing}]}, None
+            ids, _, metas = _fetch_drawer_rows(col, where=where, include=["metadatas"])
+            # The earlier text of a drawer in chunks is under the id of the whole.
+            ids += {meta[key] for meta in metas for key in _PARENT_ID_KEYS if meta.get(key)}
+        else:
+            metas = _fetch_all_metadata(col, where=where)
     except Exception as e:
         return {"success": False, "error": str(e)}
 
     match_count = len(metas)
-    sign = _delete_sign(source_file, match_count)
+    sign = _delete_sign(source_file, match_count, its_wing)
     if not dry_run:
         confirm = (confirm or "").strip()
         if not confirm and "source_of_drawer" in named:
@@ -1241,15 +1262,20 @@ def tool_delete_by_source(
             if match_count
             else "No drawers match this source_file."
         )
+        if its_wing:
+            hint += (
+                f" The source of this drawer is a label and not a file, so only its wing, {its_wing}, "
+                "is looked in."
+            )
         if by_class["preserve"]:
             hint += (
                 f" {by_class['preserve']} of them are conversation, diary or manual "
                 "memory, not an index of the file; a re-mine will not bring them back."
             )
-        from ..revisions import count_source_revisions
+        from ..revisions import count_drawer_revisions
 
         try:
-            revision_match_count = count_source_revisions(_config.palace_path, source_file)
+            revision_match_count = count_drawer_revisions(_config.palace_path, ids, of_file)
         except OSError:
             revision_match_count = None
         if revision_match_count:
@@ -1275,7 +1301,7 @@ def tool_delete_by_source(
         # Idempotent: deleting an absent source is a no-op, not an error. Its
         # journaled earlier text can outlive its drawers (deleting one drawer
         # keeps the re-mine history of its slot), so it still goes here.
-        purged = drawers_removed(_config.palace_path, revision_source=source_file)
+        purged = drawers_removed(_config.palace_path, revision_ids=ids, revision_source=of_file)
         return {
             "success": True,
             "dry_run": False,
@@ -1293,9 +1319,11 @@ def tool_delete_by_source(
         _invalidate_overview_caches()
         purged = drawers_removed(
             _config.palace_path,
-            aaak_source=source_file,
+            aaak_ids=ids,
+            aaak_source=of_file,
             closet_sources=[source_file],
-            revision_source=source_file,
+            revision_ids=ids,
+            revision_source=of_file,
         )
         closets_deleted = purged.pop("closets_deleted")
         logger.info(

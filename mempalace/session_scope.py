@@ -83,7 +83,7 @@ class Scope:
     """Where one session looks."""
 
     def __init__(self, wings: SessionWings):
-        self._wings = wings
+        self.wings = wings
         # Whether a drawer of the project was ever seen. It is asked for only when it matters.
         self._stored = False
         # What the last look at the wings of the palace gave: their names and what to say of the
@@ -121,7 +121,7 @@ class Scope:
         ):
             return send(request if rest == arguments else _with(request, rest))
 
-        names, filters = self._wings.names, self._wings.filters()
+        names, filters = self.wings.names, self.wings.filters()
         in_project = self._in_project(request, send)
         if not in_project:
             agent = arguments.get("agent_name")
@@ -154,9 +154,9 @@ class Scope:
 
     def _in_project(self, request, send) -> bool:
         """Whether the session is in a project: something marks its folder, or a wing has its name."""
-        if not self._wings.names:
+        if not self.wings.names:
             return False
-        return self._wings.known or self._stored or self._look(request, send)
+        return self.wings.known or self._stored or self._look(request, send)
 
     def _has_drawers(self, request, found, send) -> bool:
         self._stored = self._stored or _any(found)
@@ -172,7 +172,7 @@ class Scope:
         if not isinstance(wings, dict) or listing.get("error"):
             self._unlisted = response
             return False
-        self._stored = any(map(self._wings.holds, wings))
+        self._stored = any(map(self.wings.holds, wings))
         names = sorted(wings, key=lambda w: (-_number(wings[w]), w))
         rest = len(names) - _NAMED
         more = f" {rest} more wings are in mempalace_list_wings." if rest > 0 else ""
@@ -180,12 +180,12 @@ class Scope:
         return self._stored
 
     def _ask_for_a_wing(self, request, key, send):
-        if not self._wings.names:
+        if not self.wings.names:
             self._look(request, send)
         if self._listed is None:
             return self._unlisted
         wings, more = self._listed
-        where = ", ".join(self._wings.names)
+        where = ", ".join(self.wings.names)
         where = f"has nothing stored ({where})" if where else "is in no project"
         error = (
             f"This session {where} and {key} is missing, so nothing was searched. Name a wing, "
@@ -204,7 +204,7 @@ class Scope:
             and _blank(diary)
             and self._in_project(request, send)
         ):
-            diary = {**diary, "wing": self._wings.names[0]}
+            diary = {**diary, "wing": self.wings.names[0]}
             arguments = diary if name == _DIARY_WRITE else {**arguments, "diary": diary}
             request = _with(request, arguments)
         response = send(request)
@@ -212,7 +212,7 @@ class Scope:
         if not isinstance(result, dict):
             return response
         said, notes = {}, []
-        outside = [w for w in _filed(name, result, diary) if not self._wings.holds(w)]
+        outside = [w for w in _filed(name, result, diary) if not self.wings.holds(w)]
         if outside and self._in_project(request, send):
             said["outside_this_project"] = list(dict.fromkeys(outside))
             notes.append('A search with no wing does not look there; name the wing, or wing="*".')
@@ -236,7 +236,7 @@ class Scope:
             matches = group.get("matches") if isinstance(group, dict) else None
             for match in matches if isinstance(matches, list) else ():
                 if isinstance(match, dict) and "content" in match:
-                    if not self._wings.holds(match.get("wing")):
+                    if not self.wings.holds(match.get("wing")):
                         del match["content"]
                         cut = True
         return cut
@@ -293,7 +293,7 @@ class _Calls:
             if old_hub:
                 error = (
                     f"The hub is older than this server and cannot search the wing {name} without "
-                    f"wing_{name}, which every project shares, so nothing was searched. Update "
+                    "another that every project shares, so nothing was searched. Update "
                     f'MemPalace where the hub runs and restart the hub, or name wing="{name}" to '
                     "search both."
                 )

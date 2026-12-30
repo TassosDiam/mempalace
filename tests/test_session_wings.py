@@ -211,6 +211,32 @@ def test_a_folder_with_the_name_of_a_shared_wing_does_not_open_it(home, shared):
     assert shared in wing_aliases(name, stored)
 
 
+@pytest.mark.parametrize("shared", sorted(w for w in SHARED_WINGS if "_" in w[len("wing_") :]))
+@pytest.mark.parametrize("between", [".", "+", "'"])
+def test_nor_does_one_that_an_older_hook_wrote_that_way(home, shared, between):
+    """The hooks of Cursor made an underscore of any other sign, so its old name is the shared one."""
+    name = shared[len("wing_") :].replace("_", between)
+    folder = home / "own" / name.title()
+    folder.mkdir(parents=True)
+    found = session_wings.of_folder(str(folder))
+    (own,) = found.names
+    assert shared in wing_aliases(own) and not found.holds(shared)
+    assert not SHARED_WINGS & set(wing_aliases(found, SHARED_WINGS | {shared.replace("_", "-")}))
+    assert found.holds(own)
+
+
+@pytest.mark.parametrize("shared", sorted(SHARED_WINGS))
+def test_nor_does_the_home_folder_of_a_user_with_that_name(tmp_path, monkeypatch, shared):
+    """In a container it often has the name of an agent. A diary of the home folder was once filed
+    under the name of the user."""
+    home = tmp_path / shared[len("wing_") :]
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    found = session_wings.of_folder(str(home), True)
+    assert len(found.names) == 2 and not found.holds(shared)
+    assert all(map(found.holds, found.names))
+
+
 def test_neither_does_a_yaml_that_names_one(home):
     project = home / "work" / "Shop-Site"
     (project / "mempalace.yaml").write_text(YAML.format("wing_api"))
