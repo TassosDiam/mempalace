@@ -196,9 +196,11 @@ class BaseSourceAdapter(ABC):
     def egress_targets(cls) -> Optional[Iterable[str]]:
         """The servers that an adapter of another package connects to, as it is configured now.
 
-        The same as ``BaseBackend.egress_targets``: with ``egress_policy`` set to ``local-only``
-        or ``deny`` each of them has to be allowed, and an adapter that does not say (``None``)
-        is not used. An empty answer says that it opens no connection.
+        The same as ``BaseBackend.egress_targets``: the network settings of the user have to
+        allow each of them, or the adapter itself by its name, ``source:<name>`` in
+        ``egress_hosts``. An adapter that does not say (``None``) needs the latter, and is not
+        used with ``egress_policy`` set to ``local-only`` or ``deny``. An empty answer says that
+        it opens no connection.
         """
         return None
 

@@ -212,7 +212,14 @@ def _http_request(
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode(), headers=req_headers, method="POST"
     )
-    with urllib.request.urlopen(req, timeout=remaining) as resp:
+
+    # The headers of the config hold the token, and urllib would take them along to the address
+    # of a redirect. Without a handler for one it is an error, and the hook fails open.
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    with urllib.request.build_opener(NoRedirect).open(req, timeout=remaining) as resp:
         body = resp.read().decode("utf-8", "replace")
         resp_session = resp.headers.get("mcp-session-id")
         content_type = resp.headers.get("Content-Type", "")

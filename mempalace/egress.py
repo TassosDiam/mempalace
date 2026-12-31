@@ -31,6 +31,11 @@ Two settings in ``config.json``:
   that opens the connection. Without a port it covers each port. Only an ``http://`` entry allows
   what is not encrypted. An entry that cannot be read is left out, with a warning.
 
+In ``ask`` the list is the consent for an external host: text to embed and the palace itself go to
+one only when it is listed (:func:`admit_content`). A command with an LLM asks at each run instead.
+At every level a key or token goes to another machine only encrypted, unless an ``http://`` entry
+names it (:func:`admit_credential`).
+
 Both are read again when the file changes. Keep this module light: hooks import it.
 """
 
@@ -43,6 +48,7 @@ import re
 import socket
 import sys
 import threading
+import time
 from typing import Any, List, NamedTuple, Optional, Tuple
 from urllib.parse import urlsplit
 
@@ -305,7 +311,8 @@ class Destination(NamedTuple):
     where: str
     # Those a connection may go to; none for an external host, which can be behind a proxy.
     addresses: Tuple[str, ...] = ()
-    name: str = ""  # the name that was looked up, or would have been
+    # The name that was looked up, or would have been; of an external host only one with no answer.
+    name: str = ""
     mixed: bool = False  # the name has external addresses too, which are not in ``addresses``
 
 
@@ -318,6 +325,8 @@ _PORTS = {"http": 80, "https": 443, "postgresql": 5432, "tcp": 19530}
 _this_thread = threading.local()  # ``looks_up`` while the gate itself asks the resolver
 _names: dict = {}  # the verdict on each name that was judged inside the network
 _moved: set = set()  # those of them that did not answer at their addresses
+_outside: dict = {}  # the verdict on each listed name that is external, and until when it holds
+_OUTSIDE_FOR_S = 30.0  # one request asks for the verdict several times
 
 
 def _read(url: Optional[str]) -> Tuple[str, str, int]:
@@ -365,14 +374,17 @@ def judge(url: Optional[str]) -> Destination:
         return Destination(EXTERNAL)
     if policy().level == DENY:
         return Destination(EXTERNAL, name=host)
-    return _judge_name(host, short) or Destination(EXTERNAL)
+    return _judge_name(host, short)
 
 
-def _judge_name(host: str, short: bool) -> Optional[Destination]:
+def _judge_name(host: str, short: bool) -> Destination:
     with _lock:
         known = _names.get(host)
         if known is not None and host not in _moved:
             return known
+        until, outside = _outside.get(host, (0.0, None))
+        if known is None and time.monotonic() < until:
+            return outside
     found = _look_up(host)
     inside = tuple(address for address in found if _where(address) != EXTERNAL)
     if inside and (short or len(inside) == len(found)):
@@ -382,6 +394,11 @@ def _judge_name(host: str, short: bool) -> Optional[Destination]:
         with _lock:
             _names[host] = known
             _moved.discard(host)
+    if known is None:
+        known = Destination(EXTERNAL, name="" if found else host)
+        if not short:
+            with _lock:
+                _outside[host] = time.monotonic() + _OUTSIDE_FOR_S, known
     return known
 
 
@@ -489,7 +506,7 @@ def admit(url: Optional[str], what: str, *, pinned: bool = True) -> Destination:
     now, destination = policy(), judge(url)
     if now.level == ASK:
         return destination
-    where = destination.where if pinned or not destination.mixed else EXTERNAL
+    where = _reached(destination, pinned)
     if where == THIS_MACHINE or (now.level == LOCAL_ONLY and where == PRIVATE_NETWORK):
         _admitted.update(map(plain, destination.addresses))
         if destination.name and not pinned:
@@ -501,11 +518,141 @@ def admit(url: Optional[str], what: str, *, pinned: bool = True) -> Destination:
         remedy = '"local-only" allows the private network. For this machine, write 127.0.0.1.'
     elif destination.name and now.level == DENY:
         where, remedy = "a name", "Names are not looked up at this level: write the address."
+    elif _not_found(destination):
+        where, remedy = _NOT_FOUND
     else:
         where, remedy = "external host", 'Only "ask" allows an external host.'
         if now.level == LOCAL_ONLY and _is_full_name(url):
             remedy += " If all its addresses are private, list it in egress_hosts."
     raise _refused(f"{what} to {url_origin(url)} ({where}, ", remedy, now)
+
+
+def _reached(destination: Destination, pinned: bool) -> str:
+    """Where a connection can end that goes to the judged addresses, or else to any of the name."""
+    return destination.where if pinned or not destination.mixed else EXTERNAL
+
+
+_NOT_FOUND = "a name that was not found", "Check the name, and that its machine is on."
+
+
+def _not_found(destination: Destination) -> bool:
+    return destination.where == EXTERNAL and bool(destination.name)
+
+
+def admit_content(
+    url: Optional[str],
+    what: str,
+    *,
+    pinned: bool = True,
+    tls: bool = False,
+    accepted: bool = False,
+) -> Destination:
+    """:func:`admit` for ``what`` that is text of the user, or a palace.
+
+    An external host gets it only when ``egress_hosts`` names it, and with an ``http://`` entry
+    when it is not encrypted. ``tls`` is for a caller that encrypts though the scheme does not
+    say so. ``accepted`` is for a command that asks the user about the host at each run: then the
+    list is needed only for what is not encrypted."""
+    destination = admit(url, what, pinned=pinned)
+    if _reached(destination, pinned) != EXTERNAL:
+        return destination
+    encrypted = tls or _is_encrypted(url)
+    if listed(url, unencrypted=not encrypted) or (accepted and encrypted):
+        return destination
+    if _not_found(destination):
+        why, remedy = _NOT_FOUND
+    else:
+        why = (
+            f'external host, egress_policy "{ASK}"' if encrypted else "external host, not encrypted"
+        )
+        remedy = entry_to_write(url, encrypted)
+    raise for_the_user_to_allow(what, url, why, remedy)
+
+
+def admit_credential(url: Optional[str], what: str) -> None:
+    """Raise :class:`EgressRefused` when ``what``, a key, would travel to another machine without
+    encryption and no ``http://`` entry of ``egress_hosts`` allows it, at every level. Asked
+    beside :func:`admit` or :func:`admit_content`, which judge the host."""
+    if _is_encrypted(url) or listed(url, unencrypted=True):
+        return
+    where = judge(url).where
+    if where == THIS_MACHINE:
+        return
+    where = "external host" if where == EXTERNAL else where
+    raise for_the_user_to_allow(
+        what, url, f"{where}, not encrypted", entry_to_write(url, encrypted=False)
+    )
+
+
+def _is_encrypted(url: Optional[str]) -> bool:
+    return (url or "").lower().startswith("https://")
+
+
+def for_the_user_to_allow(what: str, url: Optional[str], why: str, remedy: str) -> EgressRefused:
+    """The refusal of ``what`` that an entry in ``egress_hosts`` would allow, unless no connection
+    can be made to ``url`` at all."""
+    from ._net import url_origin
+
+    to = f"{what} to {url_origin(url)}"
+    try:
+        _read(url)
+    except ValueError as exc:
+        said = str(exc)
+        return EgressRefused(f"{to} (not a usable address)", f"{said[0].upper()}{said[1:]}.")
+    return EgressRefused(f"{to} ({why}: only the user can allow it)", remedy)
+
+
+def entry_to_write(url: Optional[str], encrypted: bool = True) -> str:
+    """How the user allows ``url`` in ``egress_hosts``, for the remedy of a refusal."""
+    try:
+        scheme, host, _port = _read(url)
+    except ValueError:
+        return ""
+    host, port = _written(host), urlsplit(url or "").port
+    entry = (f"[{host}]" if ":" in host else host) + ("" if port is None else f":{port}")
+    if encrypted:
+        return to_allow(entry)
+    there = _there()
+    allow = "Use https, or" if scheme in _WEB else "To allow it,"
+    if _is_full_name(url) and not listed(url):
+        # Then it is an external host only for want of the entry.
+        allow = f'If all its addresses are private, add "{entry}" {there}. If not, ' + (
+            "use https, or" if scheme in _WEB else ""
+        )
+    return f'{allow.rstrip()} add "http://{entry}" {there}: then it travels unencrypted.'
+
+
+def to_allow(entry: str) -> str:
+    """The remedy that says to write ``entry``."""
+    return f'To allow it, add "{entry}" {_there()}.'
+
+
+def _there() -> str:
+    return f"to egress_hosts in {home_as_tilde(config_signature()[0])}"
+
+
+def same_server(url: Optional[str], other: Optional[str]) -> bool:
+    """Whether both name one server: scheme, host and port."""
+    try:
+        (scheme, host, port), (scheme_2, host_2, port_2) = _read(url), _read(other)
+        return (scheme, _written(host), port) == (scheme_2, _written(host_2), port_2)
+    except ValueError:
+        return False
+
+
+def names_a_server(url: Optional[str]) -> bool:
+    """Whether a connection can be made to ``url``: no path of a file, and nothing unreadable."""
+    try:
+        return bool(_read(url))
+    except ValueError:
+        return False
+
+
+def stays_here(connection: socket.socket) -> bool:
+    """Whether an open connection goes to this machine, also at its address on a network: only
+    then is the address at both ends the same."""
+    other = plain(connection.getpeername()[0])
+    return _where(other) == THIS_MACHINE or other == plain(connection.getsockname()[0])
 
 
 def _is_full_name(url: Optional[str]) -> bool:

@@ -58,7 +58,7 @@ def test_post_json_success():
     mock_resp.__enter__.return_value = mock_resp
     mock_resp.__exit__.return_value = False
     with patch("mempalace.llm_client.urlopen", return_value=mock_resp):
-        result = post_json("http://x/y", {"a": 1}, {}, timeout=5)
+        result = post_json("http://127.0.0.1/y", {"a": 1}, {}, timeout=5)
     assert result == {"ok": True}
 
 
@@ -66,10 +66,10 @@ def test_post_json_http_error_wraps_as_llm_error():
     import io
     from urllib.error import HTTPError
 
-    err = HTTPError("http://x", 404, "Not Found", {}, io.BytesIO(b"model missing"))
+    err = HTTPError("http://127.0.0.1", 404, "Not Found", {}, io.BytesIO(b"model missing"))
     with patch("mempalace.llm_client.urlopen", side_effect=err):
         with pytest.raises(LLMError, match="HTTP 404"):
-            post_json("http://x", {}, {}, timeout=5)
+            post_json("http://127.0.0.1", {}, {}, timeout=5)
 
 
 def test_post_json_url_error_wraps_as_llm_error():
@@ -77,7 +77,7 @@ def test_post_json_url_error_wraps_as_llm_error():
 
     with patch("mempalace.llm_client.urlopen", side_effect=URLError("conn refused")):
         with pytest.raises(LLMError, match="Cannot reach"):
-            post_json("http://x", {}, {}, timeout=5)
+            post_json("http://127.0.0.1", {}, {}, timeout=5)
 
 
 def test_post_json_malformed_response():
@@ -87,16 +87,16 @@ def test_post_json_malformed_response():
     mock_resp.__exit__.return_value = False
     with patch("mempalace.llm_client.urlopen", return_value=mock_resp):
         with pytest.raises(LLMError, match="Malformed"):
-            post_json("http://x", {}, {}, timeout=5)
+            post_json("http://127.0.0.1", {}, {}, timeout=5)
 
 
 def test_post_json_http_error_carries_the_status():
     from urllib.error import HTTPError
 
-    err = HTTPError("http://x", 429, "Too Many Requests", {}, None)
+    err = HTTPError("http://127.0.0.1", 429, "Too Many Requests", {}, None)
     with patch("mempalace.llm_client.urlopen", side_effect=err):
         with pytest.raises(LLMError) as raised:
-            post_json("http://x", {}, {}, timeout=5)
+            post_json("http://127.0.0.1", {}, {}, timeout=5)
     assert raised.value.status == 429
 
 
@@ -105,8 +105,8 @@ def test_post_json_wraps_protocol_faults_and_bad_urls():
 
     with patch("mempalace.llm_client.urlopen", side_effect=http.client.BadStatusLine("garbage")):
         with pytest.raises(LLMError, match="Cannot reach"):
-            post_json("http://x", {}, {}, timeout=5)
-    with pytest.raises(LLMError, match="Cannot reach"):
+            post_json("http://127.0.0.1", {}, {}, timeout=5)
+    with pytest.raises(LLMError, match="not a usable address"):
         post_json("not-a-url", {}, {}, timeout=5)
 
 
@@ -122,7 +122,7 @@ def test_post_json_sends_a_lone_surrogate_as_replacement_char():
         return mock_resp
 
     with patch("mempalace.llm_client.urlopen", side_effect=fake_urlopen):
-        post_json("http://x", {"input": "stray \udcff byte"}, {}, timeout=5)
+        post_json("http://127.0.0.1", {"input": "stray \udcff byte"}, {}, timeout=5)
     assert "stray � byte" in captured["body"].decode("utf-8")
 
 
@@ -210,10 +210,10 @@ def test_post_json_drops_the_body_of_an_auth_error():
     from urllib.error import HTTPError
 
     body = io.BytesIO(b'{"error": "Incorrect API key provided: sk-SECRET1234567"}')
-    err = HTTPError("http://x", 401, "Unauthorized", {}, body)
+    err = HTTPError("http://127.0.0.1", 401, "Unauthorized", {}, body)
     with patch("mempalace.llm_client.urlopen", side_effect=err):
         with pytest.raises(LLMError) as raised:
-            post_json("http://x", {}, {}, timeout=5)
+            post_json("http://127.0.0.1", {}, {}, timeout=5)
     assert "SECRET" not in str(raised.value)
     assert "Unauthorized" in str(raised.value)
 
@@ -229,17 +229,17 @@ def test_post_json_drops_the_body_of_an_auth_error():
 def test_post_json_masks_keys_in_other_error_bodies(secret, leak):
     from urllib.error import HTTPError
 
-    err = HTTPError("http://x", 500, "Server Error", {}, io.BytesIO(secret.encode()))
+    err = HTTPError("http://127.0.0.1", 500, "Server Error", {}, io.BytesIO(secret.encode()))
     with patch("mempalace.llm_client.urlopen", side_effect=err):
         with pytest.raises(LLMError) as raised:
-            post_json("http://x", {}, {}, timeout=5)
+            post_json("http://127.0.0.1", {}, {}, timeout=5)
     assert leak not in str(raised.value)
 
 
 def test_post_json_masks_a_key_in_the_url():
     from urllib.error import URLError
 
-    url = "http://x/v1?key=SECRETQUERYKEY"
+    url = "http://127.0.0.1/v1?key=SECRETQUERYKEY"
     with patch("mempalace.llm_client.urlopen", side_effect=URLError("refused")):
         with pytest.raises(LLMError) as raised:
             post_json(url, {}, {}, timeout=5)
@@ -1199,6 +1199,9 @@ def _sent_authorization(provider):
 )
 def test_the_openai_key_of_the_environment_goes_to_openai_only(monkeypatch, caplog, endpoint):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env")
+    # What is not encrypted needs an entry of its own.
+    monkeypatch.setattr("mempalace.egress.listed", lambda url, **_: url.startswith("http:"))
+    monkeypatch.setattr("mempalace.egress._look_up", lambda _host: ["203.0.113.9"])
     with caplog.at_level("WARNING"):
         providers = [OpenAICompatProvider(model="x", endpoint=endpoint) for _ in range(2)]
     assert _sent_authorization(providers[0]) == [None, None]

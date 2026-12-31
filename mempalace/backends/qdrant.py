@@ -168,7 +168,7 @@ class _QdrantConfig:
         api_key = (
             options.get("api_key")
             or read_secret_env("MEMPALACE_QDRANT_API_KEY")
-            or getattr(cfg, "qdrant_api_key", None)
+            or (cfg.stored_key("qdrant_api_key", str(url)) if cfg else None)
         )
         namespace = (
             options.get("namespace")
@@ -193,6 +193,10 @@ class _QdrantConfig:
             timeout=timeout,
             namespace=str(namespace).strip() or None if namespace else None,
         )
+
+
+def _admit(config: _QdrantConfig) -> None:
+    admit(config.url, "qdrant", key=bool(config.api_key))
 
 
 class _QdrantRESTClient:
@@ -220,7 +224,7 @@ class _QdrantRESTClient:
         if body is not None:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         req = urlrequest.Request(url, data=data, method=method, headers=headers)
-        admit(self._config.url, "qdrant")
+        _admit(self._config)
         try:
             # Never follows a redirect: the api-key header would travel with it.
             with refusals(), _net.urlopen(req, timeout=self._config.timeout) as resp:
@@ -1329,7 +1333,7 @@ class QdrantBackend(RemoteMarkerMixin, BaseBackend):
         write_embedder_sidecar(self._embedder_sidecar_path(palace), collection_name, identity)
 
     def _client(self, config: _QdrantConfig) -> _QdrantRESTClient:
-        admit(config.url, "qdrant")
+        _admit(config)
         if self._closed:
             raise BackendClosedError("QdrantBackend has been closed")
         with self._lock:

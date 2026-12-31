@@ -587,6 +587,10 @@ def _run_source_adapter(env: SweepEnv) -> None:
         name = "canary"
         adapter_version = "1.0.0"
 
+        @classmethod
+        def egress_targets(cls):
+            return ()
+
         def ingest(self, *, source, palace):
             palace.knowledge_graph.add_triple("staging deploy", "uses_token", c["github"].text)
             yield DrawerRecord(

@@ -8,10 +8,10 @@ Third-party backends ship as installable packages that declare a
     postgres = "mempalace_postgres:PostgresBackend"
 
 The code of such a package runs once its backend is selected, or, with the default
-``egress_policy``, when a palace holds files that no backend here recognises. Outside that
-default it has to say where it connects: see ``BaseBackend.egress_targets``. In-tree tests and
-local development can register manually via :func:`register`. Explicit registration wins on
-name conflict (matches RFC 001 §3.2).
+``egress_policy``, when a palace holds files that no backend here recognises. To be used it has
+to say where it connects, or be in ``egress_hosts``: see ``BaseBackend.egress_targets``. In-tree
+tests and local development can register manually via :func:`register`, and the same holds for
+what they register. Explicit registration wins on name conflict (matches RFC 001 §3.2).
 """
 
 from __future__ import annotations

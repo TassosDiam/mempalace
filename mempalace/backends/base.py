@@ -31,7 +31,7 @@ class BackendError(Exception):
 
 
 class BackendRefused(egress.Refused, BackendError):
-    """``egress_policy`` does not allow the backend. A ``BackendError`` too, so that it is handled
+    """The network settings do not allow the backend. A ``BackendError`` too, so that it is handled
     wherever one is."""
 
     def __init__(self, refused: egress.EgressRefused):
@@ -49,11 +49,17 @@ def refusals():
         raise BackendRefused(exc) from exc
 
 
-def admit(url: str, backend: str, *, pinned: bool = True) -> egress.Destination:
+def admit(
+    url: str, backend: str, *, key: bool = False, pinned: bool = True, tls: bool = False
+) -> egress.Destination:
     """Where the palace goes when ``backend`` connects to ``url``; :class:`BackendRefused` when
-    ``egress_policy`` does not allow it. Called at each use, since the settings can change."""
+    the network settings do not allow it, or do not allow its key to go there, for a backend with
+    one (``key``). Called at each use, since the settings can change."""
     with refusals():
-        return egress.admit(url, f"the palace, backend {backend},", pinned=pinned)
+        to = egress.admit_content(url, f"the palace, backend {backend},", pinned=pinned, tls=tls)
+        if key:
+            egress.admit_credential(url, f"the key of backend {backend}")
+        return to
 
 
 class PalaceNotFoundError(BackendError, FileNotFoundError):
@@ -968,10 +974,12 @@ class BaseBackend(ABC):
         """The servers that a backend of another package connects to, as it is configured now.
 
         Each is a URL of ``http``, ``https``, ``postgresql`` or, for any other protocol, ``tcp``
-        with a port. An empty answer says that the backend opens no connection. With
-        ``egress_policy`` set to ``local-only`` or ``deny`` each of them has to be allowed, and a
-        backend that does not say (``None``) is not used. Asked each time the backend is
-        selected, so it should only read the configuration.
+        with a port. An empty answer says that the backend opens no connection. The network
+        settings of the user have to allow each of them: an external one needs an entry in
+        ``egress_hosts``, or one for the backend itself, ``backend:<name>``. A backend that does
+        not say (``None``) needs the latter, and is not used with ``egress_policy`` set to
+        ``local-only`` or ``deny``. Asked each time the backend is selected, so it should only
+        read the configuration.
         """
         return None
 

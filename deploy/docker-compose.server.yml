@@ -60,6 +60,9 @@ services:
       # list mempalace_qdrant_api_key under secrets: above, and declare it below
       # with `environment: MEMPALACE_QDRANT_API_KEY`. Keep only one of the two:
       # MemPalace refuses to start when both are set.
+      # A key travels unencrypted to http://qdrant:6333, so MemPalace sends it
+      # only when config.json in the mempalace-data volume allows that with
+      # "egress_hosts": ["http://qdrant"].
       MEMPALACE_QDRANT_API_KEY: ${MEMPALACE_QDRANT_API_KEY:-}
       # Set to cuda/dml/coreml on an accelerated host (see Dockerfile.gpu).
       MEMPALACE_EMBEDDING_DEVICE: ${MEMPALACE_EMBEDDING_DEVICE:-auto}

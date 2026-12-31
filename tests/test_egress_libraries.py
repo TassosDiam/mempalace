@@ -194,18 +194,37 @@ def _as_another_machine(monkeypatch):
     )
 
 
-def test_a_password_goes_to_another_machine_only_with_tls(settings, postgres, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("level", ["ask", "local-only"])
+def test_a_password_goes_to_another_machine_only_with_tls(
+    settings,  # noqa: F811
+    postgres,
+    monkeypatch,
+    level,
+):
     _as_another_machine(monkeypatch)
     dsn = f"postgresql://me:{_PASSWORD}@127.0.0.2:{postgres.port}/x"
-    settings(egress_policy="local-only")
+    settings(egress_policy=level)
     assert "SSL" in str(_connect(dsn))
     assert postgres.reached() == [("127.0.0.2", None)]
     monkeypatch.setenv("PGSSLMODE", "disable")
     assert isinstance(_connect(dsn), BackendRefused)
     assert len(postgres.reached()) == 1
-    settings(egress_policy="ask")  # as before
-    _connect(dsn)
-    assert postgres.reached()[1:] == [("127.0.0.2", _PASSWORD)]
+
+
+def test_the_shell_does_not_choose_who_gets_the_password_of_the_dsn(
+    settings,  # noqa: F811
+    postgres,
+    monkeypatch,
+):
+    _as_another_machine(monkeypatch)
+    settings()
+    dsn = f"postgresql://me:{_PASSWORD}@localhost:{postgres.port}/x"
+    monkeypatch.setenv("PGHOSTADDR", "127.0.0.2")
+    assert "the password in the pgvector DSN" in str(_connect(dsn))
+    assert postgres.reached() == []
+    settings(egress_hosts=["127.0.0.2"])
+    assert "SSL" in str(_connect(dsn))
+    assert postgres.reached() == [("127.0.0.2", None)]
 
 
 @pytest.mark.resolves_dns
@@ -297,6 +316,22 @@ def test_milvus_on_this_machine_is_not_reached_through_a_proxy(settings, milvus,
     sent = base64.b64encode(f"me:{_PASSWORD}".encode()).decode()
     assert ("Connect", sent) in server.calls
     assert proxy == []
+
+
+def test_the_token_of_milvus_goes_to_another_machine_only_with_tls(settings, milvus, monkeypatch):  # noqa: F811
+    _as_another_machine(monkeypatch)
+    server = milvus("127.0.0.2:0")
+    token = f"me:{_PASSWORD}"
+    uris = [f"{scheme}://127.0.0.2:{server.port}" for scheme in ("http", "tcp")]
+    settings()
+    for uri, key in (*((uri, token) for uri in uris), (uris[0].replace("//", f"//{token}@"), None)):
+        with pytest.raises(BackendRefused, match="the key of backend milvus"):
+            _open(uri, token=key)
+    assert server.calls == []
+    settings(egress_hosts=["http://127.0.0.2"])
+    with pytest.raises(Exception, match="(?i)not found|unimplemented"):
+        _open(uris[0], token=token)
+    assert ("Connect", base64.b64encode(token.encode()).decode()) in server.calls
 
 
 @pytest.mark.resolves_dns

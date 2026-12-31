@@ -1,5 +1,8 @@
 """One ``urlopen`` for every request that carries a credential.
 
+A credential goes to another machine only encrypted, unless ``egress_hosts`` has an ``http://``
+entry for it (:func:`mempalace.egress.admit_credential`).
+
 ``urllib.request.urlopen`` follows redirects, and its redirect handler copies
 every header but the content ones onto the new request: ``Authorization``
 and API-key headers included, whatever host the ``Location`` names. A sync
@@ -103,14 +106,22 @@ def _no_redirect_opener(direct: bool = False):
     return _opener
 
 
+_CREDENTIALS = frozenset({"authorization", "proxy-authorization", "api-key", "x-api-key"})
+
+
+def _holds_credential(request: urllib.request.Request) -> bool:
+    return any(name.lower() in _CREDENTIALS for name, _value in request.header_items())
+
+
 def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
     """``urllib.request.urlopen`` that never follows a redirect, for ``http`` and ``https`` only.
 
     Same arguments and return value; a 3xx reply raises ``HTTPError``, an address that is
     not one of a web server, or has a login in it, ``URLError``, and one that the level does not
-    allow ``egress.EgressRefused``. This machine and the private network are reached without a
-    proxy, at the addresses that were judged. A caller that can say what it sends asks
-    ``egress.admit`` first, for a refusal that names it.
+    allow, or a key that would travel unencrypted to another machine, ``egress.EgressRefused``.
+    This machine and the private network are reached without a proxy, at the addresses that were
+    judged. A caller that can say what it sends asks ``egress.admit`` first, for a refusal that
+    names it; one that sends text has to ask ``egress.admit_content``.
     """
     full_url = url.full_url if isinstance(url, urllib.request.Request) else url
     try:
@@ -122,6 +133,8 @@ def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
         raise URLError("the address holds a login, which is not supported")
     request = url if isinstance(url, urllib.request.Request) else urllib.request.Request(url)
     request.destination = egress.admit(full_url, "a request")
+    if _holds_credential(request):
+        egress.admit_credential(full_url, "a key or token")
     direct = request.destination.where != egress.EXTERNAL
     return _no_redirect_opener(direct=direct).open(request, data, timeout)
 

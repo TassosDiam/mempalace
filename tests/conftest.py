@@ -93,6 +93,7 @@ _REAL_EMBEDDING_TEST_MODULES = {
     "test_embeddinggemma2_integration",
     "test_embedding_model_fallback",
     "test_model_files",
+    "test_egress_consent",
     "test_egress_models",
 }
 
@@ -247,6 +248,7 @@ def _no_dns_lookups(request, monkeypatch):
 
     monkeypatch.setattr(egress, "_names", {})
     monkeypatch.setattr(egress, "_moved", set())
+    monkeypatch.setattr(egress, "_outside", {})
     if request.node.get_closest_marker("resolves_dns"):
         yield
         return

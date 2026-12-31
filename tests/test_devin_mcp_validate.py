@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -278,6 +279,46 @@ class TestHttpDiscovery:
         finally:
             release.set()
             server.shutdown()
+
+    @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+    def test_the_token_does_not_follow_a_redirect(self, status):
+        module = load_hook_module()
+        reached = []
+
+        class Elsewhere(BaseHTTPRequestHandler):
+            def do_GET(self):
+                reached.append(self.headers.get("Authorization"))
+                self.send_error(404)
+
+            do_POST = do_GET
+
+            def log_message(self, *args):
+                pass
+
+        elsewhere = HTTPServer(("127.0.0.1", 0), Elsewhere)
+
+        class Redirects(Elsewhere):
+            def do_POST(self):
+                self.send_response(status)
+                self.send_header("Location", f"http://127.0.0.1:{elsewhere.server_address[1]}/mcp")
+                self.end_headers()
+
+        server = HTTPServer(("127.0.0.1", 0), Redirects)
+        for one in (server, elsewhere):
+            threading.Thread(target=one.serve_forever, daemon=True).start()
+        try:
+            with pytest.raises(urllib.error.HTTPError) as raised:
+                module._http_list_tools(
+                    {
+                        "url": f"http://127.0.0.1:{server.server_address[1]}/mcp",
+                        "headers": {"Authorization": "Bearer hunter2"},
+                    }
+                )
+            assert raised.value.code == status
+            assert reached == []
+        finally:
+            for one in (server, elsewhere):
+                one.shutdown()
 
     @pytest.mark.parametrize(
         "payload",

@@ -145,7 +145,7 @@ class LLMConfig:
         if not self.endpoint:
             return None
         try:
-            admit_model(self.endpoint, self.model, "drawer content")
+            admit_model(self.endpoint, self.model, "drawer content", key=self.key)
         except EgressRefused as exc:
             return f"{exc} {exc.remedy}"
         if endpoint_is_local(self.endpoint) or self.accept_external:

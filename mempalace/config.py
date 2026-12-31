@@ -16,6 +16,7 @@ import sys
 from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
+from typing import Optional
 
 from . import fsio, paths
 from ._env import env_flag, env_float, env_int, env_str, parse_bool, parse_number
@@ -327,6 +328,7 @@ _default_config_dir = paths.config_dir
 DEFAULT_PALACE_PATH = paths.default_palace_path()
 DEFAULT_COLLECTION_NAME = "mempalace_drawers"
 DEFAULT_BACKEND = "chroma"
+DEFAULT_QDRANT_URL = "http://localhost:6333"
 DEFAULT_EMBEDDINGGEMMA2_REVISION = "914f7f89142e33e77833254d9c9b90c3cef7303b"
 logger = logging.getLogger(__name__)
 _EMBEDDINGGEMMA2_DIMENSIONS = frozenset({768, 512, 256, 128})
@@ -335,6 +337,12 @@ _EMBEDDINGGEMMA2_DIMENSIONS = frozenset({768, 512, 256, 128})
 _EMBEDDINGGEMMA2_MAX_BATCH_SIZE = 1024
 _EMBEDDINGGEMMA2_MODALITIES = frozenset({"text", "text+vision", "text+audio", "all"})
 DEFAULT_MILVUS_CONSISTENCY_LEVEL = "Strong"
+# The setting that names the server of each key in ``config.json``, and the server without it.
+_SERVER_OF_KEY = {
+    "embedding_api_key": ("embedding_api_url", None),
+    "milvus_token": ("milvus_uri", None),
+    "qdrant_api_key": ("qdrant_url", DEFAULT_QDRANT_URL),
+}
 _MILVUS_CONSISTENCY_LEVELS = {
     "strong": "Strong",
     "session": "Session",
@@ -854,18 +862,52 @@ class MempalaceConfig:
         cfg_val = self._file_config.get("backend")
         return str(cfg_val).strip().lower() if cfg_val else None
 
+    def stored_key(self, name: str, url: Optional[str]) -> Optional[str]:
+        """The key that ``config.json`` has under ``name``, for the server at ``url``.
+
+        It is given only for the server that ``config.json`` names beside it, or for one that
+        ``egress_hosts`` lists. Otherwise a variable with another address, left in a shell, would
+        send the stored key to whoever is there. When ``url`` is a file, no server gets the key."""
+        from . import egress
+
+        value = self._file_config.get(name)
+        key = str(value).strip() if value else ""
+        if not key:
+            return None
+        beside, default = _SERVER_OF_KEY[name]
+        if (
+            not egress.names_a_server(url)
+            or egress.same_server(url, self._file_config.get(beside) or default)
+            or egress.listed(url)
+        ):
+            return key
+        if first_time("config", "stored-key", name, url):
+            from ._net import url_origin
+
+            logger.warning(
+                "%s in config.json is not sent to %s: it is only for the server that config.json "
+                "names in %s. Give the key of this one with %s, or list its host in egress_hosts.",
+                name,
+                url_origin(url),
+                beside,
+                f"MEMPALACE_{name.upper()}",
+            )
+        return None
+
     @property
     def qdrant_url(self):
         """Qdrant endpoint for the opt-in ``qdrant`` backend.
 
         Defaults to localhost so selecting Qdrant never silently sends memory
-        to a remote service. Users can point at a LAN or cloud endpoint via
-        config or ``MEMPALACE_QDRANT_URL`` when they deliberately choose that.
+        to a remote service. Users can point at a LAN endpoint via config or
+        ``MEMPALACE_QDRANT_URL``. An external one also needs its host in
+        ``egress_hosts`` in ``config.json``, as it does for Milvus, Postgres
+        and embeddings (:mod:`mempalace.egress`).
         """
         env_val = os.environ.get("MEMPALACE_QDRANT_URL")
         if env_val:
             return env_val.strip()
-        return str(self._file_config.get("qdrant_url", "http://localhost:6333")).strip()
+        return str(self._file_config.get("qdrant_url", DEFAULT_QDRANT_URL)).strip()
 
     @property
     def qdrant_api_key(self):
@@ -873,12 +915,12 @@ class MempalaceConfig:
 
         ``MEMPALACE_QDRANT_API_KEY_FILE`` names a file holding the key, as an
         alternative to the env var (see :mod:`mempalace.secret_env`).
+        One in ``config.json`` is for the server there (:meth:`stored_key`).
         """
         env_val = read_secret_env("MEMPALACE_QDRANT_API_KEY")
         if env_val:
             return env_val
-        value = self._file_config.get("qdrant_api_key")
-        return str(value) if value else None
+        return self.stored_key("qdrant_api_key", self.qdrant_url)
 
     @property
     def qdrant_namespace(self):
@@ -917,12 +959,12 @@ class MempalaceConfig:
 
         ``MEMPALACE_MILVUS_TOKEN_FILE`` names a file holding the token, as an
         alternative to the env var (see :mod:`mempalace.secret_env`).
+        One in ``config.json`` is for the server there (:meth:`stored_key`).
         """
         env_val = read_secret_env("MEMPALACE_MILVUS_TOKEN")
         if env_val:
             return env_val
-        value = self._file_config.get("milvus_token")
-        return str(value) if value else None
+        return self.stored_key("milvus_token", self.milvus_uri)
 
     @property
     def milvus_db_name(self):
@@ -1638,16 +1680,14 @@ class MempalaceConfig:
 
         Resolved from env ``MEMPALACE_EMBEDDING_API_KEY`` (or the file
         ``MEMPALACE_EMBEDDING_API_KEY_FILE`` names) first, then
-        ``embedding_api_key`` in ``config.json``; ``None`` when unset (for
-        local endpoints that need no auth).
+        ``embedding_api_key`` in ``config.json``, which is for the server there
+        (:meth:`stored_key`); ``None`` when unset (for local endpoints that
+        need no auth).
         """
         env_val = read_secret_env("MEMPALACE_EMBEDDING_API_KEY")
         if env_val and env_val.strip():
             return env_val.strip()
-        cfg_val = self._file_config.get("embedding_api_key")
-        if isinstance(cfg_val, str) and cfg_val.strip():
-            return cfg_val.strip()
-        return None
+        return self.stored_key("embedding_api_key", self.embedding_api_url)
 
     @property
     def topic_tunnel_min_count(self):

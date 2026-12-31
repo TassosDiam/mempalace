@@ -48,6 +48,10 @@ class _TrivialAdapter(BaseSourceAdapter):
     declared_transformations = frozenset()
     default_privacy_class = "public"
 
+    @classmethod
+    def egress_targets(cls):
+        return ()
+
     def ingest(self, *, source, palace):
         yield SourceItemMetadata(source_file=source.uri or "x", version="v1")
         yield DrawerRecord(content="hello", source_file=source.uri or "x", chunk_index=0)

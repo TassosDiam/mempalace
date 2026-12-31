@@ -160,17 +160,18 @@ def test_no_text_is_sent_to_be_embedded_elsewhere(settings, monkeypatch, level):
 
 
 @pytest.fixture
-def palace_with_a_remote_embedder(unknown_model_palace, monkeypatch):  # noqa: F811
-    """A palace that a server on this machine embedded. Its endpoint is an external one now, and
-    the level ``deny``."""
+def palace_with_a_remote_embedder(unknown_model_palace, monkeypatch, request):  # noqa: F811
+    """A palace that a server on this machine embedded. Its endpoint is an external one now, which
+    ``deny`` does not allow, and ``ask`` only when the user listed it."""
     monkeypatch.setattr(llm_client, "urlopen", _net.urlopen)
     palace = _openai_compat_palace_with_a_dead_endpoint(unknown_model_palace, monkeypatch)
     monkeypatch.setattr(llm_client, "urlopen", lambda *_a, **_k: pytest.fail("a request was made"))
     monkeypatch.setenv("MEMPALACE_EMBEDDING_API_URL", "https://embed.example.com/v1")
-    monkeypatch.setenv("MEMPALACE_EGRESS_POLICY", "deny")
+    monkeypatch.setenv("MEMPALACE_EGRESS_POLICY", request.param)
     return palace
 
 
+@pytest.mark.parametrize("palace_with_a_remote_embedder", ["deny", "ask"], indirect=True)
 @pytest.mark.parametrize("unknown_model_palace", ["minilm"], indirect=True)
 def test_a_tool_that_embeds_answers_with_the_refusal(
     palace_with_a_remote_embedder,
@@ -191,13 +192,15 @@ def test_a_tool_that_embeds_answers_with_the_refusal(
         assert body["error_class"] == "EmbeddingRefused", (name, body)
         assert "Refused: text to embed to https://embed.example.com" in body["details"]
         said = json.dumps(body)
-        assert "MEMPALACE_EGRESS_POLICY" not in said and "config.json" not in said, name
+        for instruction in ("MEMPALACE_EGRESS_POLICY", "config.json", "egress_hosts"):
+            assert instruction not in said, name
     assert _embedding_rows(palace) == rows
     result, body = call("mempalace_status", {})
     assert "isError" not in result and body["total_drawers"] >= 1
 
 
 @pytest.mark.parametrize("command", ["search", "projects", "convos", "extract", "sweep"])
+@pytest.mark.parametrize("palace_with_a_remote_embedder", ["deny", "ask"], indirect=True)
 @pytest.mark.parametrize("unknown_model_palace", ["minilm"], indirect=True)
 def test_a_command_that_embeds_stops(
     palace_with_a_remote_embedder,
@@ -230,7 +233,9 @@ def test_a_command_that_embeds_stops(
     assert stopped.value.code == 1
     said = capfd.readouterr().err
     assert said.count("mempalace: Refused: text to embed to https://embed.example.com") == 1
-    assert "The level comes from MEMPALACE_EGRESS_POLICY" in said
+    asks = egress.policy().level == egress.ASK
+    assert ("The level comes from MEMPALACE_EGRESS_POLICY" in said) is not asks
+    assert ('To allow it, add "embed.example.com" to egress_hosts in ' in said) is asks
     assert "Traceback" not in said
     # It does not go on to the second file.
     assert said.count("[error]") <= 1 and "WARNING: sweep failed" not in said

@@ -7,11 +7,12 @@ Third-party adapters ship as installable packages that declare a
     [project.entry-points."mempalace.sources"]
     cursor = "mempalace_source_cursor:CursorAdapter"
 
-The code of such a package runs once its adapter is selected. Outside the
-default ``egress_policy`` it has to say where it connects: see
+The code of such a package runs once its adapter is selected. It has to say
+where it connects, or be in ``egress_hosts``: see
 ``BaseSourceAdapter.egress_targets``. In-tree tests and local
-development can register manually via :func:`register`. Explicit
-registration wins on name conflict (RFC 002 §3.2).
+development can register manually via :func:`register`, and the same holds
+for what they register. Explicit registration wins on name conflict
+(RFC 002 §3.2).
 
 Unlike storage backends (RFC 001 §3.3), source adapters are never auto-
 detected — the user selects the adapter explicitly via ``--source NAME``

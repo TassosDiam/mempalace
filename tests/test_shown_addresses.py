@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from mempalace import _net, embedding, layers, mcp_server, paths, searcher, service, sync
+from mempalace import _net, egress, embedding, layers, mcp_server, paths, searcher, service, sync
 from mempalace.backends.base import (
     BackendError,
     BackendMismatchError,
@@ -193,6 +193,8 @@ def test_the_errors_of_a_reply(reply):
 
 def test_the_warning_for_an_address_outside(caplog, monkeypatch):
     monkeypatch.setattr(embedding, "first_time", lambda *_: True)
+    monkeypatch.setattr(egress, "listed", lambda _url: True)
+    monkeypatch.setattr(egress, "_look_up", lambda _host: ["203.0.113.9"])
     with caplog.at_level(logging.WARNING):
         embedding._warn_if_external_embedding(f"https://{LOGIN}@api.example.com:1/deep/path")
     assert "https://api.example.com:1 is outside" in caplog.text

@@ -56,7 +56,8 @@ class TransportError(Exception):
 
 
 class TransportRefused(egress.Refused, TransportError):
-    """``egress_policy`` does not allow a connection to the peer."""
+    """``egress_policy`` does not allow a connection to the peer, or its token would travel
+    unencrypted."""
 
     def __init__(self, refused: egress.EgressRefused):
         super().__init__(str(refused))
@@ -153,6 +154,8 @@ def http_request(base_url: str, token: str, path: str, params: dict = None) -> d
         request.add_header("Authorization", f"Bearer {token}")
     try:
         egress.admit(url, "a request to a peer")
+        if token:
+            egress.admit_credential(url, "the token of a peer")
         # Never follows a redirect: the bearer token would travel with it.
         with _net.urlopen(request, timeout=_http_timeout_s()) as response:
             return json.loads(response.read().decode("utf-8"))

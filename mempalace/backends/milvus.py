@@ -93,22 +93,24 @@ def milvus_uri_is_server(uri: Optional[str]) -> bool:
 _NO_PROXY = {"grpc.enable_http_proxy": 0}
 
 
-def _admitted(uri: str) -> tuple[Optional[egress.Destination], list[dict]]:
+def _admitted(
+    uri: str, token: Optional[str] = None
+) -> tuple[Optional[egress.Destination], list[dict]]:
     """Where ``uri`` goes, and what ``MilvusClient`` is given for each address to try in turn.
 
-    Raises ``BackendRefused`` when ``egress_policy`` does not allow it. gRPC is native code, so
+    Raises ``BackendRefused`` when the network settings do not allow it. gRPC is native code, so
     nothing in Python sees where it connects: it gets an address in place of a name, and the name
     beside it, for TLS and for a server that answers to several.
     """
     direct = {"uri": uri, "grpc_options": _NO_PROXY}
     if not milvus_uri_is_server(uri):
         return None, [direct]  # a file, or a UNIX socket
-    if "global-cluster" in uri.lower():
+    global_cluster = "global-cluster" in uri.lower()  # as pymilvus tells one
+    if global_cluster:
         with refusals():
             egress.refuse_outside_ask(
                 "a Milvus global cluster", "pymilvus asks it for other servers to connect to."
             )
-        return None, [{"uri": uri}]
     parts = urlsplit(uri)
     try:
         # The ports of pymilvus; an address that cannot be read is left for the gate to refuse.
@@ -118,7 +120,18 @@ def _admitted(uri: str) -> tuple[Optional[egress.Destination], list[dict]]:
         port, host = 0, ""
     written = f"[{host}]" if ":" in host else host
     server = f"{parts.scheme}://{written}:{port}" if host else uri
-    to = admit(server, "milvus")
+    # pymilvus sends a login in the URI, or the token, as a header.
+    to = admit(server, "milvus", key=bool(token) or "@" in parts.netloc)
+    if global_cluster:
+        if not egress.listed(server):
+            with refusals():
+                raise egress.for_the_user_to_allow(
+                    "the palace, backend milvus,",
+                    server,
+                    "a global cluster, which names other servers to connect to",
+                    egress.entry_to_write(server),
+                )
+        return None, [{"uri": uri}]
     if to.where == egress.EXTERNAL:
         return to, [{"uri": uri} if parts.scheme == "https" else direct]
     addresses = [a for a in map(egress.plain, to.addresses) if ":" not in a]
@@ -309,7 +322,7 @@ class _MilvusConfig:
         token = (
             options.get("token")
             or read_secret_env("MEMPALACE_MILVUS_TOKEN")
-            or getattr(cfg, "milvus_token", None)
+            or (cfg.stored_key("milvus_token", uri) if cfg else None)
         )
         db_name = (
             options.get("db_name")
@@ -988,7 +1001,7 @@ class MilvusBackend(RemoteMarkerMixin, BaseBackend):
                     return client
                 del self._clients[config]
                 self._close_client(client)
-            destination, addresses = _admitted(config.uri or DEFAULT_DB_FILENAME)
+            destination, addresses = _admitted(config.uri or DEFAULT_DB_FILENAME, config.token)
             if config.uri and not milvus_uri_is_server(config.uri) and config.uri[:5] != "unix:":
                 parent = os.path.dirname(os.path.abspath(config.uri)) or "."
                 os.makedirs(parent, exist_ok=True)

@@ -22,6 +22,14 @@ def isolate_embedding_cache(monkeypatch):
     monkeypatch.setattr(embedding, "_EF_CACHE", {})
 
 
+@pytest.fixture
+def listed(monkeypatch, tmp_path):
+    """An external server that the user listed, so that text is sent to it."""
+    (tmp_path / "config.json").write_text(json.dumps({"egress_hosts": ["203.0.113.9"]}))
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(tmp_path))
+    return "https://203.0.113.9/v1"
+
+
 # ── Fake HTTP layer ───────────────────────────────────────────────────────
 
 
@@ -70,11 +78,11 @@ def _fake_urlopen(*, dim=4, one_hot=False, shuffle=False, captured=None):
 # ── OpenAICompatEmbeddingFunction ─────────────────────────────────────────
 
 
-def test_external_embedding_url_warns_once(caplog):
+def test_external_embedding_url_warns_once(caplog, listed):
     with caplog.at_level("WARNING"):
-        embedding.OpenAICompatEmbeddingFunction("https://api.openai.com/v1", "m")
-        embedding.OpenAICompatEmbeddingFunction("https://api.openai.com/v1", "m")
-    warnings = [rec.message for rec in caplog.records if "api.openai.com" in rec.message]
+        embedding.OpenAICompatEmbeddingFunction(listed, "m")
+        embedding.OpenAICompatEmbeddingFunction(listed, "m")
+    warnings = [rec.message for rec in caplog.records if "203.0.113.9" in rec.message]
     assert len(warnings) == 1
     _once.reset()
     with caplog.at_level("WARNING"):
@@ -193,12 +201,12 @@ def _sent_texts(captured) -> list:
     return [text for req in captured for text in json.loads(req.data)["input"]]
 
 
-@pytest.mark.parametrize("url", ["https://api.example.com/v1", "http://127.0.0.1:8420"])
-def test_secrets_are_redacted_before_they_are_sent(monkeypatch, url):
+@pytest.mark.parametrize("url", [None, "http://127.0.0.1:8420"])
+def test_secrets_are_redacted_before_they_are_sent(monkeypatch, listed, url):
     token, token_run, aws, aws_run = _fake_secrets()
     captured = []
     monkeypatch.setattr("mempalace.llm_client.urlopen", _fake_urlopen(captured=captured))
-    ef = embedding.OpenAICompatEmbeddingFunction(url, "m")
+    ef = embedding.OpenAICompatEmbeddingFunction(url or listed, "m")
 
     out = ef([f"deploy with {token}", "plain notes", f"the key id is {aws}"])
 
@@ -210,11 +218,11 @@ def test_secrets_are_redacted_before_they_are_sent(monkeypatch, url):
     assert sent[2].startswith("the key id is [redacted ")
 
 
-def test_a_search_query_is_redacted_before_it_is_sent(monkeypatch):
+def test_a_search_query_is_redacted_before_it_is_sent(monkeypatch, listed):
     token, token_run, _aws, _aws_run = _fake_secrets()
     captured = []
     monkeypatch.setattr("mempalace.llm_client.urlopen", _fake_urlopen(captured=captured))
-    ef = embedding.OpenAICompatEmbeddingFunction("https://api.example.com/v1", "m")
+    ef = embedding.OpenAICompatEmbeddingFunction(listed, "m")
 
     ef.embed_query([f"what is the deploy token {token}"])
 
@@ -223,7 +231,7 @@ def test_a_search_query_is_redacted_before_it_is_sent(monkeypatch):
     assert sent.startswith("what is the deploy token [redacted ")
 
 
-def test_text_stored_redacted_is_sent_as_stored(monkeypatch):
+def test_text_stored_redacted_is_sent_as_stored(monkeypatch, listed):
     from mempalace.redact_gates import redact_text
 
     token, _run, _aws, _aws_run = _fake_secrets()
@@ -231,7 +239,7 @@ def test_text_stored_redacted_is_sent_as_stored(monkeypatch):
     captured = []
     monkeypatch.setattr("mempalace.llm_client.urlopen", _fake_urlopen(captured=captured))
 
-    embedding.OpenAICompatEmbeddingFunction("https://api.example.com/v1", "m")([stored])
+    embedding.OpenAICompatEmbeddingFunction(listed, "m")([stored])
 
     # A drawer's vector is the vector of the text the drawer holds.
     assert _sent_texts(captured) == [stored]
@@ -255,13 +263,13 @@ def _break_detector(monkeypatch, how: str) -> None:
 
 
 @pytest.mark.parametrize("how", ["raises", "unavailable"])
-def test_nothing_is_sent_when_the_detector_fails(monkeypatch, how):
+def test_nothing_is_sent_when_the_detector_fails(monkeypatch, listed, how):
     from mempalace.redact import SecretPatternsUnavailable
 
     token, token_run, _aws, _aws_run = _fake_secrets()
     captured = []
     monkeypatch.setattr("mempalace.llm_client.urlopen", _fake_urlopen(captured=captured))
-    ef = embedding.OpenAICompatEmbeddingFunction("https://api.example.com/v1", "m")
+    ef = embedding.OpenAICompatEmbeddingFunction(listed, "m")
     _break_detector(monkeypatch, how)
 
     with pytest.raises(SecretPatternsUnavailable) as excinfo:
@@ -271,13 +279,13 @@ def test_nothing_is_sent_when_the_detector_fails(monkeypatch, how):
     assert token_run not in str(excinfo.value)
 
 
-def test_with_redaction_off_the_text_is_sent_as_it_is(monkeypatch):
+def test_with_redaction_off_the_text_is_sent_as_it_is(monkeypatch, listed):
     token, _run, _aws, _aws_run = _fake_secrets()
     monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "0")
     captured = []
     monkeypatch.setattr("mempalace.llm_client.urlopen", _fake_urlopen(captured=captured))
 
-    embedding.OpenAICompatEmbeddingFunction("https://api.example.com/v1", "m")([token])
+    embedding.OpenAICompatEmbeddingFunction(listed, "m")([token])
 
     assert _sent_texts(captured) == [token]
 
@@ -286,6 +294,8 @@ def test_with_redaction_off_the_text_is_sent_as_it_is(monkeypatch):
 
 
 class _FakeCfg:
+    _file_config, _file_config_state = {}, "read"
+
     def __init__(self, url=None, model=None, key=None, embedding_model="openai-compat"):
         self.embedding_api_url = url
         self.embedding_api_model = model

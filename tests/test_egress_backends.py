@@ -115,8 +115,8 @@ _USES = {
         ("local-only", "8.8.8.8:7000", False),
         ("local-only", "db.example.com:7000", False),
         ("ask", "192.168.1.20:7000", True),
-        ("ask", "8.8.8.8:7000", True),
-        ("ask", "db.example.com:7000", True),
+        ("ask", "8.8.8.8:7000", False),
+        ("ask", "db.example.com:7000", False),
     ],
 )
 def test_a_backend_connects_where_the_level_allows(
@@ -316,23 +316,29 @@ def test_a_postgres_address_that_does_not_add_up_is_an_error(settings, dsn):  # 
         ({"sslmode": "disable"}, {"PGSSLMODE": "require"}, None),
     ],
 )
-def test_postgres_on_another_machine_is_encrypted(settings, monkeypatch, dsn, variables, mode):  # noqa: F811
+@pytest.mark.parametrize("level", ["ask", "local-only"])
+def test_postgres_on_another_machine_is_encrypted(
+    settings,  # noqa: F811
+    monkeypatch,
+    dsn,
+    variables,
+    mode,
+    level,
+):
     for name, value in variables.items():
         monkeypatch.setenv(name, value)
-    settings(egress_policy="local-only")
-    if mode is None:
-        with pytest.raises(BackendRefused, match="without TLS") as raised:
-            _libpq.target({**dsn, "host": "192.168.1.20"})
-        assert "sslmode=require" in raised.value.remedy
-    else:
-        assert _libpq.target({**dsn, "host": "192.168.1.20"}).params["sslmode"] == mode
-        assert _libpq.target({**dsn, "host": "/run/pg,192.168.1.20"}).params["sslmode"] == mode
-    # Not on this machine, and in "ask" the library decides as before.
+    # The entry allows the host. That the palace travels in the clear to it is not for the list.
+    settings(egress_policy=level, egress_hosts=["http://192.168.1.20", "http://8.8.8.8"])
+    hosts = ["192.168.1.20", "/run/pg,192.168.1.20"] + (["8.8.8.8"] if level == "ask" else [])
+    for host in hosts:
+        if mode is None:
+            with pytest.raises(BackendRefused, match="without TLS") as raised:
+                _libpq.target({**dsn, "host": host})
+            assert "sslmode=require" in raised.value.remedy
+        else:
+            assert _libpq.target({**dsn, "host": host}).params["sslmode"] == mode
+    # Not on this machine.
     assert _libpq.target({**dsn, "host": "127.0.0.1"}).params.get("sslmode") == dsn.get("sslmode")
-    settings(egress_policy="ask")
-    assert _libpq.target({**dsn, "host": "192.168.1.20"}).params.get("sslmode") == dsn.get(
-        "sslmode"
-    )
 
 
 @pytest.mark.parametrize("level", _STRICT)
@@ -372,18 +378,20 @@ def test_a_name_that_postgres_did_not_answer_at_is_looked_up_again(
 
 
 @pytest.mark.resolves_dns
+@pytest.mark.resolves_dns
 def test_an_external_postgres_server_is_left_to_the_library_in_ask(
     settings,  # noqa: F811
     resolver,  # noqa: F811
     monkeypatch,
 ):
-    settings(egress_policy="ask")
-    resolver.answers["db"] = ["10.0.0.7"]
+    settings(egress_policy="ask", egress_hosts=["db.example.com", "8.8.8.8"])
+    resolver.answers.update({"db": ["10.0.0.7"], "db.example.com": ["203.0.113.9"]})
     dsn = {"host": "db.example.com,db", "port": "6000,"}
     assert _given(_libpq.target(dsn).params) == ("db.example.com,db", ",10.0.0.7", "6000,5432")
     monkeypatch.setenv("PGHOSTADDR", "8.8.8.8")
     assert _given(_libpq.target({"host": "x"}).params) == ("x", "8.8.8.8", "5432")
-    assert resolver.asked == ["db"]
+    # A listed name is looked up, to see whether it is one of the private network.
+    assert resolver.asked == ["db.example.com", "db"]
 
 
 # ── Milvus: what gRPC is given ───────────────────────────────────────────
@@ -492,21 +500,28 @@ def test_an_ipv6_address_of_milvus_is_refused_outside_ask(settings, libraries): 
 
 
 def test_milvus_asks_a_global_cluster_for_other_hosts_only_in_ask(settings, libraries):  # noqa: F811
-    uri = "https://in01-Global-Cluster.localhost:1"
+    uri = "https://203.0.113.9:1/Global-Cluster"
     for level in _STRICT:
         settings(egress_policy=level)
         for one in (uri, "http://127.0.0.1:1/global-cluster"):
             with pytest.raises(BackendRefused, match="global cluster"):
                 _open_milvus(libraries, one)
-    settings(egress_policy="ask")
-    assert _open_milvus(libraries, uri) == {"uri": uri}
+    # Also inside the network: nobody knows where the servers are that it names.
+    here = "https://10.0.0.5:1/global-cluster"
+    for one, entry in ((uri, "203.0.113.9:1"), (here, "10.0.0.5:1")):
+        settings(egress_policy="ask")
+        with pytest.raises(BackendRefused, match="only the user can allow it") as raised:
+            _open_milvus(libraries, one)
+        assert f'"{entry}"' in raised.value.remedy
+        settings(egress_policy="ask", egress_hosts=[entry])
+        assert _open_milvus(libraries, one) == {"uri": one}
 
 
 def test_the_proxy_of_the_user_is_for_an_encrypted_external_milvus(settings, libraries):  # noqa: F811
-    settings(egress_policy="ask")
-    assert _open_milvus(libraries, "https://x.example.com") == {"uri": "https://x.example.com"}
+    settings(egress_policy="ask", egress_hosts=["http://203.0.113.9"])
+    assert _open_milvus(libraries, "https://203.0.113.9") == {"uri": "https://203.0.113.9"}
     for scheme in ("http", "tcp"):
-        uri = f"{scheme}://x.example.com:1"
+        uri = f"{scheme}://203.0.113.9:1"
         assert _open_milvus(libraries, uri) == {"uri": uri, "grpc_options": _NO_PROXY}
 
 
@@ -697,7 +712,7 @@ def test_an_add_on_that_does_not_load_is_unknown(settings, add_ons, name):  # no
 
 @pytest.mark.parametrize("level", _STRICT)
 def test_an_add_on_that_does_not_say_where_it_connects_is_refused(settings, add_ons, level):  # noqa: F811
-    settings(egress_policy="ask")
+    settings(egress_policy="ask", egress_hosts=["backend:silent", "source:silent"])
     assert isinstance(add_ons.get("silent"), add_ons.silent)
     settings(egress_policy=level)
     for get in (add_ons.get, add_ons.get_class):
@@ -719,8 +734,10 @@ def test_an_add_on_that_does_not_say_where_it_connects_is_refused(settings, add_
         ("local-only", ("postgresql://10.0.0.5",), None),
         ("local-only", ["https://x.example.com/v1?key=hunter2"], "https://x.example.com"),
         ("local-only", None, '"acme" of another package'),
-        ("ask", ["https://x.example.com"], None),
-        ("ask", None, None),
+        ("ask", [], None),
+        ("ask", ["http://10.0.0.5:2"], None),
+        ("ask", ["https://x.example.com/v1?key=hunter2"], "https://x.example.com"),
+        ("ask", None, '"acme" of another package'),
     ],
 )
 def test_an_add_on_is_judged_by_what_it_says(settings, add_ons, level, saying, refused):  # noqa: F811
@@ -734,7 +751,7 @@ def test_an_add_on_is_judged_by_what_it_says(settings, add_ons, level, saying, r
             get("acme")
         assert refused in str(raised.value) and "hunter2" not in str(raised.value)
     assert add_ons.loaded.count("acme") == 1
-    assert bool(add_ons.asked) is (level != "ask")
+    assert add_ons.asked
 
 
 @pytest.mark.resolves_dns

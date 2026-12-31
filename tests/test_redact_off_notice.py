@@ -112,6 +112,10 @@ def adapter():
         name = "one-record"
         adapter_version = "0.1.0"
 
+        @classmethod
+        def egress_targets(cls):
+            return ()
+
         def ingest(self, *, source, palace):
             print("ingest begins")
             yield DrawerRecord(content="adapter content", source_file="one://record")

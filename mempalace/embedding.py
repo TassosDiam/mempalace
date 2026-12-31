@@ -1136,11 +1136,14 @@ _EF_API_TIMEOUT = 120
 
 
 def _warn_if_external_embedding(url: str) -> None:
-    """Warn once when an embedding URL would send document text off-machine."""
+    """Warn once when document text will be sent off-machine: to an external address that the user
+    listed. At another one the text is refused."""
     from mempalace._net import url_origin
     from mempalace.llm_client import endpoint_is_local
 
-    if not url or endpoint_is_local(url) or not first_time("embedding", "external-endpoint"):
+    if not url or endpoint_is_local(url) or not egress.listed(url):
+        return
+    if not first_time("embedding", "external-endpoint"):
         return
     logger.warning(
         "Embedding endpoint %s is outside the local network. "
@@ -1167,7 +1170,7 @@ class EmbeddingAPIError(RuntimeError):
 
 
 class EmbeddingRefused(egress.Refused, EmbeddingAPIError):
-    """``egress_policy`` does not let the text go to the endpoint, or a model be downloaded.
+    """The network settings do not let the text go to the endpoint, or a model be downloaded.
     Nothing was sent. An ``EmbeddingAPIError`` too, so that it is handled wherever one is."""
 
     def __init__(self, refused: egress.EgressRefused):
@@ -1236,7 +1239,9 @@ class OpenAICompatEmbeddingFunction:
         from mempalace.redact_gates import redact_documents
 
         try:
-            admit_model(self._url, self._model, "text to embed")
+            admit_model(
+                self._url, self._model, "text to embed", key=self._api_key, has_to_be_listed=True
+            )
         except egress.EgressRefused as exc:
             raise EmbeddingRefused(exc) from exc
 

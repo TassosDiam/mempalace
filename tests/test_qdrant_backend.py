@@ -416,7 +416,7 @@ def test_qdrant_marker_rejects_remote_target_change(tmp_path, monkeypatch, fake_
     palace = PalaceRef(id=str(tmp_path), local_path=str(tmp_path))
     col.upsert(ids=["a"], documents=["one"], metadatas=[{}], embeddings=[[1, 0]])
 
-    monkeypatch.setenv("MEMPALACE_QDRANT_URL", "http://other-qdrant.example:6333")
+    monkeypatch.setenv("MEMPALACE_QDRANT_URL", "http://192.168.1.20:6333")
 
     with pytest.raises(BackendMismatchError, match="remote target"):
         backend.get_collection(palace=palace, collection_name="drawers", create=False)

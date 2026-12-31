@@ -53,17 +53,25 @@ def endpoint_is_local(url: Optional[str]) -> bool:
     return not url or egress.judge(url).where != egress.EXTERNAL
 
 
-def admit_model(url: str, model: Optional[str], what: str) -> None:
-    """Raise ``EgressRefused`` when ``egress_policy`` does not let ``what`` go to ``model`` at
-    ``url``.
+def admit_model(
+    url: str,
+    model: Optional[str],
+    what: str,
+    *,
+    key: Optional[str] = None,
+    has_to_be_listed: bool = False,
+) -> None:
+    """Raise ``EgressRefused`` when the network settings do not let ``what`` go to ``model`` at
+    ``url``, or ``key`` with it.
 
     Outside ``ask`` that is also a model with a name in ``:cloud`` or ``-cloud``: an Ollama on
-    this machine sends what it gets for one to ollama.com. In ``ask`` nothing is refused here,
-    and the name is not looked up before the request itself needs it.
+    this machine sends what it gets for one to ollama.com. ``has_to_be_listed`` is whether an
+    external host needs an entry in ``egress_hosts``. A command with an LLM asks for that consent
+    itself, at each run, so here only what is not encrypted needs one.
     """
-    if egress.policy().level == egress.ASK:
-        return
-    egress.admit(url, what)
+    egress.admit_content(url, what, accepted=not has_to_be_listed)
+    if key:
+        egress.admit_credential(url, f"a key with {what}")
     if (model or "").strip().lower().endswith((":cloud", "-cloud")):
         egress.refuse_outside_ask(
             f"{what} to the model {model}", "Ollama sends it on to ollama.com, by that name."
@@ -195,18 +203,18 @@ class LLMProvider:
         return not endpoint_is_local(self.endpoint)
 
     def admit(self) -> None:
-        """Raise ``EgressRefused`` when ``egress_policy`` does not allow this endpoint or model.
+        """Raise ``EgressRefused`` when the network settings do not allow this endpoint or model.
         A command asks first, so that it does not ask the user about what is refused anyway."""
         if self.endpoint:
-            admit_model(self.endpoint, self.model, _TEXT)
+            admit_model(self.endpoint, self.model, _TEXT, key=self.api_key)
 
     def _refuse_unaccepted_external(self) -> None:
         """Raise before any content leaves for an endpoint nobody accepted."""
+        try:
+            self.admit()
+        except egress.EgressRefused as exc:
+            raise LLMError(str(exc)) from exc
         if self.is_external_service and not self.external_use_accepted:
-            try:
-                self.admit()
-            except egress.EgressRefused as exc:
-                raise LLMError(str(exc)) from exc
             raise LLMError(
                 f"Refusing to send content to the non-local endpoint {self.endpoint}. "
                 "Pass --accept-external-llm."
@@ -269,8 +277,8 @@ def post_json(url: str, body: dict, headers: dict, timeout: float) -> dict:
     """POST JSON to an LLM or embedding endpoint and return the parsed reply.
 
     Every model request leaves through here. Raises LLMError on any failure, also when
-    ``egress_policy`` does not allow the request; ``status`` carries the HTTP status when the
-    server answered with one.
+    the network settings do not allow the request; ``status`` carries the HTTP status when the
+    server answered with one. Whether the user accepts an external host is for the caller.
     """
     try:
         admit_model(url, body.get("model"), _TEXT)

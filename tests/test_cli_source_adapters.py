@@ -22,7 +22,15 @@ from mempalace.sources import (
 )
 
 
-class _FixtureAdapter(BaseSourceAdapter):
+class _LocalAdapter(BaseSourceAdapter):
+    """Says that it opens no connection, without which it would not be used."""
+
+    @classmethod
+    def egress_targets(cls):
+        return ()
+
+
+class _FixtureAdapter(_LocalAdapter):
     name = "fixture"
     adapter_version = "0.1.0"
     instances = []
@@ -69,7 +77,7 @@ class _FakeConfig:
         self.palace_path = palace_path or "/fake/palace"
 
 
-class _DirectMutationAdapter(BaseSourceAdapter):
+class _DirectMutationAdapter(_LocalAdapter):
     name = "direct-mutation"
     adapter_version = "0.1.0"
     instances = []
@@ -90,7 +98,7 @@ class _DirectMutationAdapter(BaseSourceAdapter):
         return AdapterSchema(version="1.0", fields={})
 
 
-class _ReadAwareAdapter(BaseSourceAdapter):
+class _ReadAwareAdapter(_LocalAdapter):
     name = "read-aware"
     observed_count = None
 
@@ -102,7 +110,7 @@ class _ReadAwareAdapter(BaseSourceAdapter):
         return AdapterSchema(version="1.0", fields={})
 
 
-class _IncrementalAdapter(BaseSourceAdapter):
+class _IncrementalAdapter(_LocalAdapter):
     name = "incremental"
     capabilities = frozenset({"supports_incremental"})
 
@@ -113,7 +121,7 @@ class _IncrementalAdapter(BaseSourceAdapter):
         return AdapterSchema(version="1.0", fields={})
 
 
-class _MetadataAdapter(BaseSourceAdapter):
+class _MetadataAdapter(_LocalAdapter):
     name = "metadata"
 
     def ingest(self, *, source, palace):
@@ -124,7 +132,7 @@ class _MetadataAdapter(BaseSourceAdapter):
         return AdapterSchema(version="1.0", fields={})
 
 
-class _InvalidResultAdapter(BaseSourceAdapter):
+class _InvalidResultAdapter(_LocalAdapter):
     name = "invalid-result"
 
     def ingest(self, *, source, palace):

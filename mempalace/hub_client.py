@@ -417,6 +417,8 @@ class HubClient:
         for index, token in enumerate(tokens):
             conn = self._verified_connection(min(timeout, HUB_VERIFY_TIMEOUT_S))
             try:
+                if token and not egress.stays_here(conn.sock):
+                    egress.admit_credential(self.base_url, "the token of the palace hub")
                 conn.sock.settimeout(timeout)
                 conn.request("POST", path, body=body, headers=self._headers(token))
                 response = conn.getresponse()
