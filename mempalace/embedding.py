@@ -435,7 +435,7 @@ _MINILM_URL = "https://chroma-onnx-models.s3.amazonaws.com/all-MiniLM-L6-v2/onnx
 class Download(NamedTuple):
     """The files of a model that are not on this machine yet, and where they would come from."""
 
-    size: str  # empty when it is not known
+    size: str
     url: str
 
 
@@ -450,19 +450,34 @@ def download_needed(model: str, revision: Optional[str] = None) -> Optional[Down
         repo, revision = _EMBEDDINGGEMMA_REPO, _EMBEDDINGGEMMA_REVISION
         names, size = tuple(_EMBEDDINGGEMMA_SHA256), "about 300 MB"
     elif model == "embeddinggemma2":
+        from . import embeddinggemma2
         from .config import MempalaceConfig
-        from .embeddinggemma2 import MODEL_ID as repo
 
+        repo = embeddinggemma2.MODEL_ID
         revision = revision or MempalaceConfig().embeddinggemma2_revision
-        names, size = ("config.json",), ""
+        names, size = tuple(embeddinggemma2._SHA256), "about 1.5 GB"
     else:
         return None
-    from huggingface_hub import constants, try_to_load_from_cache
+    from huggingface_hub import constants
 
-    found = (try_to_load_from_cache(repo, name, revision=revision) for name in names)
-    if constants.HF_HUB_OFFLINE or all(isinstance(path, str) for path in found):
+    if constants.HF_HUB_OFFLINE or len(in_hub_cache(repo, revision, names)) == len(names):
         return None
     return Download(size, constants.ENDPOINT)
+
+
+def in_hub_cache(repo: str, revision: str, names) -> dict[str, str]:
+    """The absolute path of each file of ``names`` that is on this machine. The library is asked
+    only where they are: ``hf_hub_download`` can make a request also for a file that it has."""
+    from huggingface_hub import try_to_load_from_cache
+
+    found = {name: try_to_load_from_cache(repo, name, revision=revision) for name in names}
+    return {name: os.path.abspath(path) for name, path in found.items() if isinstance(path, str)}
+
+
+def hub_cache_folder(repo: str) -> str:
+    from huggingface_hub import constants
+
+    return os.path.join(constants.HF_HUB_CACHE, "models--" + repo.replace("/", "--"))
 
 
 def _minilm_download(folder, url: str) -> Optional[Download]:
@@ -490,12 +505,11 @@ def say_download(model: str, needed=download_needed) -> None:
         return
     from ._net import url_origin
 
-    size = f" ({download.size})" if download.size else ""
     logger.warning(
-        "The embedding model %s is not on this machine yet. Downloading it%s from %s. "
+        "The embedding model %s is not on this machine yet. Downloading it (%s) from %s. "
         "No text is sent.",
         model,
-        size,
+        download.size,
         url_origin(download.url),
     )
 
@@ -629,18 +643,11 @@ def _build_ef_class():
 
 
 def _embeddinggemma_from_cache() -> list[str]:
-    """The three files of the model from the disk, or the refusal. The library is asked only
-    where they are: ``hf_hub_download`` can make a request also for a file that it has."""
-    from huggingface_hub import constants, try_to_load_from_cache
-
-    found = [
-        try_to_load_from_cache(_EMBEDDINGGEMMA_REPO, name, revision=_EMBEDDINGGEMMA_REVISION)
-        for name in _EMBEDDINGGEMMA_SHA256
-    ]
-    if not all(isinstance(path, str) for path in found):
-        repo = "models--" + _EMBEDDINGGEMMA_REPO.replace("/", "--")
-        refuse_download("embeddinggemma", os.path.join(constants.HF_HUB_CACHE, repo))
-    return found
+    """The three files of the model from the disk, or the refusal."""
+    found = in_hub_cache(_EMBEDDINGGEMMA_REPO, _EMBEDDINGGEMMA_REVISION, _EMBEDDINGGEMMA_SHA256)
+    if len(found) < len(_EMBEDDINGGEMMA_SHA256):
+        refuse_download("embeddinggemma", hub_cache_folder(_EMBEDDINGGEMMA_REPO))
+    return list(found.values())
 
 
 # Embeddinggemma-300m ONNX (q8) — 100+ languages, MRL-truncated to 384 dims so
@@ -779,20 +786,30 @@ def _check_embeddinggemma(opened, cached) -> None:
         return
     path, why = wrong
     number = opened.index(path)
+    name = list(_EMBEDDINGGEMMA_SHA256)[number]
+    raise wrong_model_file("embeddinggemma", name, why, remove_and_download(path, cached[number]))
+
+
+def remove_and_download(path: str, cached: Optional[str] = None) -> str:
+    """What the user can do about the file of a model at ``path``. ``cached`` is the same file as
+    the Hub library gave it, when that is another path."""
     # In the cache it is the file at the end of the links that has to go. With only a link gone,
     # the library links the same file again.
-    remove = dict.fromkeys([path, os.path.realpath(cached[number])])
-    remedy = (
+    remove = dict.fromkeys([path, os.path.realpath(cached or path)])
+    return (
         f"Remove {' and '.join(remove)}, then run this again to download what is missing, or copy "
         "it from a machine that has the published model."
     )
+
+
+def wrong_model_file(model: str, name: str, why: str, remedy: str) -> EmbeddingModelFileError:
+    """The refusal of a model for its file ``name``."""
     if mirror := os.environ.get("HF_ENDPOINT"):
         from ._net import url_origin
 
         remedy += f" Downloads come from HF_ENDPOINT ({url_origin(mirror)})."
-    name = list(_EMBEDDINGGEMMA_SHA256)[number]
-    said = f"Refused: {name} of the embedding model embeddinggemma {why}. Nothing was embedded."
-    raise EmbeddingModelFileError(said, remedy)
+    said = f"Refused: {name} of the embedding model {model} {why}. Nothing was embedded."
+    return EmbeddingModelFileError(said, remedy)
 
 
 def _embeddinggemma_gather_patch(model_path: str):

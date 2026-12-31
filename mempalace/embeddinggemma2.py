@@ -15,20 +15,45 @@ import warnings
 from pathlib import Path, PurePath
 from typing import Any, Optional
 
-from . import egress
+from . import _model_files, egress
 from ._freed_memory import paused_for
+from ._once import first_time
 from .embedding import (
     EmbeddingRefused,
     as_text_batch,
     download_needed,
+    hub_cache_folder,
+    in_hub_cache,
     refuse_download,
+    remove_and_download,
     say_download,
+    wrong_model_file,
 )
 
 logger = logging.getLogger(__name__)
 
 MODEL_ID = "google/embeddinggemma-2"
 DEFAULT_REVISION = "914f7f89142e33e77833254d9c9b90c3cef7303b"
+# The files of the model, the only ones that are downloaded, with their SHA-256 at
+# that commit. The small ones say how the vectors are made (the chain of the
+# modules, the pooling, the prompts), so they count as much as the weights. A new
+# default revision needs new ones.
+_SHA256 = {
+    "1_Pooling/config.json": "8759bdf7c77efc7df7723f64856a593c8943b71ee38baf2a88771fbaf78438f9",
+    "2_Normalize/config.json": "cdb09dfca347a56aa2d691744e38d5ad3c7cbc2834e7181272b9a15328b82524",
+    "README.md": "b677a0ee2818c36f091b65fd3d9b4baea9f04d53b02b49cae916c74bf9682037",
+    "chat_template.jinja": "4b852efc0b9960283e735363331e6f325b33bc74bdbaa076f595bc4e9b94d85e",
+    "config.json": "b8f1e9931b57fbc054acdb445c41765d55b0074c58d145fa82839941ad1b5bb3",
+    "config_sentence_transformers.json": "031e56a498d33c349ab489a21885bcfe25b4fcba841149dc99e1e90d4a7c28f5",
+    "model.safetensors": "197a32965d4b1105faf060417baa899e193fb73cd401f42ec9295234d5553d79",
+    "modules.json": "3d02572a0455b832de67fb8e63a54981bc7e8b46e337c95e917bd8122a533bfd",
+    "preprocessor_config.json": "ea2ae257e901064abdd98dceb19f2b0da06af600bed15e0f99f5c85c37ee9d78",
+    "processor_config.json": "168f6a08522f3ce5dea596d94d003af2fd691742d4f41fe1f9d8cce76bfbf69c",
+    "sentence_bert_config.json": "b1bcd9f2dce3ae863b359e87d0710b5dbc3314a59ecb4e2f97c7778fc8e4b228",
+    "tokenizer.json": "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4",
+    "tokenizer.model": "e594c8a90eb08d8bda498ff4747977dc827ae0c3c56b5c0d41a605a22d02ef03",
+    "tokenizer_config.json": "17bd5d6e9364ca49a534e1502076593317c298d4a663623091ed45388f004874",
+}
 SUPPORTED_DIMENSIONS = frozenset({768, 512, 256, 128})
 SUPPORTED_MODALITIES = frozenset({"text", "text+vision", "text+audio", "all"})
 SUPPORTED_DEVICES = frozenset({"auto", "cuda", "mps", "cpu"})
@@ -343,23 +368,60 @@ class EmbeddingGemma2EmbeddingFunction:
             self.warn_if_device_unavailable()
         return selected
 
-    def _refuse_unless_on_disk(self) -> None:
-        """The libraries ask huggingface.co about a model that they have, unless they are offline,
-        and that is for the program that runs this one to say, when there is one."""
-        from huggingface_hub import constants, try_to_load_from_cache
+    def _folder(self) -> str:
+        """The folder of the model, after what is missing was downloaded and each file checked."""
+        found = in_hub_cache(MODEL_ID, self.revision, _SHA256)
+        if len(found) < len(_SHA256):
+            refuse_download("embeddinggemma2", hub_cache_folder(MODEL_ID))
+            found = self._download()
+        self._check(found)
+        return os.path.dirname(found["config.json"])
 
-        found = try_to_load_from_cache(MODEL_ID, "config.json", revision=self.revision)
-        if not isinstance(found, str):
-            repo = "models--" + MODEL_ID.replace("/", "--")
-            refuse_download("embeddinggemma2", os.path.join(constants.HF_HUB_CACHE, repo))
-        if not egress.hub_offline():
-            try:
-                egress.refuse_outside_ask(
-                    "loading the embedding model embeddinggemma2 with huggingface_hub online",
-                    "Set HF_HUB_OFFLINE=1 for the program that uses MemPalace.",
+    def _download(self) -> dict[str, str]:
+        from huggingface_hub import snapshot_download
+
+        say_download("embeddinggemma2", lambda model: download_needed(model, self.revision))
+        # token=False: the repo is public, and without it the library sends the user's stored
+        # Hugging Face token with each request.
+        snapshot_download(
+            MODEL_ID, revision=self.revision, allow_patterns=list(_SHA256), token=False
+        )
+        found = in_hub_cache(MODEL_ID, self.revision, _SHA256)
+        for name in _SHA256:
+            if name not in found:
+                why = "was not among the files that were downloaded"
+                remedy = "Copy it from a machine that has the published model."
+                if self.revision != DEFAULT_REVISION:
+                    remedy = (
+                        f"MemPalace knows the files of revision {DEFAULT_REVISION}, which it takes "
+                        "without embeddinggemma2_revision."
+                    )
+                raise wrong_model_file("embeddinggemma2", name, why, remedy)
+        return found
+
+    def _check(self, found: dict[str, str]) -> None:
+        if self.revision != DEFAULT_REVISION:
+            if first_time("embedding", "unchecked", self.revision):
+                logger.warning(
+                    "The files of embeddinggemma2 at revision %s are not checked: their SHA-256 "
+                    "are known only for the default revision.",
+                    self.revision,
                 )
-            except egress.EgressRefused as exc:
-                raise EmbeddingRefused(exc) from exc
+            return
+        names = {found[name]: name for name in _SHA256}
+        if wrong := _model_files.first_wrong({found[n]: sha256 for n, sha256 in _SHA256.items()}):
+            path, why = wrong
+            raise wrong_model_file("embeddinggemma2", names[path], why, remove_and_download(path))
+        # The libraries take some files only by their name, such as an adapter with weights of its
+        # own. Another program, or a version that did not check, may have downloaded one.
+        folder = Path(os.path.dirname(found["config.json"]))
+        for path in sorted(folder.rglob("*")):
+            name = path.relative_to(folder)
+            hidden = any(part.startswith(".") for part in name.parts)
+            if path.is_file() and str(path) not in names and not hidden:
+                why = "is not one of the published files"
+                remedy = f"Remove {path}, then run this again."
+                raise wrong_model_file("embeddinggemma2", name.as_posix(), why, remedy)
 
     def _load_model_for(self, device: str):
         try:
@@ -371,16 +433,22 @@ class EmbeddingGemma2EmbeddingFunction:
                 "transformers>=5.19.0, and torch. Install the EmbeddingGemma 2 extra."
             ) from exc
 
-        only_from_disk = egress.policy().level != egress.ASK
-        if only_from_disk:
-            self._refuse_unless_on_disk()
-        else:
-            say_download("embeddinggemma2", lambda model: download_needed(model, self.revision))
+        # The path, and not the name of the repository: that is a relative path too, so the library
+        # would load a folder of that name in the working folder, and it would ask the Hub about
+        # the model at each load.
+        folder = self._folder()
+        if egress.policy().level != egress.ASK and not egress.hub_offline():
+            try:
+                egress.refuse_outside_ask(
+                    "loading the embedding model embeddinggemma2 with huggingface_hub online",
+                    "Set HF_HUB_OFFLINE=1 for the program that uses MemPalace.",
+                )
+            except egress.EgressRefused as exc:
+                raise EmbeddingRefused(exc) from exc
         model = SentenceTransformer(
-            MODEL_ID,
+            folder,
             device=device,
-            revision=self.revision,
-            local_files_only=only_from_disk,
+            local_files_only=True,
             model_kwargs={"dtype": torch.float32},
             config_kwargs=_config_kwargs(self.modalities),
         )

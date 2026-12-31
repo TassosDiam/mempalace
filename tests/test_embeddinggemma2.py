@@ -94,15 +94,15 @@ def test_rejects_unsupported_devices(device):
         EmbeddingGemma2EmbeddingFunction(device=device)
 
 
-def test_model_load_is_lazy_and_uses_pinned_revision_float32(monkeypatch):
+def test_model_load_is_lazy_and_uses_float32(monkeypatch):
     captured = {}
 
     class _Torch:
         float32 = "float32"
 
     class _SentenceTransformer:
-        def __init__(self, model_id, **kwargs):
-            captured.update(model_id=model_id, kwargs=kwargs)
+        def __init__(self, folder, **kwargs):
+            captured.update(folder=folder, kwargs=kwargs)
 
     monkeypatch.setitem(sys.modules, "torch", _Torch())
     monkeypatch.setitem(
@@ -111,14 +111,14 @@ def test_model_load_is_lazy_and_uses_pinned_revision_float32(monkeypatch):
         SimpleNamespace(SentenceTransformer=_SentenceTransformer),
     )
     provider = EmbeddingGemma2EmbeddingFunction(modalities="text+vision", device="cpu")
+    monkeypatch.setattr(provider, "_folder", lambda: "/models/embeddinggemma2")
     assert provider._model is None
     model = provider._load_model_for("cpu")
     assert model is not None
-    assert captured["model_id"] == MODEL_ID
+    assert captured["folder"] == "/models/embeddinggemma2"
     assert captured["kwargs"] == {
         "device": "cpu",
-        "revision": DEFAULT_REVISION,
-        "local_files_only": False,
+        "local_files_only": True,
         "model_kwargs": {"dtype": "float32"},
         "config_kwargs": {"audio_config": None},
     }

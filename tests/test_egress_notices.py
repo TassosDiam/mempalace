@@ -419,21 +419,15 @@ def test_a_model_that_has_to_be_downloaded_is_named(conf, palace, no_models, mod
     assert _found(palace) == []
 
 
-def test_the_question_of_embeddinggemma2_at_each_load_is_named(
-    conf, palace, no_models, monkeypatch
-):
-    """It is asked also when the model is there, so without the row the status would be wrong."""
-    from huggingface_hub import constants
-
-    from mempalace.embeddinggemma2 import DEFAULT_REVISION, MODEL_ID
+def test_a_model_on_the_disk_has_no_row(conf, palace, no_models):
+    from mempalace.embeddinggemma2 import _SHA256, DEFAULT_REVISION, MODEL_ID
 
     folder = no_models / ("models--" + MODEL_ID.replace("/", "--")) / "snapshots" / DEFAULT_REVISION
-    folder.mkdir(parents=True)
-    (folder / "config.json").touch()
     conf(embedding_model="embeddinggemma2")
-    (found,) = _found(palace)
-    assert found.what == "question about the model embeddinggemma2, no text"
-    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    for name in _SHA256:
+        assert len(_found(palace)) == 1
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).touch()
     assert _found(palace) == []
 
 

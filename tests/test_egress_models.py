@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from test_egress import settings  # noqa: F401
@@ -18,7 +17,6 @@ from test_embedding_model_fallback import (  # noqa: F401
 )
 
 from mempalace import _net, cli, closet_llm, egress, embedding, llm_client
-from mempalace.embeddinggemma2 import EmbeddingGemma2EmbeddingFunction
 from mempalace.llm_client import LLMError, OllamaProvider, OpenAICompatProvider, get_provider
 
 _STRICT = ["local-only", "deny"]
@@ -473,69 +471,3 @@ def test_a_fault_in_the_notice_does_not_stop_the_model(settings, minilm, monkeyp
 
 def test_openai_compat_has_nothing_to_download(settings):  # noqa: F811
     assert embedding.download_needed("openai-compat") is None
-
-
-@pytest.fixture
-def sentence_transformers(monkeypatch):
-    """Stands in for the library; gives what it was called with."""
-    calls = []
-
-    def load(model, **options):
-        calls.append(options)
-        return SimpleNamespace(max_seq_length=None, tokenizer=None)
-
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(float32="float32"))
-    monkeypatch.setitem(
-        sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=load)
-    )
-    return calls
-
-
-def test_embeddinggemma2_is_named_before_it_is_downloaded(
-    settings,  # noqa: F811
-    hub_cache,
-    sentence_transformers,
-    caplog,
-):
-    """In the revision that is asked for, and with no size, which is not known here."""
-    from mempalace.embeddinggemma2 import MODEL_ID
-
-    settings(egress_policy="ask")
-    revision = "a" * 40
-    made = EmbeddingGemma2EmbeddingFunction(device="cpu", revision=revision)
-    hub_cache(MODEL_ID, revision, "config.json")
-    made._load_model_for("cpu")
-    assert _downloads(caplog) == []
-    made.revision = "b" * 40
-    made._load_model_for("cpu")
-    (line,) = _downloads(caplog)
-    assert "embeddinggemma2 " in line and "()" not in line
-    assert "Downloading it from https://huggingface.co. No text" in line
-    assert len(sentence_transformers) == 2
-
-
-@pytest.mark.parametrize("level", _STRICT)
-def test_embeddinggemma2_comes_from_the_disk_or_not_at_all(
-    settings,  # noqa: F811
-    hub_cache,
-    sentence_transformers,
-    monkeypatch,
-    level,
-):
-    from mempalace.embeddinggemma2 import DEFAULT_REVISION, MODEL_ID
-
-    settings(egress_policy=level)
-    monkeypatch.setattr(egress, "hub_offline", lambda: True)
-    made = EmbeddingGemma2EmbeddingFunction(device="cpu")
-    with pytest.raises(embedding.EmbeddingRefused, match="download of .* embeddinggemma2 "):
-        made._load_model_for("cpu")
-    hub_cache(MODEL_ID, DEFAULT_REVISION, "config.json")
-    made._load_model_for("cpu")
-    assert [call["local_files_only"] for call in sentence_transformers] == [True]
-
-    # A program that uses MemPalace as a library has the hub library online, and that is its own.
-    monkeypatch.setattr(egress, "hub_offline", lambda: False)
-    with pytest.raises(embedding.EmbeddingRefused, match="online") as raised:
-        made._load_model_for("cpu")
-    assert "HF_HUB_OFFLINE=1" in raised.value.remedy
-    assert len(sentence_transformers) == 1

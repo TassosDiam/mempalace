@@ -34,7 +34,7 @@ uv pip install --python .venv/embeddinggemma2/bin/python torch --index-url https
 python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 ```
 
-Model loading is lazy. First inference downloads the pinned model to the Hugging Face cache; subsequent inference is local. After the model is cached, set `HF_HUB_OFFLINE=1` to disable further model downloads. This does not configure other MemPalace services or providers.
+Model loading is lazy. First inference downloads the 14 files of the pinned model (about 1.5 GB) to the Hugging Face cache, with a line that says so. Each file is compared with its published SHA-256 before anything reads it. A file that differs, or one in that folder that was not published, is refused by name, and nothing is deleted. The model is then loaded from that folder alone, so once it is on the disk no request is made. With `egress_policy` at `local-only` or `deny` a missing model is refused and not downloaded.
 
 ## Configuration
 
@@ -47,7 +47,7 @@ Environment values override the corresponding `config.json` values:
 | `embeddinggemma2_modalities` | `MEMPALACE_EMBEDDINGGEMMA2_MODALITIES` | `text` (default), `text+vision`, `text+audio`, `all` |
 | `embedding_device` | `MEMPALACE_EMBEDDING_DEVICE` | `auto` (default), `cuda`, `mps`, `cpu` |
 | `embeddinggemma2_batch_size` | `MEMPALACE_EMBEDDINGGEMMA2_BATCH_SIZE` | Unset: 32 on CUDA, 4 on CPU/MPS. A positive integer applies on every device |
-| `embeddinggemma2_revision` | `MEMPALACE_EMBEDDINGGEMMA2_REVISION` | Immutable 40-character model commit SHA |
+| `embeddinggemma2_revision` | `MEMPALACE_EMBEDDINGGEMMA2_REVISION` | Immutable 40-character model commit SHA. The files of any other than the default are not checked, and a warning says so |
 
 The default revision is [`914f7f89142e33e77833254d9c9b90c3cef7303b`](https://huggingface.co/google/embeddinggemma-2/tree/914f7f89142e33e77833254d9c9b90c3cef7303b). Model, dimension, modalities, revision and prompt version identify the vector space. Changing these values on a populated palace requires rebuilding, not relabelling old vectors.
 
@@ -122,7 +122,7 @@ MEMPALACE_RUN_EG2_INTEGRATION=1 MEMPALACE_RUN_EG2_MULTIMODAL=1 \
   python -m pytest tests/test_embeddinggemma2_integration.py -q
 ```
 
-The generated speech/video codec test needs macOS `say` and FFmpeg; other platforms skip that fixture. These integration tests may download weights unless `HF_HUB_OFFLINE=1` is set after caching them.
+The generated speech/video codec test needs macOS `say` and FFmpeg; other platforms skip that fixture. These integration tests download the weights when they are not in the cache.
 
 A local Mac acceptance trial used ten existing text/code files and ten existing media assets, with twenty locked known-answer questions. Both 768-dimensional and rebuilt 512-dimensional palaces retrieved all twenty expected files within five results. Repeated ingestion, restarted CLI/MCP, corrupt files, missing references and full record/identity comparisons passed. This hand-picked corpus is an acceptance test, not a general retrieval benchmark or cross-platform validation.
 

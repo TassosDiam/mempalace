@@ -305,7 +305,7 @@ def test_onnx_batch_size_setting_does_not_size_gemma2(eg2_config, monkeypatch):
 
 def _load_with(monkeypatch, *, max_seq_length, positions=None):
     class _SentenceTransformer:
-        def __init__(self, model_id, **kwargs):
+        def __init__(self, folder, **kwargs):
             self.max_seq_length = max_seq_length
             text_config = SimpleNamespace(max_position_embeddings=positions)
             self._first = SimpleNamespace(
@@ -321,7 +321,9 @@ def _load_with(monkeypatch, *, max_seq_length, positions=None):
         "sentence_transformers",
         SimpleNamespace(SentenceTransformer=_SentenceTransformer),
     )
-    return EmbeddingGemma2EmbeddingFunction(device="cpu")._load_model_for("cpu")
+    provider = EmbeddingGemma2EmbeddingFunction(device="cpu")
+    monkeypatch.setattr(provider, "_folder", lambda: "/models/embeddinggemma2")
+    return provider._load_model_for("cpu")
 
 
 def test_unbounded_max_seq_length_is_capped_at_the_context_window(monkeypatch):

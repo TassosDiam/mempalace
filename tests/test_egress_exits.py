@@ -555,7 +555,11 @@ def test_no_connection_is_opened_outside_the_gate():
         # A model that is not on the disk is refused outside "ask". httpx is imported for its
         # error class, which chromadb raises.
         "mempalace/embedding.py": {"hf_hub_download", "httpx"},
-        "mempalace/embeddinggemma2.py": {"SentenceTransformer", "sentence_transformers"},
+        "mempalace/embeddinggemma2.py": {
+            "SentenceTransformer",
+            "sentence_transformers",
+            "snapshot_download",
+        },
     }
     found = {}
     for folder in ("mempalace", "plugins"):

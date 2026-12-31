@@ -157,8 +157,7 @@ def _new_version(_palace_path: str) -> Iterator[Connection]:
 
 
 def _model(_palace_path: str) -> Iterator[Connection]:
-    """The download of a model that is not here yet, which only "ask" allows, and the question
-    about ``embeddinggemma2`` at each load."""
+    """The download of a model that is not here yet, which only "ask" allows."""
     from .config import MempalaceConfig
     from .embedding import download_needed
 
@@ -167,18 +166,10 @@ def _model(_palace_path: str) -> Iterator[Connection]:
     config = MempalaceConfig()
     model = config.embedding_model
     needed = download_needed(model)
-    if needed is not None:
-        what, url = f"download of the model {model}, no text", needed.url
-    elif model == "embeddinggemma2":
-        from huggingface_hub import constants
-
-        if constants.HF_HUB_OFFLINE:
-            return
-        what, url = f"question about the model {model}, no text", constants.ENDPOINT
-    else:
+    if needed is None:
         return
     setting = config.where_set("MEMPALACE_EMBEDDING_MODEL", "embedding_model")
-    yield from _judged(what, url, setting, lambda: None)
+    yield from _judged(f"download of the model {model}, no text", needed.url, setting, lambda: None)
 
 
 def _closet_llm(_palace_path: str) -> Iterator[Connection]:
