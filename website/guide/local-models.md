@@ -67,4 +67,11 @@ The core memory stack can run offline:
 - **ChromaDB** on your machine — vector storage and search
 - **Local model** on your machine — reasoning and responses
 - **AAAK** for compression — optional, no cloud dependency
-- **Optional reranking or external model integrations** may introduce cloud calls, depending on how you configure the system
+
+To make sure that nothing connects to another machine, set the level in `config.json`:
+
+```json
+{ "egress_policy": "deny" }
+```
+
+The embedding model is downloaded when it is first needed, so mine once before you set it. `deny` also refuses an Ollama model whose name ends in `:cloud` or `-cloud`. See [Network Access](/guide/network).

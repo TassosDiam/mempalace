@@ -10,6 +10,7 @@ Release checks are disabled by default. Enable weekly checks explicitly with
 `mempalace update configure --enable --installer uv-tool` (using `pipx` or
 `pip` when that is how the runtime was installed), or disable them with `--disable`.
 `mempalace update check` performs an explicit check regardless of that setting.
+It asks `https://pypi.org`, so [`egress_policy`](/guide/network#the-levels) has to be `ask`.
 `mempalace update plan` prints the runtime, skill, restart, and tool-refresh
 actions but never executes them. Command actions use structured `argv`; for a
 `pip` installation the first argument is the exact interpreter running
@@ -33,7 +34,12 @@ mempalace init .                     # initialize from the current directory
 |---------|------------------------------------------------------------------------------|
 | `<dir>` | **Required.** Project directory to scan. Pass `.` for the current directory. |
 | `--yes` | Auto-accept all detected entities                                            |
-| `--embedding-model` | Record the embedding model in `config.json`: `embeddinggemma` (multilingual, ~300 MB download), `minilm` (English-only, ~30 MB), `embeddinggemma2` or `openai-compat` |
+| `--embedding-model` | Record the embedding model in `config.json`: `embeddinggemma` (multilingual, ~300 MB download), `minilm` (English-only, ~80 MB), `embeddinggemma2` or `openai-compat` |
+| `--no-llm` | Do not use an LLM to sort what was found. Without it, `init` uses Ollama on this machine if it answers |
+| `--llm-provider`, `--llm-model` | `ollama` (default), `openai-compat` or `anthropic`, and the model |
+| `--llm-endpoint` | Address of the LLM. Default for Ollama: `http://localhost:11434` |
+| `--llm-api-key` | Key of the LLM. Without it, `ANTHROPIC_API_KEY` is used for `https://api.anthropic.com`. With `OPENAI_API_KEY` alone `init` skips the LLM and says so |
+| `--accept-external-llm` | Answer yes ahead to the question below, for runs that cannot answer |
 
 What it does:
 
@@ -44,6 +50,10 @@ What it does:
 
 Running `mempalace init` with no argument will exit with
 `error: the following arguments are required: dir`.
+
+An LLM outside your network gets excerpts of the files in `<dir>`. `init` asks
+before it sends anything, and no answer means no. See
+[Network Access](/guide/network#llms).
 
 ## `mempalace mine`
 
@@ -147,7 +157,7 @@ mempalace compress --config entities.json
 
 ## `mempalace status`
 
-Show what's been filed — drawer count, wing/room breakdown. It also says which [`convo.capture`](/guide/mining#what-is-stored) applies and, for each folder in [`exclude_projects`](/guide/mining#projects-that-are-never-stored), how many files of sessions on this machine it keeps out. That count reads all of them, so with a list the command takes a few seconds more. One line says when [`mempalace privacy scan`](#mempalace-privacy-scan) last ran on this palace, by which rules, and what it found. Another says whether this process overwrites the memory it frees. ChromaDB saves the unused part of an index file as it found it in memory, and without that it can hold text of another palace that the same process had open. It works on Linux with glibc's allocator, in every MemPalace command and server; an application that loads MemPalace as a library keeps its own setting.
+Show what's been filed — drawer count, wing/room breakdown. It also says which [`convo.capture`](/guide/mining#what-is-stored) applies and, for each folder in [`exclude_projects`](/guide/mining#projects-that-are-never-stored), how many files of sessions on this machine it keeps out. That count reads all of them, so with a list the command takes a few seconds more. One line says when [`mempalace privacy scan`](#mempalace-privacy-scan) last ran on this palace, by which rules, and what it found. Another says whether this process overwrites the memory it frees. ChromaDB saves the unused part of an index file as it found it in memory, and without that it can hold text of another palace that the same process had open. It works on Linux with glibc's allocator, in every MemPalace command and server; an application that loads MemPalace as a library keeps its own setting. The part `Network` lists [each connection to another machine](/guide/network#seeing-what-connects), what goes there and which setting names it, and names other copies of MemPalace on this machine. It looks up no name.
 
 ```bash
 mempalace status
@@ -472,6 +482,9 @@ with a conventional `*-codex` or `*-claude` identity, releases its logstream
 connection, and starts the runner without a shell. Broadcast tasks require a
 concrete `--agent`. It does not add permission-bypass flags or weaken the
 runner's sandbox and approval policy.
+
+The runner sends what it reads to its own provider, so `launch` works only with
+[`egress_policy`](/guide/network#what-connects) set to `ask`.
 
 | Subcommand | Description |
 |------------|-------------|

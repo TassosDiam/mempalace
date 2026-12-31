@@ -12,11 +12,13 @@ Palace overview: total drawers, wing and room counts, AAAK spec, and memory prot
 
 **Parameters:** None
 
-**Returns:** `{ total_drawers, wings, rooms, protocol, aaak_dialect, sqlite_integrity, library_versions, updates[, redaction][, sync] }`
+**Returns:** `{ total_drawers, wings, rooms, protocol, aaak_dialect, sqlite_integrity, library_versions, updates, network[, redaction][, sync] }`
 
 `redaction` is there only while secret redaction is turned off on the server. It is one line that names the setting that turned it off.
 
 `sync` is there only when [events of peers were refused, or events here are not given to peers](/guide/shared-brain#coordinating-across-machines), for a secret in them. It is one line with their number and the rules they met, and with what peers are not given.
+
+`network` is `{ egress_policy, set_by, connections: [{ what, to, where, refused }] }`: the [level](/guide/network#the-levels) that counts and where it comes from (`config.json`, `MEMPALACE_EGRESS_POLICY` or `default`), and each connection to another machine that the settings name. `where` says what kind of address it is, and `refused` is there only when the level does not allow the connection. An empty list means that MemPalace connects to no other machine. No name is looked up for this.
 
 `library_versions` reports the versions this server loaded and whether they still match what is installed on disk. `stale: true` means they no longer match, which happens when the package is upgraded or removed while the server is running; write tools are then refused with error `-32005` until the server is restarted, unless `MEMPALACE_MCP_ALLOW_STALE_LIBRARY=1` is set in its environment, in which case `gate_disabled_by` names that variable. An `unreadable` key lists the distributions the check is not covering — either their installed metadata could not be read, or they could not be resolved at all when the server started — so `stale: false` is never mistaken for "checked and fine" when nothing was checked.
 

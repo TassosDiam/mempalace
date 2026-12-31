@@ -79,7 +79,9 @@ tailnet or HTTPS reverse proxy at a name like `memory.example.com`. The full
 hub-side recipe — bearer tokens, `MEMPALACE_MCP_EXTRA_ALLOWED_HOSTS` for the
 fronted hostname, TLS options, networked storage backends, Docker/systemd —
 lives in [Remote / Team Server](/guide/remote-server); follow that guide
-once, then connect each remote agent:
+once, then connect each remote agent. A hub behind a proxy needs
+[`egress_policy`](/guide/network#serving-other-machines) set to `ask`, the
+default:
 
 ```bash
 claude mcp add --transport http mempalace https://memory.example.com/mcp \
@@ -571,6 +573,13 @@ Two steps per machine:
    `token`: the path of a file holding it, read on every sync, so a rotated
    file takes effect without a restart. A relative path is resolved against
    the palace directory that holds `peers.json`. Setting both is refused.
+
+   A peer in this file is allowed by being there. Its token still goes only over
+   `https`, or over `http://` when `egress_hosts` has an `http://` entry for the
+   peer, such as `http://192.168.1.21:8765`. With `egress_policy` set to
+   `local-only` a peer has to be on the private network, and a full name has to
+   be in `egress_hosts` too. With `deny` there is no sync with another machine.
+   See [Network Access](/guide/network).
 
    The hub's background loop picks up `peers.json` changes within one sync
    cycle — events and artifacts converge every `MEMPALACE_SYNC_INTERVAL`

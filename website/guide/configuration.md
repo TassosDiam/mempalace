@@ -42,6 +42,8 @@ the palace in that folder, instead of yours.
 | `secret_shapes` | `"hinted"` | Whether long random runs go only near a word such as `key`, or everywhere (`"all"`). |
 | `secret_env` | `true` | Replace the values of exported variables whose name says secret. |
 | `secret_env_names`, `secret_env_ignore` | `[]` | Variables to add to those, and to leave out. |
+| `egress_policy` | `ask` | How far MemPalace may connect: `ask`, `local-only` or `deny`, see [Network Access](/guide/network#the-levels). |
+| `egress_hosts` | `[]` | External servers that may get text, and servers that may get a key unencrypted, see [Allowing a Server](/guide/network#allowing-a-server). |
 | `mine_allowed_roots` | `[]` | Folders, as absolute paths, that `mempalace_mine` stays in. A session in a project mines only its own folder, with or without them; one in no project, such as the home folder, mines nothing else. `mempalace_sync` with `apply` follows the same rule in a session. A hub that other machines can reach needs them, see [Remote Server](/guide/remote-server#operating-notes). |
 | `post_mine_integrity_check` | `scoped` | What a mine that wrote anything checks at its end. `scoped` scans the rows it wrote for a raw NUL or invalid UTF-8 and quick_checks the `embeddings` / `embedding_metadata` tables, in a child process; the whole-database `PRAGMA quick_check` (which checks FTS5 on SQLite 3.44+) runs on the first mine after a writer died mid-write, when the last clean full check is older than `integrity_full_check_interval_hours`, or on demand with `mempalace integrity-check`. `full` restores the whole-database check after every writing mine. |
 | `integrity_full_check_interval_hours` | `24` | How long a clean full check stays fresh before a writing mine runs another. `0` turns the interval off; a batch runner can then run `mempalace integrity-check` once at the end. |
@@ -49,8 +51,9 @@ the palace in that folder, instead of yours.
 | `hnsw_max_link_ratio` | `10` | Largest `link_lists.bin` / `data_level0.bin` size ratio a ChromaDB write accepts in any HNSW segment of the palace (only once `link_lists.bin` occupies over 64 MiB on disk). Past it writes are refused, so a runaway index cannot fill the disk; stop MemPalace processes and run `mempalace repair rebuild-index`. `0` turns the check off. |
 
 Each setting resolves from its environment variable first, then
-`config.json`, then the default (`backend` is the exception: `config.json`
-wins over `MEMPALACE_BACKEND`). `mempalace init` creates `config.json` only
+`config.json`, then the default. There are two exceptions: for `backend`,
+`config.json` wins over `MEMPALACE_BACKEND`, and for `egress_policy` the
+stricter of the two holds. `mempalace init` creates `config.json` only
 when there is none, and records only what you chose: `--palace`, `--lang`
 and `--backend`. Defaults stay out of the file, so a later release's defaults
 still reach you, and a `MEMPALACE_PALACE_PATH` set in your shell is not
@@ -131,6 +134,21 @@ Macs. Use an ONNX model with compatible dependencies, or a configured
 that is already installed; macOS and Python requirements still depend on its
 packages. Available MPS support is checked at runtime on Apple Silicon.
 
+### An embedding server
+
+With `openai-compat` a server computes the embeddings: LM Studio, llama.cpp,
+vLLM, Ollama or another one with an OpenAI-compatible `/v1/embeddings` endpoint.
+
+| Key | Variable | Description |
+|-----|----------|-------------|
+| `embedding_api_url` | `MEMPALACE_EMBEDDING_API_URL` | Address of the server, such as `http://localhost:1234/v1` |
+| `embedding_api_model` | `MEMPALACE_EMBEDDING_API_MODEL` | Name of the model there |
+| `embedding_api_key` | `MEMPALACE_EMBEDDING_API_KEY` | Its key, if it wants one |
+
+The server gets every text you store and every search. One outside your network
+has to be in [`egress_hosts`](/guide/network#allowing-a-server), and a key goes
+to another machine only with `https`.
+
 ## Storage backends
 
 ChromaDB is the default and needs no configuration. MemPalace also ships a
@@ -156,7 +174,8 @@ in `config.json`.
 When a server-mode backend points anywhere other than your own local or trusted
 self-hosted service, MemPalace sends and stores verbatim drawer text and
 metadata there. That is an explicit, deliberate backend choice — never the
-default.
+default. A server outside your network also has to be in `egress_hosts`, and a
+key goes to another machine only encrypted, see [Network Access](/guide/network).
 :::
 
 Server-mode backends isolate tenants by namespace and write a local marker file
@@ -239,6 +258,10 @@ A networked SQL/JSONB backend. Install the driver with
 `pip install mempalace[pgvector]`; the server must have the `vector` extension
 available.
 
+The connection to another machine always uses TLS. Without an `sslmode` in the
+connection string it is `require`; `verify-full` also checks who answers. Write
+the host in the connection string: a service file (`PGSERVICE`) is refused.
+
 | Variable | Default | Description |
 | -------- | ------- | ----------- |
 | `MEMPALACE_PGVECTOR_DSN` | `postgresql://localhost:5432/mempalace` | Postgres connection string |
@@ -261,6 +284,9 @@ export MEMPALACE_PGVECTOR_SHARED_NAMESPACE=fleet
 
 or `"pgvector_shared_namespace": "fleet"` in `config.json`. The local path then
 drops out of the table name and every node resolves the same tables.
+
+A full name such as `db.internal` also needs `"egress_hosts": ["db.internal"]`
+in the `config.json` of every node, even when it is on your own network.
 
 - Leave it unset for a single-machine palace — naming is unchanged and existing
   palaces need no migration.
@@ -362,6 +388,7 @@ python -m mempalace.mcp_server --palace /custom/palace
 | `MEMPALACE_REDACT_SECRETS` | Override `redact_secrets` (`0` stores secrets as they are), see [Secret Redaction](/guide/redaction#settings) |
 | `MEMPALACE_REDACT_OUTPUT` | Override `redact_output` (`0` shows stored text as it is) |
 | `MEMPALACE_REDACT_PRIVATE_SPANS` | Override `redact_private_spans` |
+| `MEMPALACE_EGRESS_POLICY` | Makes `egress_policy` stricter for one shell or service, never looser, see [Network Access](/guide/network#the-levels) |
 | `MEMPALACE_MINE_ALLOWED_ROOTS` | Override `mine_allowed_roots`: absolute paths separated by `:` (`;` on Windows) |
 | `MEMPALACE_MAX_BACKUPS` | Override `max_backups` retention count (`0` disables pruning) |
 | `MEMPALACE_POST_MINE_INTEGRITY_CHECK` | Override `post_mine_integrity_check` (`scoped` or `full`) |

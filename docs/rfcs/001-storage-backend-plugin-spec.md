@@ -313,7 +313,20 @@ class BaseBackend(ABC):
     def health(self, palace: PalaceRef | None = None) -> HealthStatus:
         """Return health. With palace=None, probe the backend itself."""
         return HealthStatus.ok()
+
+    @classmethod
+    def egress_targets(cls) -> Iterable[str] | None:
+        """The servers this backend connects to, as it is configured now. Default: does not say."""
+        return None
 ```
+
+**Network targets.** The user decides which machines get the palace (`egress_policy` and `egress_hosts` in `config.json`), and core checks a backend of another package against that before it is created. `egress_targets()` is what core checks:
+
+- Each item is a URL of `http`, `https`, `postgresql` or, for any other protocol, `tcp` with a port: `tcp://db.example.com:9042`. Only `https` counts as encrypted. An external target with another scheme needs an `http://host:port` entry in `egress_hosts`, also when the backend itself uses TLS, or the name of the backend.
+- An empty iterable says that the backend opens no connection. A local-only backend SHOULD return `()`.
+- `None` says nothing. The user then has to allow the backend by name, with `backend:<name>` in `egress_hosts`, and it is not used with `local-only` or `deny`.
+- It is asked each time the backend is selected, before any instance exists. It MUST NOT connect or look up names; it only reads the configuration.
+- Core cannot check the answer against what the backend does. A backend MUST list every server it sends text or metadata to.
 
 ### 2.4 Semantics of `create`
 

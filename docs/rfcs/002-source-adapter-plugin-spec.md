@@ -134,7 +134,15 @@ def source_summary(self, *, source: SourceRef) -> SourceSummary:
 
 def close(self) -> None:
     return None
+
+@classmethod
+def egress_targets(cls) -> Iterable[str] | None:
+    """The servers this adapter connects to, as it is configured now.
+    Default: does not say."""
+    return None
 ```
+
+`egress_targets()` follows RFC 001 §2.3. The URLs it returns have to be allowed by the network settings of the user before the adapter runs. An adapter that reads only local files SHOULD return `()`. One that returns `None` has to be allowed by name, with `source:<name>` in `egress_hosts`, and does not run with `egress_policy` set to `local-only` or `deny`.
 
 Core's incremental loop (pseudocode):
 

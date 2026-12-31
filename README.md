@@ -36,7 +36,7 @@ interface is defined in [`mempalace/backends/base.py`](mempalace/backends/base.p
 and alternative backends can be dropped in without touching the rest of
 the system.
 
-Nothing leaves your machine unless you opt in.
+Nothing leaves your machine unless you [opt in](https://mempalaceofficial.com/guide/network.html).
 
 Secrets are the one exception to verbatim. Keys, tokens and passwords are
 replaced with a placeholder before text is stored, and hidden again when it is
@@ -388,8 +388,8 @@ idempotent and resume-safe.
 
 - Python 3.10+
 - A vector-store backend (ChromaDB by default)
-- ~300 MB disk for the embedding model. Pick it with `mempalace init --embedding-model`: `embeddinggemma` (embeddinggemma-300m, multilingual, 100+ languages, recommended) or `minilm` (all-MiniLM-L6-v2, English-only, ~30 MB). See the docstring at [`mempalace/embedding.py`](mempalace/embedding.py) for details and migration notes.
-- Optional — compute embeddings on a server instead of locally. Set `embedding_model: "openai-compat"` in `~/.mempalace/config.json` together with `embedding_api_url` / `embedding_api_model` (and `embedding_api_key` if the server needs auth) to use any OpenAI-compatible `/v1/embeddings` endpoint — LM Studio, llama.cpp, vLLM, Ollama's OpenAI shim, or a self-hosted server (e.g. a larger multilingual or GPU-served embedder). Each key is overridable via the matching `MEMPALACE_EMBEDDING_API_*` env var. When the endpoint is on your machine or LAN, no content leaves your network. Switching to it requires `mempalace repair rebuild-index` (different vector space).
+- ~300 MB disk for the embedding model. Pick it with `mempalace init --embedding-model`: `embeddinggemma` (embeddinggemma-300m, multilingual, 100+ languages, recommended) or `minilm` (all-MiniLM-L6-v2, English-only, ~80 MB). See the docstring at [`mempalace/embedding.py`](mempalace/embedding.py) for details and migration notes.
+- Optional — compute embeddings on a server instead of locally. Set `embedding_model: "openai-compat"` in `config.json` together with `embedding_api_url` / `embedding_api_model` (and `embedding_api_key` if the server needs auth) to use any OpenAI-compatible `/v1/embeddings` endpoint — LM Studio, llama.cpp, vLLM, Ollama's OpenAI shim, or a self-hosted server (e.g. a larger multilingual or GPU-served embedder). Each key is overridable via the matching `MEMPALACE_EMBEDDING_API_*` env var. When the endpoint is on your machine or LAN, no content leaves your network; an external one has to be in [`egress_hosts`](https://mempalaceofficial.com/guide/network.html#allowing-a-server), and a key goes to another machine only with `https`. Switching to it requires `mempalace repair rebuild-index` (different vector space).
 
 For GPU setup, see the [model/device support table](website/guide/configuration.md#embedding-models-and-devices).
 On Apple Silicon, CPU is expected for MiniLM and EmbeddingGemma ONNX: MiniLM

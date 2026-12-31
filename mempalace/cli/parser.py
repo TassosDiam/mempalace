@@ -132,7 +132,7 @@ def _run_command():
         help=(
             "Embedding model to record in config.json for this palace. "
             "embeddinggemma is multilingual (~300 MB download); minilm is "
-            "English-only (~30 MB). Left unset, the configured or default model applies."
+            "English-only (~80 MB). Left unset, the configured or default model applies."
         ),
     )
     p_init.add_argument(
@@ -185,10 +185,9 @@ def _run_command():
         "--accept-external-llm",
         action="store_true",
         help=(
-            "Bypass the interactive consent prompt that fires when an external "
-            "LLM is configured via an environment-variable API key. "
-            "Use this in CI / non-interactive runs where you've already decided "
-            "the external send is acceptable."
+            "Answer yes ahead to the question init asks before it sends excerpts "
+            "of this folder to an external LLM. Use this in CI / non-interactive "
+            "runs where you've already decided the external send is acceptable."
         ),
     )
 

@@ -57,6 +57,16 @@ export MEMPALACE_MILVUS_URI=https://your-cluster.api.region.zillizcloud.com
 export MEMPALACE_MILVUS_TOKEN=your-token
 ```
 
+Zilliz Cloud is outside your network, so allow it in the `config.json` of the
+server host:
+
+```json
+{ "egress_hosts": ["your-cluster.api.region.zillizcloud.com"] }
+```
+
+The same goes for a managed Qdrant or Postgres. See
+[Network Access](/guide/network#allowing-a-server).
+
 Prefer Qdrant? It needs no extra Python package — MemPalace talks to its REST
 API directly.
 
@@ -77,7 +87,9 @@ export MEMPALACE_QDRANT_API_KEY=your-qdrant-api-key   # if your Qdrant requires 
 ```
 
 The Qdrant API key can come from a file instead: see
-[Secrets from files](#secrets-from-files).
+[Secrets from files](#secrets-from-files). It goes to another machine only with
+`https`, or with an [`http://` entry](/guide/network#allowing-a-server) in
+`egress_hosts`. That holds for the token of Milvus too.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -99,7 +111,8 @@ The backend can also be set with `--backend milvus` (or `qdrant` /
 
 Prefer Postgres? Install `pip install mempalace[pgvector]`, point
 `MEMPALACE_BACKEND=pgvector` at a database with the `vector` extension, and
-the rest of this guide applies unchanged. If more than one machine talks to
+the rest of this guide applies unchanged. A database on another machine must
+accept TLS. If more than one machine talks to
 that database and they are meant to share one palace, set the same
 `MEMPALACE_PGVECTOR_SHARED_NAMESPACE` on each — without it, pgvector table
 names include each node's local palace path and the nodes silently end up with
@@ -172,6 +185,14 @@ TLS-terminating reverse proxy (nginx/Caddy/Traefik) — never expose plaintext
 The underlying server is `mempalace-mcp --transport http` (the same flags exist
 there if you'd rather wire the token/TLS yourself); `mempalace serve` is the
 turnkey wrapper over it.
+
+### Who may connect
+
+`egress_policy` on the server host decides which addresses are answered: with
+`ask`, the default, whoever has the token; with `local-only`, this machine and
+the private network; with `deny`, this machine alone, and `--host 0.0.0.0` is
+refused. A proxy in front works only with `ask`. See
+[Serving Other Machines](/guide/network#serving-other-machines).
 
 ## 4. Connect a client
 
@@ -280,7 +301,9 @@ messages between machines.
   `Restart=on-failure`), because the watchdog exits `0`.
 - **Fronting proxies (Tailscale, nginx)**: the recommended personal-fleet
   setup is a loopback bind behind a tailnet-only proxy — nothing touches the
-  physical LAN and the tailnet provides encryption plus device identity:
+  physical LAN and the tailnet provides encryption plus device identity. It
+  needs `egress_policy` set to `ask`, since behind a proxy the server cannot see
+  where a client is:
 
   ```bash
   MEMPALACE_MCP_HTTP_TOKEN="$(cat ~/.mempalace/server/<key>/token)" \
@@ -434,3 +457,4 @@ stays out of the server process's environment too. A token given with `--token` 
 - [MCP Integration](/guide/mcp-integration) — the tools clients get once connected
 - [Configuration](/guide/configuration) — config file, identity, environment variables
 - [Local Models](/guide/local-models) — keeping embedding and any LLM assist local
+- [Network Access](/guide/network) — what may connect to another machine, and how to allow a server

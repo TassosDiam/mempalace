@@ -122,7 +122,7 @@ Your machine takes secrets out before it sends text to a hub, and hides them in 
 
 - **A password alone.** `kettle9orchard` in a sentence looks like any other word. It goes only beside a name such as `password`, in a URL, in a login such as `curl -u`, or between `<private>` tags.
 - **A number in a data field.** `{"pin": 4821}` stays, `{"pin": "4821"}` does not.
-- **Personal data.** Names, e-mail addresses, phone numbers and card numbers stay.
+- **Personal data.** Names, e-mail addresses, phone numbers and card numbers stay. Where stored text can go is a setting of its own, see [Network Access](/guide/network).
 - **What the assistant already read.** The output of a tool went to the provider of your model during the session. MemPalace changes only what it stores and shows.
 - **Long secrets that are already stored.** A key longer than one drawer, stored before redaction, can still be shown in parts. `mempalace privacy scan` finds those.
 - **Logs of errors.** `hook.log` and the other logs of hooks and servers get no stored text, but an error can quote what caused it. When a Cursor or Antigravity hook cannot parse its input, it keeps the first 4,096 bytes as they came, in `cursor_last_input.log` or `antigravity_last_input.log` under `~/.mempalace/hook_state`. Only you can read those files.
