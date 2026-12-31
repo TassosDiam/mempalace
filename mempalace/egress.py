@@ -12,7 +12,8 @@ A name is looked up once in a process, and a connection goes only to the address
 judged (:func:`connect`). With a second lookup the name could lead somewhere else than where the
 verdict said. After a failed connection the name is looked up again, so that a server which runs
 for weeks finds a machine that got a new address, but a name that was judged inside the network
-stays there for the life of the process: nobody was asked about an external host.
+stays there for the life of the process: nobody was asked about an external host. A library that
+looks the name up itself gets it only when none of its addresses is external.
 
 A name of one label, a ``.local`` name and ``host.docker.internal`` are judged by their addresses.
 A full name (``gpu-box.tail1234.ts.net``) is external and is not looked up, unless
@@ -211,6 +212,13 @@ def _written(host: str) -> str:
     return str(ipaddress.ip_address(host)) if ":" in host else host.removesuffix(".")
 
 
+def in_force() -> tuple:
+    """The settings that a verdict depends on. Who keeps a connection open compares them with
+    those it was judged under, and asks again once they changed."""
+    settings = _settings()
+    return policy().level, settings.hosts, settings.add_ons
+
+
 def listed(url: Optional[str], *, unencrypted: bool = False) -> bool:
     """Whether ``egress_hosts`` names the host of ``url``; with ``unencrypted``, whether it does
     so with an ``http://`` entry."""
@@ -294,6 +302,13 @@ class Destination(NamedTuple):
     # Those a connection may go to; none for an external host, which can be behind a proxy.
     addresses: Tuple[str, ...] = ()
     name: str = ""  # the name that was looked up, or would have been
+    mixed: bool = False  # the name has external addresses too, which are not in ``addresses``
+
+
+# What a server is written with, and the port when none is. The last two are how the backends
+# write a Postgres and a Milvus server; a request is made to the first two only.
+_WEB = ("http", "https")
+_PORTS = {"http": 80, "https": 443, "postgresql": 5432, "tcp": 19530}
 
 
 _this_thread = threading.local()  # ``looks_up`` while the gate itself asks the resolver
@@ -313,16 +328,17 @@ def _read(url: Optional[str]) -> Tuple[str, str, int]:
             host = parts.hostname if ":" in parts.hostname else _ascii(parts.hostname)
     except ValueError:  # its message can hold a password, taken for the port
         host = None
-    if scheme in ("http", "https") and host:
-        return scheme, host, port if port is not None else (443 if scheme == "https" else 80)
-    if scheme is None or scheme in ("http", "https"):
+    if scheme in _PORTS and host:
+        return scheme, host, port if port is not None else _PORTS[scheme]
+    if scheme is None or scheme in _WEB:
         raise ValueError("the address cannot be read")
     raise ValueError("the address must start with http:// or https://")
 
 
 def check_address(url: str) -> None:
     """Raise ``ValueError`` when no request can be made for ``url``, whatever the settings."""
-    _read(url)
+    if _read(url)[0] not in _WEB:
+        raise ValueError("the address must start with http:// or https://")
 
 
 def judge(url: Optional[str]) -> Destination:
@@ -357,7 +373,8 @@ def _judge_name(host: str, short: bool) -> Optional[Destination]:
     inside = tuple(address for address in found if _where(address) != EXTERNAL)
     if inside and (short or len(inside) == len(found)):
         own = all(_where(address) == THIS_MACHINE for address in inside)
-        known = Destination(THIS_MACHINE if own else PRIVATE_NETWORK, inside, host)
+        where = THIS_MACHINE if own else PRIVATE_NETWORK
+        known = Destination(where, inside, host, mixed=len(inside) != len(found))
         with _lock:
             _names[host] = known
             _moved.discard(host)
@@ -395,13 +412,18 @@ def connect(destination: Destination, port: int, *options) -> socket.socket:
             return socket.create_connection((address, port), *options)
         except OSError as exc:
             first = first or exc
-    if destination.name:
-        with _lock:
-            _moved.add(destination.name)
+    did_not_answer(destination)
     try:
         raise first or OSError("no address to connect to")
     finally:
         first = None  # an exception that holds its own frame is freed late
+
+
+def did_not_answer(destination: Destination) -> None:
+    """After a failed connection: the next verdict on the name asks for its addresses again."""
+    if destination.name:
+        with _lock:
+            _moved.add(destination.name)
 
 
 def is_https_to(url: Optional[str], host: str) -> bool:
@@ -454,21 +476,26 @@ def _refused(said: str, remedy: str, now: Policy) -> EgressRefused:
     )
 
 
-def admit(url: Optional[str], what: str) -> Destination:
+def admit(url: Optional[str], what: str, *, pinned: bool = True) -> Destination:
     """Where ``url`` goes, for ``what`` that is to be sent there. Raises :class:`EgressRefused`
-    when the level does not allow it. Called before anything is opened."""
+    when the level does not allow it. Called before anything is opened.
+
+    ``pinned`` is whether the connection goes only to the addresses of the answer. A library that
+    looks the name up again can end at any address of it, so then none may be external."""
     now, destination = policy(), judge(url)
-    where = destination.where
-    if now.level == ASK or where == THIS_MACHINE:
+    if now.level == ASK:
         return destination
-    if now.level == LOCAL_ONLY and where == PRIVATE_NETWORK:
-        _admitted.update(map(_plain, destination.addresses))
+    where = destination.where if pinned or not destination.mixed else EXTERNAL
+    if where == THIS_MACHINE or (now.level == LOCAL_ONLY and where == PRIVATE_NETWORK):
+        _admitted.update(map(plain, destination.addresses))
+        if destination.name and not pinned:
+            _admitted_names.add(destination.name.removesuffix("."))
         return destination
     from ._net import url_origin
 
     if where == PRIVATE_NETWORK:
         remedy = '"local-only" allows the private network. For this machine, write 127.0.0.1.'
-    elif destination.name:
+    elif destination.name and now.level == DENY:
         where, remedy = "a name", "Names are not looked up at this level: write the address."
     else:
         where, remedy = "external host", 'Only "ask" allows an external host.'
@@ -529,7 +556,8 @@ _LOOKUPS = frozenset({"socket.getaddrinfo", "socket.gethostbyname"})
 _REVERSE_LOOKUPS = frozenset({"socket.gethostbyaddr", "socket.getnameinfo"})
 _WATCHED = _CONNECTS | _LOOKUPS | _REVERSE_LOOKUPS
 
-_admitted: set = set()  # the addresses on the private network that ``admit`` let through
+_admitted: set = set()  # the addresses that ``admit`` let through
+_admitted_names: set = set()  # the names that it let through for a library to look up
 _own_process = False
 _guarded = False
 _NO_STORED_TOKEN = "HF_HUB_DISABLE_IMPLICIT_TOKEN"
@@ -607,7 +635,10 @@ def _guard(event: str, args: tuple) -> None:
     host = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host)
     address = "127.0.0.1" if host.lower().removesuffix(".") == "localhost" else _literal(host)
     if address is None:
-        if event in _LOOKUPS and getattr(_this_thread, "looks_up", False):
+        if event in _LOOKUPS and (
+            getattr(_this_thread, "looks_up", False)
+            or (now.level == LOCAL_ONLY and host.lower().removesuffix(".") in _admitted_names)
+        ):
             return
         where = "a name"
     elif event in _LOOKUPS:
@@ -616,7 +647,7 @@ def _guard(event: str, args: tuple) -> None:
         where = _where(address)
         if where == THIS_MACHINE:
             return
-        if event in _CONNECTS and now.level == LOCAL_ONLY and _plain(address) in _admitted:
+        if event in _CONNECTS and now.level == LOCAL_ONLY and plain(address) in _admitted:
             return
     raise _refused(
         f"{said} {host} ({where}, ",
@@ -625,7 +656,7 @@ def _guard(event: str, args: tuple) -> None:
     )
 
 
-def _plain(address: str) -> str:
+def plain(address: str) -> str:
     """``address`` without its interface, and an IPv4 address without its IPv6 form."""
     parsed = ipaddress.ip_address(address.partition("%")[0])
     return str(getattr(parsed, "ipv4_mapped", None) or parsed)

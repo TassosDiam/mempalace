@@ -54,6 +54,7 @@ def strict(request, settings):  # noqa: F811
 @pytest.fixture(autouse=True)
 def _nothing_admitted(monkeypatch):
     monkeypatch.setattr(egress, "_admitted", set())
+    monkeypatch.setattr(egress, "_admitted_names", set())
 
 
 # ── What the hook lets through ───────────────────────────────────────────
@@ -155,6 +156,30 @@ def test_the_gate_may_look_a_name_up_and_nobody_else(settings, monkeypatch):  # 
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     egress.admit("http://gpu-box", "embeddings")
     assert during == [True]
+    assert not _passes("socket.getaddrinfo", "gpu-box")
+
+
+@pytest.mark.resolves_dns
+def test_a_library_may_look_up_the_name_that_it_was_let_through_with(settings, resolver):  # noqa: F811
+    settings(egress_policy="local-only")
+    resolver.answers.update(
+        {"gpu-box": ["192.168.1.20"], "gpu-box.": ["192.168.1.20"], "nas": ["10.0.0.9", "8.8.8.8"]}
+    )
+    egress.admit("http://gpu-box", "embeddings")
+    assert not _passes("socket.getaddrinfo", "gpu-box")  # pinned: nobody has to ask
+    egress.admit("http://GPU-box.:80", "embeddings", pinned=False)
+    for event in _ASK:
+        for written in ("gpu-box", "GPU-BOX", "gpu-box.", b"gpu-box"):
+            assert _passes(event, written)
+        assert not _passes(event, "gpu-box.example.com")
+    for event in _ASK_BACK:
+        assert not _passes(event, "gpu-box")
+    assert _passes("socket.connect", "192.168.1.20")
+    assert not _passes("socket.connect", "gpu-box")
+    with pytest.raises(egress.EgressRefused):
+        egress.admit("http://nas", "embeddings", pinned=False)
+    assert not _passes("socket.getaddrinfo", "nas")
+    settings(egress_policy="deny")
     assert not _passes("socket.getaddrinfo", "gpu-box")
 
 

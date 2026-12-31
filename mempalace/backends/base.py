@@ -14,6 +14,7 @@ conformance suite land in follow-up PRs.
 """
 
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import ClassVar, Iterable, Optional, Protocol, runtime_checkable
 
@@ -38,15 +39,21 @@ class BackendRefused(egress.Refused, BackendError):
         self.remedy = refused.remedy
 
 
-def refuse_unjudged(backend: str) -> None:
-    """Raise :class:`BackendRefused` in ``local-only`` and ``deny``, for a backend whose library
-    or address is not judged. Called at each use, since the level can change in between."""
+@contextmanager
+def refusals():
+    """What the network gate refuses inside is a :class:`BackendRefused`, and no ``OSError``: a
+    miner takes one for a file that it cannot read, and goes on."""
     try:
-        egress.refuse_outside_ask(
-            f"a connection of the backend {backend}", "Where it goes is not checked yet."
-        )
+        yield
     except egress.EgressRefused as exc:
         raise BackendRefused(exc) from exc
+
+
+def admit(url: str, backend: str, *, pinned: bool = True) -> egress.Destination:
+    """Where the palace goes when ``backend`` connects to ``url``; :class:`BackendRefused` when
+    ``egress_policy`` does not allow it. Called at each use, since the settings can change."""
+    with refusals():
+        return egress.admit(url, f"the palace, backend {backend},", pinned=pinned)
 
 
 class PalaceNotFoundError(BackendError, FileNotFoundError):
@@ -955,6 +962,18 @@ class BaseBackend(ABC):
     #: own kinds. ``run_maintenance`` raises ``UnsupportedMaintenanceKindError``
     #: for anything not listed here.
     maintenance_kinds: ClassVar[frozenset[str]] = frozenset()
+
+    @classmethod
+    def egress_targets(cls) -> Optional[Iterable[str]]:
+        """The servers that a backend of another package connects to, as it is configured now.
+
+        Each is a URL of ``http``, ``https``, ``postgresql`` or, for any other protocol, ``tcp``
+        with a port. An empty answer says that the backend opens no connection. With
+        ``egress_policy`` set to ``local-only`` or ``deny`` each of them has to be allowed, and a
+        backend that does not say (``None``) is not used. Asked each time the backend is
+        selected, so it should only read the configuration.
+        """
+        return None
 
     def require_namespace_support(self, palace: PalaceRef) -> None:
         """Raise if ``palace.namespace`` is set but this backend does not isolate by it.

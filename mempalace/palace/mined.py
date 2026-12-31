@@ -145,6 +145,8 @@ def _scan_collection_metadata(collection, keys, absorb, reset) -> None:
     try:
         for meta in _paged_metadata(collection):
             absorb(meta)
+    except Refused:
+        raise  # it says why, and what would allow it
     except Exception as exc:
         raise MinedSetUnavailable(
             "could not read which sources are already mined; stopping rather than "
@@ -248,6 +250,8 @@ def file_already_mined(
                 offset=offset,
                 include=["metadatas"],
             )
+        except Refused:
+            raise
         except Exception as exc:
             raise MinedSetUnavailable(
                 f"could not read whether {source_file} is already mined; stopping "

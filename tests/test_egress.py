@@ -176,6 +176,11 @@ def test_an_address_is_read_as_the_resolver_reads_it(written, address, where):
         ("//localhost/v1", EXTERNAL),
         ("file:///etc/hostname", EXTERNAL),
         ("ftp://localhost/x", EXTERNAL),
+        # Postgres and Milvus, as their backends write a server.
+        ("postgresql://localhost:5432", THIS_MACHINE),
+        ("postgresql://10.0.0.5", PRIVATE_NETWORK),
+        ("tcp://[::1]:19530", THIS_MACHINE),
+        ("tcp://db.example.com:19530", EXTERNAL),
         ("https:///v1", EXTERNAL),
         ("http://[::1", EXTERNAL),
         ("http://localhost:port/", EXTERNAL),
@@ -202,6 +207,12 @@ def test_the_error_for_a_bad_address_repeats_nothing_of_it(url):
     with pytest.raises(ValueError, match="^the address cannot be read$") as caught:
         egress.check_address(url)
     assert caught.value.__cause__ is None and caught.value.__context__ is None
+
+
+@pytest.mark.parametrize("url", ["postgresql://localhost:5432", "tcp://localhost:19530"])
+def test_a_request_is_only_made_to_the_address_of_a_web_server(url):
+    with pytest.raises(ValueError, match="must start with http:// or https://"):
+        egress.check_address(url)
 
 
 # ── Names ────────────────────────────────────────────────────────────────
@@ -625,6 +636,51 @@ def test_a_name_judged_before_the_level_became_deny_is_refused(resolver, setting
     settings(egress_policy="deny")
     with pytest.raises(egress.EgressRefused):
         egress.admit("http://gpu-box:80", "embeddings")
+
+
+@pytest.mark.resolves_dns
+def test_a_name_that_is_looked_up_again_by_a_library_has_no_external_address(resolver, settings):
+    """The library can pick any of them."""
+    settings(egress_policy="local-only")
+    resolver.answers.update(
+        nas=["192.168.1.9", "8.8.8.8"], here=["127.0.1.1", "8.8.8.8"], box=["192.168.1.7"]
+    )
+    for name in ("nas", "here"):
+        assert egress.admit(f"http://{name}:80", "x").addresses[0].startswith("1")
+        with pytest.raises(egress.EgressRefused, match="external host"):
+            egress.admit(f"http://{name}:80", "x", pinned=False)
+    assert egress.admit("http://box:80", "x", pinned=False).addresses == ("192.168.1.7",)
+    settings(egress_policy="ask")
+    assert egress.admit("http://nas:80", "x", pinned=False).where == PRIVATE_NETWORK
+
+
+@pytest.mark.resolves_dns
+def test_a_name_whose_connection_failed_is_looked_up_again(resolver):
+    """For a library that connects by itself."""
+    resolver.answers["db"] = ["192.168.1.20"]
+    judged = egress.judge("postgresql://db:5432")
+    resolver.answers["db"] = ["192.168.1.30"]
+    assert egress.judge("postgresql://db:5432").addresses == ("192.168.1.20",)
+    egress.did_not_answer(judged)
+    egress.did_not_answer(egress.judge("postgresql://10.0.0.1:5432"))
+    assert egress.judge("postgresql://db:5432").addresses == ("192.168.1.30",)
+
+
+def test_what_holds_changes_with_each_setting_that_a_verdict_depends_on(settings, monkeypatch):
+    settings(egress_policy="ask", backend="qdrant")
+    seen = [egress.in_force()]
+    settings(egress_policy="ask", backend="chroma")
+    assert egress.in_force() == seen[0]
+    for change in (
+        {"egress_policy": "local-only"},
+        {"egress_policy": "local-only", "egress_hosts": ["db.example.com"]},
+        {"egress_policy": "local-only", "egress_hosts": ["db.example.com", "backend:acme"]},
+    ):
+        settings(**change)
+        assert egress.in_force() not in seen
+        seen.append(egress.in_force())
+    monkeypatch.setenv(egress.POLICY_ENV, "deny")
+    assert egress.in_force() not in seen
 
 
 def test_a_refusal_names_what_was_refused_where_and_the_level(settings):

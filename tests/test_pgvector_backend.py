@@ -2,7 +2,6 @@ import json
 import os
 import sys
 import threading
-import types
 from hashlib import sha256
 
 import pytest
@@ -12,6 +11,7 @@ from _backend_conformance import (
     assert_where_filters_conform,
     assert_write_batch_validated,
 )
+from _fake_psycopg import fake_psycopg
 
 from mempalace.backends import (
     BackendError,
@@ -1463,9 +1463,7 @@ def test_client_concurrent_first_connect_single_connection(monkeypatch):
         def close(self):
             self.closed = True
 
-    fake_psycopg = types.ModuleType("psycopg")
-
-    def racing_connect(dsn):
+    def racing_connect(**_params):
         try:
             barrier.wait(timeout=1.0)
         except threading.BrokenBarrierError:
@@ -1474,8 +1472,7 @@ def test_client_concurrent_first_connect_single_connection(monkeypatch):
         created.append(conn)
         return conn
 
-    fake_psycopg.connect = racing_connect
-    monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+    monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg(racing_connect))
 
     client = _PgVectorClient(_PgVectorConfig(dsn="postgresql://localhost/unused", namespace=None))
     errors = []
@@ -1532,15 +1529,12 @@ def test_client_execute_after_close_raises(monkeypatch):
         def close(self):
             self.closed = True
 
-    fake_psycopg = types.ModuleType("psycopg")
-
-    def fake_connect(dsn):
+    def fake_connect(**_params):
         conn = _FakeConn()
         created.append(conn)
         return conn
 
-    fake_psycopg.connect = fake_connect
-    monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+    monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg(fake_connect))
 
     client = _PgVectorClient(_PgVectorConfig(dsn="postgresql://localhost/unused", namespace=None))
     client.ping()
@@ -1597,9 +1591,9 @@ def _fake_upsert_client(monkeypatch):
     """Install a fake psycopg whose connection captures bound params, and return
     ``(client, captured)`` for driving the real ``upsert_rows`` write path."""
     captured = []
-    fake_psycopg = types.ModuleType("psycopg")
-    fake_psycopg.connect = lambda *args, **kwargs: _FakeUpsertConn(captured)
-    monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+    monkeypatch.setitem(
+        sys.modules, "psycopg", fake_psycopg(lambda *args, **kwargs: _FakeUpsertConn(captured))
+    )
     client = _PgVectorClient(_PgVectorConfig(dsn="postgresql://localhost/unused", namespace=None))
     return client, captured
 
@@ -1948,19 +1942,14 @@ class _DropOnceConn:
 
 def _install_fake_psycopg(monkeypatch, conns):
     """Serve ``conns`` in order from a fake ``psycopg.connect``."""
-    import sys
-    import types
-
     handed_out = []
-    fake_psycopg = types.ModuleType("psycopg")
 
-    def fake_connect(dsn):
+    def fake_connect(**_params):
         conn = conns[len(handed_out)]
         handed_out.append(conn)
         return conn
 
-    fake_psycopg.connect = fake_connect
-    monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+    monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg(fake_connect))
     return handed_out
 
 

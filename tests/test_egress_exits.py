@@ -355,7 +355,7 @@ def test_no_connection_is_opened_outside_the_gate():
         "mempalace/llm_client.py": {"urlopen"},
         "mempalace/transport.py": {"urlopen"},
         "mempalace/update_awareness.py": {"urlopen"},
-        # Refused outside "ask" before the library is called.
+        # They judge the address first, and write it out for the library.
         "mempalace/backends/milvus.py": {"MilvusClient", "pymilvus"},
         "mempalace/backends/pgvector.py": {"psycopg"},
         # A model that is not on the disk is refused outside "ask". httpx is imported for its

@@ -50,7 +50,8 @@ from .base import (
     QueryResult,
     UnsupportedCapabilityError,
     _IncludeSpec,
-    refuse_unjudged,
+    admit,
+    refusals,
     validate_write_batch,
 )
 
@@ -206,7 +207,6 @@ class _QdrantRESTClient:
         body: Optional[dict] = None,
         query: Optional[dict] = None,
     ) -> dict:
-        refuse_unjudged("qdrant")
         url = f"{self._config.url}{path}"
         if query:
             url = f"{url}?{urlparse.urlencode(query)}"
@@ -220,9 +220,10 @@ class _QdrantRESTClient:
         if body is not None:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         req = urlrequest.Request(url, data=data, method=method, headers=headers)
+        admit(self._config.url, "qdrant")
         try:
             # Never follows a redirect: the api-key header would travel with it.
-            with _net.urlopen(req, timeout=self._config.timeout) as resp:
+            with refusals(), _net.urlopen(req, timeout=self._config.timeout) as resp:
                 raw = resp.read()
         except urlerror.HTTPError as exc:
             raw = exc.read()
@@ -1328,7 +1329,7 @@ class QdrantBackend(RemoteMarkerMixin, BaseBackend):
         write_embedder_sidecar(self._embedder_sidecar_path(palace), collection_name, identity)
 
     def _client(self, config: _QdrantConfig) -> _QdrantRESTClient:
-        refuse_unjudged("qdrant")
+        admit(config.url, "qdrant")
         if self._closed:
             raise BackendClosedError("QdrantBackend has been closed")
         with self._lock:

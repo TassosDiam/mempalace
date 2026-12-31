@@ -120,6 +120,24 @@ jobs:
           --cov-config=.github/coverage-milvus.toml
           --durations=10
 
+  test-egress-libraries:
+    name: Connections of libpq and gRPC
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: 'pip'
+      # Neither library is a dev dependency, so the other jobs skip this module:
+      # it needs the real ones to see where native code connects. Same pins as
+      # in test-milvus.
+      - run: pip install -e ".[dev,milvus,pgvector]" "pymilvus==3.0.0" "milvus-lite==3.0"
+      - run: python -c "import milvus_lite, psycopg, pymilvus"
+      - run: python -m pytest tests/test_egress_libraries.py -v
+
   lint:
     runs-on: ubuntu-latest
     steps:

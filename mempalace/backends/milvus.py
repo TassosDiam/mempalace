@@ -18,7 +18,9 @@ import threading
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
+from .. import egress
 from ..config import (
     DEFAULT_MILVUS_CONSISTENCY_LEVEL,
     normalize_milvus_consistency_level,
@@ -48,7 +50,8 @@ from .base import (
     QueryResult,
     UnsupportedFilterError,
     _IncludeSpec,
-    refuse_unjudged,
+    admit,
+    refusals,
     validate_write_batch,
 )
 
@@ -83,6 +86,65 @@ def milvus_uri_is_server(uri: Optional[str]) -> bool:
         return False
     normalized = uri.strip().lower()
     return normalized.startswith(("http://", "https://", "tcp://", "grpc://"))
+
+
+# gRPC sends every connection by way of ``http_proxy``, ``https_proxy`` or ``grpc_proxy``, also
+# one to loopback, where Milvus Lite serves the file of a palace.
+_NO_PROXY = {"grpc.enable_http_proxy": 0}
+
+
+def _admitted(uri: str) -> tuple[Optional[egress.Destination], list[dict]]:
+    """Where ``uri`` goes, and what ``MilvusClient`` is given for each address to try in turn.
+
+    Raises ``BackendRefused`` when ``egress_policy`` does not allow it. gRPC is native code, so
+    nothing in Python sees where it connects: it gets an address in place of a name, and the name
+    beside it, for TLS and for a server that answers to several.
+    """
+    direct = {"uri": uri, "grpc_options": _NO_PROXY}
+    if not milvus_uri_is_server(uri):
+        return None, [direct]  # a file, or a UNIX socket
+    if "global-cluster" in uri.lower():
+        with refusals():
+            egress.refuse_outside_ask(
+                "a Milvus global cluster", "pymilvus asks it for other servers to connect to."
+            )
+        return None, [{"uri": uri}]
+    parts = urlsplit(uri)
+    try:
+        # The ports of pymilvus; an address that cannot be read is left for the gate to refuse.
+        port = parts.port or (443 if parts.scheme == "https" else 19530)
+        host = parts.hostname or ""
+    except ValueError:
+        port, host = 0, ""
+    written = f"[{host}]" if ":" in host else host
+    server = f"{parts.scheme}://{written}:{port}" if host else uri
+    to = admit(server, "milvus")
+    if to.where == egress.EXTERNAL:
+        return to, [{"uri": uri} if parts.scheme == "https" else direct]
+    addresses = [a for a in map(egress.plain, to.addresses) if ":" not in a]
+    if not addresses:
+        # pymilvus loses the brackets of an IPv6 address, and what is left names another one.
+        if ":" in host:
+            with refusals():
+                egress.refuse_outside_ask(
+                    "Milvus at an IPv6 address",
+                    "pymilvus would connect to another one: write a name or an IPv4 address.",
+                )
+        else:
+            admit(server, "milvus", pinned=False)
+        return to, [direct]
+    login = parts.netloc.rpartition("@")
+    given = []
+    for address in addresses:
+        netloc = f"{login[0]}{login[1]}{address}:{port}"
+        options = {"uri": parts._replace(netloc=netloc).geturl(), "grpc_options": _NO_PROXY}
+        if to.name or host == "localhost":
+            options["server_name"] = host
+            options["grpc_options"] = {**_NO_PROXY, "grpc.default_authority": f"{host}:{port}"}
+            # Otherwise pymilvus shares one connection by address and token, also of two names.
+            options["dedicated"] = True
+        given.append(options)
+    return to, given
 
 
 def _quote_value(value: Any) -> str:
@@ -284,14 +346,12 @@ class MilvusCollection(BaseCollection):
         self,
         *,
         backend: "MilvusBackend",
-        client: Any,
         config: _MilvusConfig,
         palace: PalaceRef,
         collection_name: str,
         remote_collection: str,
     ):
         self._backend = backend
-        self._opened_client = client
         self._config = config
         self._palace = palace
         self._collection_name = collection_name
@@ -303,8 +363,8 @@ class MilvusCollection(BaseCollection):
 
     @property
     def _client(self):
-        refuse_unjudged("milvus")
-        return self._opened_client
+        """The client of the backend, which opens another one when the network settings changed."""
+        return self._backend._client(self._config)
 
     def _ensure_open(self) -> None:
         if self._closed or self._backend._closed:
@@ -842,7 +902,8 @@ class MilvusBackend(RemoteMarkerMixin, BaseBackend):
     )
 
     def __init__(self):
-        self._clients: dict[_MilvusConfig, Any] = {}
+        # Each with the network settings that it was allowed by.
+        self._clients: dict[_MilvusConfig, tuple[tuple, Any]] = {}
         self._collections_by_palace: dict[str, list[MilvusCollection]] = {}
         self._lock = threading.RLock()
         self._closed = False
@@ -917,14 +978,18 @@ class MilvusBackend(RemoteMarkerMixin, BaseBackend):
         write_embedder_sidecar(self._embedder_sidecar_path(palace), collection_name, identity)
 
     def _client(self, config: _MilvusConfig):
-        refuse_unjudged("milvus")
         if self._closed:
             raise BackendClosedError("MilvusBackend has been closed")
+        settings = egress.in_force()
         with self._lock:
-            client = self._clients.get(config)
+            judged_under, client = self._clients.get(config, ((), None))
             if client is not None:
-                return client
-            if config.uri and not milvus_uri_is_server(config.uri):
+                if judged_under == settings:
+                    return client
+                del self._clients[config]
+                self._close_client(client)
+            destination, addresses = _admitted(config.uri or DEFAULT_DB_FILENAME)
+            if config.uri and not milvus_uri_is_server(config.uri) and config.uri[:5] != "unix:":
                 parent = os.path.dirname(os.path.abspath(config.uri)) or "."
                 os.makedirs(parent, exist_ok=True)
                 try:
@@ -933,14 +998,30 @@ class MilvusBackend(RemoteMarkerMixin, BaseBackend):
                     pass
             from pymilvus import MilvusClient
 
-            kwargs = {"uri": config.uri or DEFAULT_DB_FILENAME}
+            kwargs = {}
             if config.token:
                 kwargs["token"] = config.token
             if config.db_name:
                 kwargs["db_name"] = config.db_name
-            client = MilvusClient(**kwargs)
-            self._clients[config] = client
-            return client
+            first = None
+            for address in addresses:
+                try:
+                    client = MilvusClient(**address, **kwargs)
+                except Exception as exc:
+                    first = first or exc
+                    continue
+                self._clients[config] = settings, client
+                return client
+            if destination is not None:
+                egress.did_not_answer(destination)
+            raise first
+
+    @staticmethod
+    def _close_client(client) -> None:
+        try:
+            client.close()
+        except Exception:
+            logger.debug("Milvus client close failed", exc_info=True)
 
     def get_collection(self, *args, **kwargs) -> MilvusCollection:
         palace, collection_name, create, options = self._normalize_args(args, kwargs)
@@ -976,7 +1057,6 @@ class MilvusBackend(RemoteMarkerMixin, BaseBackend):
             self._load_remote_collection(client, remote_collection)
         collection = MilvusCollection(
             backend=self,
-            client=client,
             config=config,
             palace=palace,
             collection_name=collection_name,
@@ -1126,17 +1206,14 @@ class MilvusBackend(RemoteMarkerMixin, BaseBackend):
                 for palace_collections in self._collections_by_palace.values()
                 for collection in palace_collections
             ]
-            clients = list(self._clients.values())
+            clients = [client for _settings, client in self._clients.values()]
             self._collections_by_palace.clear()
             self._clients.clear()
             self._closed = True
         for collection in collections:
             collection.close()
         for client in clients:
-            try:
-                client.close()
-            except Exception:
-                logger.debug("Milvus client close failed", exc_info=True)
+            self._close_client(client)
 
     def health(self, palace: Optional[PalaceRef] = None) -> HealthStatus:
         if self._closed:

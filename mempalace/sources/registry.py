@@ -7,7 +7,9 @@ Third-party adapters ship as installable packages that declare a
     [project.entry-points."mempalace.sources"]
     cursor = "mempalace_source_cursor:CursorAdapter"
 
-MemPalace discovers them at process start. In-tree tests and local
+The code of such a package runs once its adapter is selected. Outside the
+default ``egress_policy`` it has to say where it connects: see
+``BaseSourceAdapter.egress_targets``. In-tree tests and local
 development can register manually via :func:`register`. Explicit
 registration wins on name conflict (RFC 002 §3.2).
 
@@ -24,7 +26,7 @@ from importlib import metadata
 from threading import Lock
 from typing import Type
 
-from .. import _add_ons, egress
+from .. import _add_ons
 from .base import BaseSourceAdapter
 
 logger = logging.getLogger(__name__)
@@ -34,9 +36,8 @@ _DEFAULT_ADAPTER = "filesystem"
 
 _registry: dict[str, Type[BaseSourceAdapter]] = {}
 _instances: dict[str, BaseSourceAdapter] = {}
-_explicit: set[str] = set()
 _discovered = False
-_left_out: set[str] = set()  # not loaded, since ``egress_policy`` did not allow it
+_declared: dict[str, list] = {}  # entry points of other packages that were not loaded yet
 _lock = Lock()
 
 
@@ -55,7 +56,7 @@ def register(name: str, adapter_cls: Type[BaseSourceAdapter]) -> None:
     """
     with _lock:
         _registry[name] = adapter_cls
-        _explicit.add(name)
+        _declared.pop(name, None)
         _instances.pop(name, None)
 
 
@@ -63,17 +64,17 @@ def unregister(name: str) -> None:
     """Remove an adapter registration (primarily for tests)."""
     with _lock:
         _registry.pop(name, None)
-        _explicit.discard(name)
         _instances.pop(name, None)
 
 
 def _discover_entry_points() -> None:
-    global _discovered, _left_out
-    if _discovered and not (_left_out and egress.policy().level == egress.ASK):
+    """Load the adapters that this package declares and note those of others, once per process."""
+    global _discovered
+    if _discovered:
         return
     _register_builtins()
     with _lock:
-        if _discovered and not _left_out:
+        if _discovered:
             return
         try:
             eps = metadata.entry_points()
@@ -85,39 +86,55 @@ def _discover_entry_points() -> None:
         except Exception:
             logger.exception("entry-point discovery for %s failed", _ENTRY_POINT_GROUP)
             group = []
-        left_out = set()
+        group = list(group)
+        for ep in filter(_add_ons.is_own, group):
+            _load(ep)
         for ep in group:
-            if ep.name in _explicit:
-                continue  # explicit registration wins
-            if not _add_ons.may_load(ep):
-                left_out.add(ep.name)
-                continue
-            try:
-                cls = ep.load()
-            except Exception:
-                logger.exception("failed to load adapter entry point %r", ep.name)
-                continue
-            if not isinstance(cls, type) or not issubclass(cls, BaseSourceAdapter):
-                logger.warning(
-                    "entry point %r did not resolve to a BaseSourceAdapter subclass (got %r)",
-                    ep.name,
-                    cls,
-                )
-                continue
-            _registry.setdefault(ep.name, cls)
-        _discovered, _left_out = True, left_out
+            if ep.name not in _registry:
+                _declared.setdefault(ep.name, []).append(ep)
+        _discovered = True
+
+
+def _load(ep) -> None:
+    if ep.name in _registry:
+        return  # built in, or registered explicitly
+    try:
+        cls = ep.load()
+    except Exception:
+        logger.exception("failed to load adapter entry point %r", ep.name)
+        return
+    if not isinstance(cls, type) or not issubclass(cls, BaseSourceAdapter):
+        logger.warning(
+            "entry point %r did not resolve to a BaseSourceAdapter subclass (got %r)",
+            ep.name,
+            cls,
+        )
+        return
+    _registry[ep.name] = cls
+
+
+def _load_declared(name: str) -> None:
+    """Run the code of another package that declares ``name``, unless the name is taken."""
+    _discover_entry_points()
+    with _lock:
+        for ep in _declared.pop(name, ()):
+            _load(ep)
+
+
+def _select(name: str) -> None:
+    _load_declared(name)
+    _add_ons.check("source adapter", name, _registry.get(name))
 
 
 def available_adapters() -> list[str]:
-    """Return sorted list of all registered adapter names."""
+    """Return sorted list of all adapter names, registered or declared by a package."""
     _discover_entry_points()
-    return sorted(_registry.keys())
+    return sorted({*_registry, *_declared})
 
 
 def get_adapter_class(name: str) -> Type[BaseSourceAdapter]:
     """Return the registered adapter class for ``name``."""
-    _discover_entry_points()
-    _add_ons.check("source adapter", name, _registry.get(name), _left_out)
+    _select(name)
     try:
         return _registry[name]
     except KeyError as e:
@@ -130,8 +147,7 @@ def get_adapter(name: str) -> BaseSourceAdapter:
     Instances are cached per-name; repeated calls return the same object.
     Call :func:`reset_adapters` in tests that need isolation.
     """
-    _discover_entry_points()
-    _add_ons.check("source adapter", name, _registry.get(name), _left_out)
+    _select(name)
     with _lock:
         inst = _instances.get(name)
         if inst is not None:
@@ -139,7 +155,7 @@ def get_adapter(name: str) -> BaseSourceAdapter:
         cls = _registry.get(name)
         if cls is None:
             raise KeyError(
-                f"unknown source adapter {name!r}; available: {sorted(_registry.keys())}"
+                f"unknown source adapter {name!r}; available: {sorted({*_registry, *_declared})}"
             )
         inst = cls()
         _instances[name] = inst

@@ -7,8 +7,10 @@ Third-party backends ship as installable packages that declare a
     [project.entry-points."mempalace.backends"]
     postgres = "mempalace_postgres:PostgresBackend"
 
-MemPalace discovers them at process start. In-tree tests and local development
-can register manually via :func:`register`. Explicit registration wins on
+The code of such a package runs once its backend is selected, or, with the default
+``egress_policy``, when a palace holds files that no backend here recognises. Outside that
+default it has to say where it connects: see ``BaseBackend.egress_targets``. In-tree tests and
+local development can register manually via :func:`register`. Explicit registration wins on
 name conflict (matches RFC 001 §3.2).
 """
 
@@ -21,7 +23,7 @@ from threading import Lock
 from typing import Optional, Type
 
 from .. import _add_ons, egress
-from .base import BackendRefused, BaseBackend
+from .base import BaseBackend, refusals
 
 logger = logging.getLogger(__name__)
 
@@ -29,9 +31,8 @@ _ENTRY_POINT_GROUP = "mempalace.backends"
 
 _registry: dict[str, Type[BaseBackend]] = {}
 _instances: dict[str, BaseBackend] = {}
-_explicit: set[str] = set()
 _discovered = False
-_left_out: set[str] = set()  # not loaded, since ``egress_policy`` did not allow it
+_declared: dict[str, list] = {}  # entry points of other packages that were not loaded yet
 _lock = Lock()
 
 
@@ -68,7 +69,7 @@ def register(name: str, backend_cls: Type[BaseBackend]) -> None:
     """
     with _lock:
         _registry[name] = backend_cls
-        _explicit.add(name)
+        _declared.pop(name, None)
         # Invalidate any cached instance so the new class is used on next get.
         _instances.pop(name, None)
 
@@ -77,17 +78,16 @@ def unregister(name: str) -> None:
     """Remove a backend registration (primarily for tests)."""
     with _lock:
         _registry.pop(name, None)
-        _explicit.discard(name)
         _instances.pop(name, None)
 
 
 def _discover_entry_points() -> None:
-    """Load entry-point-declared backends once per process."""
-    global _discovered, _left_out
-    if _discovered and not (_left_out and egress.policy().level == egress.ASK):
+    """Load the backends that this package declares and note those of others, once per process."""
+    global _discovered
+    if _discovered:
         return
     with _lock:
-        if _discovered and not _left_out:
+        if _discovered:
             return
         try:
             eps = metadata.entry_points()
@@ -100,46 +100,56 @@ def _discover_entry_points() -> None:
         except Exception:
             logger.exception("entry-point discovery for %s failed", _ENTRY_POINT_GROUP)
             group = []
-        left_out = set()
+        group = list(group)
+        for ep in filter(_add_ons.is_own, group):
+            _load(ep)
         for ep in group:
-            if ep.name in _explicit:
-                continue  # explicit registration wins
-            if not _add_ons.may_load(ep):
-                left_out.add(ep.name)
-                continue
-            try:
-                cls = ep.load()
-            except Exception:
-                logger.exception("failed to load backend entry point %r", ep.name)
-                continue
-            if not isinstance(cls, type) or not issubclass(cls, BaseBackend):
-                logger.warning(
-                    "entry point %r did not resolve to a BaseBackend subclass (got %r)",
-                    ep.name,
-                    cls,
-                )
-                continue
-            _registry.setdefault(ep.name, cls)
-        _discovered, _left_out = True, left_out
+            if ep.name not in _registry:
+                _declared.setdefault(ep.name, []).append(ep)
+        _discovered = True
 
 
-def _check(name: str) -> None:
+def _load(ep) -> None:
+    if ep.name in _registry:
+        return  # built in, or registered explicitly
     try:
-        _add_ons.check("backend", name, _registry.get(name), _left_out)
-    except egress.EgressRefused as exc:
-        raise BackendRefused(exc) from exc
+        cls = ep.load()
+    except Exception:
+        logger.exception("failed to load backend entry point %r", ep.name)
+        return
+    if not isinstance(cls, type) or not issubclass(cls, BaseBackend):
+        logger.warning(
+            "entry point %r did not resolve to a BaseBackend subclass (got %r)",
+            ep.name,
+            cls,
+        )
+        return
+    _registry[ep.name] = cls
+
+
+def _load_declared(name: str) -> None:
+    """Run the code of another package that declares ``name``, unless the name is taken."""
+    _discover_entry_points()
+    with _lock:
+        for ep in _declared.pop(name, ()):
+            _load(ep)
+
+
+def _select(name: str) -> None:
+    _load_declared(name)
+    with refusals():
+        _add_ons.check("backend", name, _registry.get(name))
 
 
 def available_backends() -> list[str]:
-    """Return sorted list of all registered backend names."""
+    """Return sorted list of all backend names, registered or declared by a package."""
     _discover_entry_points()
-    return sorted(_registry.keys())
+    return sorted({*_registry, *_declared})
 
 
 def get_backend_class(name: str) -> Type[BaseBackend]:
     """Return the registered backend class for ``name``."""
-    _discover_entry_points()
-    _check(name)
+    _select(name)
     try:
         return _registry[name]
     except KeyError as e:
@@ -152,15 +162,14 @@ def get_backend(name: str) -> BaseBackend:
     Instances are cached per-name; repeated calls return the same object.
     Call :func:`reset_backends` in tests that need isolation.
     """
-    _discover_entry_points()
-    _check(name)
+    _select(name)
     with _lock:
         inst = _instances.get(name)
         if inst is not None:
             return inst
         cls = _registry.get(name)
         if cls is None:
-            raise BackendUnavailableError(name, sorted(_registry.keys()))
+            raise BackendUnavailableError(name, sorted({*_registry, *_declared}))
         inst = cls()
         _instances[name] = inst
         return inst
@@ -172,8 +181,21 @@ def detect_backends_for_path(path: str) -> list[str]:
     Detection is a migration/protection aid for local palaces. Backends are
     checked in registry-name order so callers get deterministic diagnostics if
     a broken directory contains artifacts from more than one backend.
+
+    When none recognises files that are there, the packages that declare another
+    backend are loaded and asked too. Outside the default ``egress_policy`` they
+    are not: :func:`resolve_backend_for_palace` refuses such a palace.
     """
     _discover_entry_points()
+    detected = _recognised_by(path)
+    if not detected and _declared and egress.policy().level == egress.ASK and _holds_files(path):
+        for name in list(_declared):
+            _load_declared(name)
+        detected = _recognised_by(path)
+    return detected
+
+
+def _recognised_by(path: str) -> list[str]:
     detected = []
     for name in sorted(_registry):
         cls = _registry[name]
@@ -237,17 +259,15 @@ def resolve_backend_for_palace(
     detected = detect_backend_for_path(palace_path) if palace_path else None
     if detected:
         return detected
-    if _left_out and palace_path and _holds_files(palace_path):
+    if _declared and palace_path and _holds_files(palace_path):
         # Only the add-on itself can tell that the palace is its own, and the default backend
         # would start another one in the same folder.
-        try:
+        with refusals():
             egress.refuse_outside_ask(
                 "a palace that may be of a backend of another package",
-                f"Not loaded: {', '.join(sorted(_left_out))}. If the palace is not of one of "
-                f'them, name its backend, "{default}" if it has none yet.',
+                f"Not loaded: {', '.join(sorted(_declared))}. Name the backend of the palace, "
+                f'"{default}" if it has none yet.',
             )
-        except egress.EgressRefused as exc:
-            raise BackendRefused(exc) from exc
     return default
 
 

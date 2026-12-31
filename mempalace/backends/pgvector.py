@@ -45,10 +45,12 @@ from hashlib import sha256
 from typing import Any, Optional
 from urllib import parse as urlparse
 
+from .. import egress
 from ..lexical import bm25_scores
 from ..secret_env import read_secret_env
 from ..stored_text import decode_record, decode_value, encode_filter, prepare_stored_write
 from ..timeutil import utc_now_iso as _utcnow
+from . import _libpq
 from ._filters import matches_where, matches_where_document, validate_where
 from ._numpy import np
 from ._remote_common import (
@@ -76,7 +78,6 @@ from .base import (
     UnsupportedFilterError,
     _IncludeSpec,
     recency_sort_key,
-    refuse_unjudged,
     validate_write_batch,
 )
 
@@ -441,18 +442,11 @@ class _PgVectorClient:
     def __init__(self, config: _PgVectorConfig):
         self._config = config
         self._conn = None
+        self._judged_under: tuple = ()  # the network settings that the connection was allowed by
         self._closed = False
         self._lock = threading.RLock()
 
     def _connect(self):
-        refuse_unjudged("pgvector")
-        try:
-            import psycopg
-        except ImportError as exc:  # pragma: no cover - exercised only without the extra
-            raise BackendError(
-                "pgvector backend requires the optional 'psycopg' dependency; "
-                "install mempalace[pgvector]"
-            ) from exc
         # One client is shared across threads (PgVectorBackend caches a
         # single instance per config), so the read-create-store on self._conn
         # must hold the same lock _execute serializes on; unlocked, two
@@ -463,19 +457,40 @@ class _PgVectorClient:
         with self._lock:
             if self._closed:
                 raise BackendError("pgvector client has been closed")
+            settings = egress.in_force()
             if self._conn is not None and not getattr(self._conn, "closed", False):
-                return self._conn
-            try:
-                self._conn = psycopg.connect(self._config.dsn)
-            except Exception as exc:  # noqa: BLE001 - surface any driver failure uniformly
-                raise BackendError(f"pgvector connection failed: {exc}") from exc
+                if self._judged_under == settings:
+                    return self._conn
+                self._discard_connection()
+            self._conn, self._judged_under = self._open(), settings
             return self._conn
+
+    def _open(self):
+        try:
+            import psycopg
+        except ImportError as exc:  # pragma: no cover - exercised only without the extra
+            raise BackendError(
+                "pgvector backend requires the optional 'psycopg' dependency; "
+                "install mempalace[pgvector]"
+            ) from exc
+        destinations = ()
+        try:
+            dsn = psycopg.conninfo.conninfo_to_dict(self._config.dsn)
+            params, destinations = _libpq.target(dsn)
+            return psycopg.connect(**params)
+        except BackendError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - surface any driver failure uniformly
+            for destination in destinations:
+                egress.did_not_answer(destination)
+            raise BackendError(f"pgvector connection failed: {exc}") from exc
 
     def _discard_connection(self) -> None:
         """Drop the pooled connection so the next ``_connect`` opens a new one.
 
-        Called only after the server has already dropped its end, so the close
-        is best-effort: the handle is being thrown away either way.
+        Called after the server has already dropped its end, or when the
+        network settings changed, so the close is best-effort: the handle is
+        being thrown away either way.
         """
         conn, self._conn = self._conn, None
         if conn is None:

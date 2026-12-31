@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, ClassVar, Iterator, Literal, Optional
+from typing import TYPE_CHECKING, ClassVar, Iterable, Iterator, Literal, Optional
 
 if TYPE_CHECKING:
     from .context import PalaceContext
@@ -191,6 +191,16 @@ class BaseSourceAdapter(ABC):
     supported_modes: ClassVar[frozenset[str]] = frozenset({"chunked_content"})
     declared_transformations: ClassVar[frozenset[str]] = frozenset()
     default_privacy_class: ClassVar[str] = "pii_potential"
+
+    @classmethod
+    def egress_targets(cls) -> Optional[Iterable[str]]:
+        """The servers that an adapter of another package connects to, as it is configured now.
+
+        The same as ``BaseBackend.egress_targets``: with ``egress_policy`` set to ``local-only``
+        or ``deny`` each of them has to be allowed, and an adapter that does not say (``None``)
+        is not used. An empty answer says that it opens no connection.
+        """
+        return None
 
     # ------------------------------------------------------------------
     # Required methods
