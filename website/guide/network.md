@@ -27,7 +27,7 @@ Two settings in [`config.json`](/guide/configuration#global-config) decide:
 
 `MEMPALACE_EGRESS_POLICY` sets the level for one shell or service, and what that starts. It can only make the level of the file stricter, so a variable left over from another day opens nothing.
 
-A value that is none of the three counts as `deny`, and so does a `config.json` that cannot be read, also one behind a symlink that leads nowhere. A change in the file counts from the next connection on, also in a server that is running. After you made the level stricter, restart the servers all the same: `local-only` and `deny` have a second check for what a library opens by itself, and a server gets that when it starts.
+A value that is none of the three counts as `deny`, and so does a `config.json` that cannot be read, also one behind a symlink that leads nowhere. A change in the file counts from the next connection on, also in a server that is running. After you made the level stricter, restart the servers all the same: `local-only` and `deny` have a second check for what a library opens by itself, and a server gets that when it starts. Restart them after you made it looser too, if `embeddinggemma` or `embeddinggemma2` still has to be downloaded: a server that started in `local-only` or `deny` does not download those two, and says that `HF_HUB_OFFLINE` is set.
 
 ## What Connects
 
@@ -135,7 +135,7 @@ A model is downloaded once, when it is first needed, and a line says so. After t
 
 MemPalace downloads the files of `embeddinggemma` and `embeddinggemma2` itself, into the cache of Hugging Face. A file of those that you already have there is used. A new one goes to its place only after the check, and the server does not choose where that is. If the connection breaks off, that file starts again from the beginning. No Hugging Face token is sent.
 
-They come from `huggingface.co`, or from the mirror in `HF_ENDPOINT`. A login in that address goes to that mirror alone, and like any key only with `https` unless an `http://` entry allows it.
+They come from `huggingface.co`, or from the mirror in `HF_ENDPOINT`. The Hub hands large files on to another server of its choice, and the line about the download names only the first one. A login in that address goes to that mirror alone, and like any key only with `https` unless an `http://` entry allows it.
 
 `local-only` and `deny` do not download, also not from a mirror on the private network. Copy the folder that the message names from a machine that has the model, or use `ask` for the first run.
 
@@ -167,6 +167,7 @@ These worked before the check was there. Each stops with a message that says wha
 - **Another settings folder.** `MEMPALACE_CONFIG_DIR` can lead to a folder without a `config.json`, and then the level is `ask`. `mempalace status` names the file that counts.
 - **A program that uses MemPalace as a library.** Its connections through MemPalace are checked. The second check, for what a library opens by itself, is only in MemPalace's own commands and servers.
 - **Compiled code.** The second check sees what is opened through Python, not what a compiled library opens by itself.
-- **Another package.** What a backend or an adapter says about where it connects is taken as true.
+- **Another package.** What a backend or an adapter says about where it connects is taken as true. Its code also has to be loaded before it can be asked. So with `ask`, one that is selected but not allowed is refused only after that, and what it opens while it loads is not stopped. `local-only` and `deny` stop what it opens through Python.
+- **Somebody who can write to your files.** The check of the model files is there for a mirror or a proxy that gives another model. Who can change your cache or your settings folder can get past it.
 - **A forwarder that adds no header.** `ssh -R`, `socat`, a NAT and some proxies hide where a client is.
 - **Milvus Lite.** While the palace is open, it serves it on a port of this machine without a token.

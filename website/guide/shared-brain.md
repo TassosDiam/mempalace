@@ -630,12 +630,19 @@ not given.
 
 An event is judged the first time a peer asks for it, and the verdict is kept until the rules
 change. One that was found clean is also looked through, each time it is given, for the secrets that
-the environment of the hub holds now ([`secret_env`](/guide/redaction#settings)). One request
+the environment of the hub holds now ([`secret_env`](/guide/redaction#settings)). One that is
+withheld for such a value stays withheld when the value is gone from there. One request
 spends about five seconds on all this and answers with what it has, so the first sync of a long log
 can take several requests. A round asks again up to twelve times. When there is still more,
 `mempalace logstream sync` says so, and the next round goes on from there. With
 [`redact_output`](/guide/redaction#settings) off nothing is withheld. When the detector
 cannot work, the peers get `503` and the hub's log says why.
+
+Put only machines that you trust in `peers.json`. What a peer sends is checked for secrets and for
+its form, not for whether it is true. A faulty or hostile one can give events in the name of
+another replica, and after one with a very high number nothing more of that replica is taken here,
+from any peer. It can describe another replica wrongly in `/sync/peers`. And it can make each round
+slow, since there is no limit on how many replicas or artifacts it names.
 
 `GET /sync/peers` on any hub shows the estate: which peers were reachable
 last round, their version vectors, and any replicas known only through
