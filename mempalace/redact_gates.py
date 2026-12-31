@@ -699,6 +699,27 @@ def secret_kinds(value) -> FrozenSet[str]:
     return frozenset(hidden) or frozenset({"assignment"})
 
 
+@_fail_closed
+def holds_secret(value) -> bool:
+    """Whether the detector would hide something in ``value``, whatever the switches say: for a
+    verdict that is kept, and must not say "nothing" because a switch was off for a moment. It
+    needs no ``redaction.key``, as any reading."""
+    with _redact.reading():
+        _redact.patterns()
+        clean = _structured(value)
+    return clean != value
+
+
+@functools.lru_cache(maxsize=None)
+def _source_digest(path) -> bytes:
+    """Of a source of this process, read once: a copy that is installed over it later has rules
+    that this process does not have."""
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).digest()
+    except (OSError, TypeError):
+        return b""  # no source beside the package: its version has to do
+
+
 def rules_fingerprint() -> str:
     """A name for the rules and the settings that decide what is hidden. It changes with them, so
     a verdict that was kept with it can be told from one of today's rules."""
@@ -706,10 +727,7 @@ def rules_fingerprint() -> str:
 
     found = hashlib.sha256(__version__.encode())
     for source in (_redact.__file__, __file__):
-        try:
-            found.update(Path(source).read_bytes())
-        except (OSError, TypeError):
-            pass  # no source beside the package: its version has to do
+        found.update(_source_digest(source))
     settings = MempalaceConfig()._file_config
     secret = {key: settings[key] for key in sorted(settings) if str(key).startswith("secret_")}
     found.update(json.dumps(secret, sort_keys=True, default=str).encode())

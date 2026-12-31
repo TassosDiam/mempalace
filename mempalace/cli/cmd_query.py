@@ -286,13 +286,13 @@ def cmd_status(args):
         if redaction:
             print(f"\n  Note: {redaction}")
     if os.path.isdir(palace_path):
-        from ..logsync import refusals_line
+        from ..logsync import kept_back_line, refusals_line
         from ..privacy_check import last_scan
 
         print(f"\n  {last_scan.line(palace_path)}")
-        refused = refusals_line(palace_path)
-        if refused:
-            print(f"\n  {refused}")
+        for sync in (refusals_line(palace_path), kept_back_line(palace_path)):
+            if sync:
+                print(f"\n  {sync}")
     _print_network(palace_path)
     print(f"\n  {_freed_memory.status_line()}")
     _print_what_is_left_out(MempalaceConfig())

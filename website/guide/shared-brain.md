@@ -599,6 +599,23 @@ Another rule may catch the same value. The command says which rules refused it t
 With `redact_secrets` off nothing is refused. When the detector cannot work, because of a
 setting that does not parse for example, nothing is pulled until that is fixed.
 
+What this machine gives to its peers is checked as well. An event or an artifact that holds a
+secret, from before redaction or written while it was off, is withheld. It stays in the log
+here, the events after it are given, and the peer is not told.
+
+Of another replica, a peer gets only the events before the first one that was refused or is
+withheld here. It takes the rest from the author or from another peer. If it got the later ones
+from this machine, it would never look for the missing one. A machine that reaches the author
+only through this one waits there until `--retry-refused` has filled the gap. `mempalace status`
+says how many events of this replica are withheld, and from which number on those of another are
+not given.
+
+An event is judged the first time a peer asks for it, and the verdict is kept until the rules
+change. One request spends about five seconds on this and answers with what it has, so the first
+sync of a long log can take several requests. With
+[`redact_output`](/guide/redaction#settings) off nothing is withheld. When the detector
+cannot work, the peers get `503` and the hub's log says why.
+
 `GET /sync/peers` on any hub shows the estate: which peers were reachable
 last round, their version vectors, and any replicas known only through
 gossip. The `mempalace_mesh_peers` MCP tool gives the same payload without

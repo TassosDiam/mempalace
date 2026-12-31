@@ -27,6 +27,7 @@ names an artifact that does, is refused whole: rewritten, it would no longer be
 the event that every other replica holds. It is written down without the secret
 (``refused_ops`` in ``logstream.sqlite3``), the round goes on after it, and
 :func:`retry_refused` asks for it again when the user has changed the rules.
+What a peer is given of this log is up to ``Logstream.served_ops``.
 """
 
 import itertools
@@ -41,7 +42,8 @@ from .config import connect_sqlite_read, strip_lone_surrogates
 from .egress import Refused, with_remedy
 from .logstream import LOGSTREAM_DB_FILENAME, MAX_ORIGIN_SEQ, HoldsSecret
 from .paths import home_as_tilde
-from .redact_gates import rules_fingerprint, secret_kinds
+from .redact_gates import output_enabled, rules_fingerprint, secret_kinds
+from .replica import REPLICA_FILENAME, get_replica_id
 from .transport import (
     PEERS_FILENAME,
     TransportError,
@@ -77,6 +79,7 @@ SyncPeerError = TransportError
 __all__ = [
     "PEERS_FILENAME",
     "SyncPeerError",
+    "kept_back_line",
     "load_peers",
     "refusals_line",
     "retry_refused",
@@ -437,20 +440,27 @@ def refusals_said(stats: dict) -> str:
     return ", ".join(parts)
 
 
-def refusals_line(palace_path: str) -> Optional[str]:
-    """The line of ``mempalace status`` on what was refused, or None. It makes no log."""
+def _rows(palace_path: str, *queries: tuple) -> list:
+    """What each query finds in the log of a palace. It makes no log: where there is none, or not
+    these tables, or a fault that something else reports, each finds nothing."""
+    nothing = [[] for _ in queries]
     if not palace_path:
-        return None
+        return nothing
     try:
         conn = connect_sqlite_read(
             os.path.join(os.path.expanduser(palace_path), LOGSTREAM_DB_FILENAME)
         )
         try:
-            rows = conn.execute("SELECT kinds, rules FROM refused_ops").fetchall()
+            return [conn.execute(*query).fetchall() for query in queries]
         finally:
             conn.close()
-    except Exception:  # noqa: BLE001 - no log, no register, or a fault that something else reports
-        return None
+    except Exception:  # noqa: BLE001
+        return nothing
+
+
+def refusals_line(palace_path: str) -> Optional[str]:
+    """The line of ``mempalace status`` on what was refused, or None."""
+    (rows,) = _rows(palace_path, ("SELECT kinds, rules FROM refused_ops",))
     if not rows:
         return None
     kinds = Counter(kind for row in rows for kind in row[0].split(", "))
@@ -462,3 +472,51 @@ def refusals_line(palace_path: str) -> Optional[str]:
         + (f", {older:,} of them by older rules" if older else "")
         + ". After a change of the rules, `mempalace logstream sync --retry-refused` asks again"
     )
+
+
+def _own_id(palace_path: str) -> Optional[str]:
+    """The id of this replica, or None: a status makes none, and a broken one stops the log."""
+    try:
+        if os.path.exists(os.path.join(os.path.expanduser(palace_path), REPLICA_FILENAME)):
+            return get_replica_id(palace_path)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+_ORIGINS_SHOWN = 3
+
+
+def kept_back_line(palace_path: str) -> Optional[str]:
+    """The line of ``mempalace status`` on what peers are not given, or None: of this replica the
+    events that are withheld, and of any other all from the first one that is missing here. What
+    no peer has asked for yet is not judged and not counted."""
+    refused, withheld = _rows(
+        palace_path,
+        ("SELECT origin, min(origin_seq) FROM refused_ops GROUP BY origin",),
+        (
+            "SELECT e.origin_replica, min(e.origin_seq), count(*) FROM verdicts v"
+            " JOIN events e ON e.id = v.id WHERE v.what = 'event' AND v.withheld AND v.rules = ?"
+            " GROUP BY e.origin_replica",
+            (rules_fingerprint() if output_enabled() else None,),
+        ),
+    )
+    if not refused and not withheld:
+        return None
+    own = _own_id(palace_path)
+    parts, gaps = [], dict(refused)
+    for origin, first, count in withheld:
+        if origin == own:
+            events = "1 event" if count == 1 else f"{count:,} events"
+            parts.append(f"{events} of this replica, for a secret")
+        else:
+            gaps[origin] = min(first, gaps.get(origin, first))
+    if gaps:
+        said = [f"{_shown(origin)} from number {gaps[origin]}" for origin in sorted(gaps)]
+        more = len(said) - _ORIGINS_SHOWN
+        parts.append(
+            f"the events of {', '.join(said[:_ORIGINS_SHOWN])}"
+            + (f" and of {more} more replicas" if more > 0 else "")
+            + ", where one was refused or holds a secret (peers get them from another replica)"
+        )
+    return f"Sync: not given to peers: {'; '.join(parts)}"

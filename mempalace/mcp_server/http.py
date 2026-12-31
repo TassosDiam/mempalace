@@ -1051,10 +1051,17 @@ def _http_serve_sync(handler, path: str) -> bool:
     GET /sync/ops?origin=&after=&limit → {origin, events, count} (author order)
     GET /sync/artifact?id=             → {artifact} (exact content + sha256)
 
+    An event or an artifact that holds a secret is withheld, and the vector
+    does not count it; 503 when the detector cannot tell.
+
     Bearer policy enforced by the caller; served lock-free like all
     logstream traffic. Returns False when the path is not a sync route.
     """
     from urllib.parse import parse_qsl
+
+    from .._once import first_time
+    from ..redact import SecretPatternsUnavailable, why_unavailable
+    from ..redact_gates import output_value
 
     query = dict(parse_qsl(urlparse(handler.path).query))
 
@@ -1068,13 +1075,13 @@ def _http_serve_sync(handler, path: str) -> bool:
                 200,
                 {
                     "replica_id": _call_logstream(lambda ls: ls.replica_id),
-                    "version_vector": _call_logstream(lambda ls: ls.version_vector()),
+                    "version_vector": _call_logstream(lambda ls: ls.served_vector()),
                     # Node-profile advertisement (additive): our own
                     # self-description plus every profile we can relay, so
                     # carriers propagate profiles for transitively-known
                     # origins. Old peers ignore these fields.
-                    "profile": _node_profile(),
-                    "profiles": _known_profiles_snapshot(),
+                    "profile": output_value(_node_profile()),
+                    "profiles": output_value(_known_profiles_snapshot()),
                 },
             )
             return True
@@ -1082,20 +1089,26 @@ def _http_serve_sync(handler, path: str) -> bool:
             origin = query.get("origin") or ""
             after = int(query.get("after", "0") or 0)
             limit = int(query.get("limit", "500") or 500)
-            events = _call_logstream(lambda ls: ls.list_ops(origin, after_seq=after, limit=limit))
+            events = _call_logstream(lambda ls: ls.served_ops(origin, after_seq=after, limit=limit))
             send(200, {"origin": origin, "events": events, "count": len(events)})
             return True
         if path == "/sync/artifact":
             artifact_id = query.get("id") or ""
-            artifact = _call_logstream(lambda ls: ls.get_artifact(artifact_id))
+            artifact = _call_logstream(lambda ls: ls.served_artifact(artifact_id))
             if artifact is None:
                 send(404, {"error": f"artifact {artifact_id!r} not found"})
             else:
                 send(200, {"artifact": artifact})
             return True
         if path == "/sync/peers":
-            send(200, _mesh_peers_payload())
+            send(200, output_value(_mesh_peers_payload()))
             return True
+    except SecretPatternsUnavailable as exc:
+        why = why_unavailable(exc)
+        if first_time("logstream not given to peers", why):
+            logger.warning("logstream: nothing is given to peers: %s", why)
+        send(503, {"error": why})
+        return True
     except (ValueError, TypeError) as exc:
         send(400, {"error": str(exc)})
         return True
@@ -1907,6 +1920,10 @@ def _serve_http(host: str, port: int) -> None:
     long-lived stdout pipe for operators who run MemPalace behind an HTTP MCP
     client/proxy for days at a time.
     """
+    from .. import redact_gates
+
+    # Of the source this process has loaded, before another copy can be installed over it.
+    redact_gates.rules_fingerprint()
     try:
         httpd = _build_http_server(host, port)
     except (OSError, ValueError) as exc:

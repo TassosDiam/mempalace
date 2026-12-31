@@ -35,7 +35,7 @@ The eight digits after `hmac:` are made from the value with a key that only your
 
 **When stored:** mines, `sweep`, the hooks, the diary, every MCP tool that writes, the knowledge graph, events, artifacts, the log of writes, the journal of replaced drawers and the job queue of the daemon. The whole text is read before it is cut into drawers and before anything is sent out: to a hub, to an embedding endpoint or to a model you configured.
 
-**From another machine:** an event that a peer of the agent logstream sends is not rewritten, since the other machines hold it too. With a secret in it, it is [refused](/guide/shared-brain#coordinating-across-machines).
+**From another machine:** an event that a peer of the agent logstream sends is not rewritten, since the other machines hold it too. With a secret in it, it is [refused](/guide/shared-brain#coordinating-across-machines), and an event here that holds one is not given to a peer.
 
 **When shown:** the answers of the MCP servers, what commands print, `wake-up`, what hooks give an agent, and the files of `mempalace export`. What is stored does not change. An MCP answer with something hidden says so in a second block:
 

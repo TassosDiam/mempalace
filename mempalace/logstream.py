@@ -30,6 +30,7 @@ Usage:
                            timeout_ms=300_000)
 """
 
+import contextlib
 import json
 import logging
 import os
@@ -81,6 +82,38 @@ _EVENT_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 
 _MAX_ROUTING_LENGTH = 256
 
+# How long one request of a peer may judge what it is given. A peer waits 30 seconds for an answer
+# and then asks for the same page again; the verdicts are kept, so the next request gets further.
+JUDGE_SECONDS = 5.0
+
+# The texts in which a secret is looked for, in what a peer sends and in what it is given: first
+# those that the author wrote, then those that were made for it.
+_EVENT_FIELDS = (
+    (
+        "stream",
+        "room",
+        "topic",
+        "from_agent",
+        "to_agent",
+        "correlation_id",
+        "branch",
+        "base_commit",
+        "status",
+        "body",
+        "metadata",
+    ),
+    ("id", "type", "created_at", "origin_replica", "hlc", "artifact_ids"),
+)
+_ARTIFACT_FIELDS = (
+    ("created_by", "content", "metadata"),
+    ("id", "created_at", "origin_replica"),
+)
+
+
+def _texts(fields: tuple, record: dict) -> list:
+    """The texts of an event or an artifact as the detector reads them."""
+    return [{key: record.get(key) for key in part} for part in fields]
+
 
 class HoldsSecret(ValueError):
     """What a peer sent holds what the secret detector would hide, so it is not stored: rewritten, it
@@ -91,11 +124,11 @@ class HoldsSecret(ValueError):
         super().__init__(f"{what} holds a secret ({', '.join(sorted(self.kinds))})")
 
 
-def _refuse_secrets(what: str, *records: dict) -> None:
-    """Raise :class:`HoldsSecret` when a write of our own would hide something in ``records``."""
+def _refuse_secrets(what: str, texts: list) -> None:
+    """Raise :class:`HoldsSecret` when a write of our own would hide something in ``texts``."""
     from .redact_gates import secret_kinds
 
-    kinds = secret_kinds(list(records))
+    kinds = secret_kinds(texts)
     if kinds:
         raise HoldsSecret(what, kinds)
 
@@ -204,6 +237,16 @@ def _sanitize_origin_seq(value) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_ORIGIN_SEQ:
         raise ValueError(f"origin_seq={value!r} is not an integer between 1 and {MAX_ORIGIN_SEQ}")
     return value
+
+
+def _sanitize_page(origin, after_seq, limit) -> tuple:
+    """The origin and the limit of a page of ops."""
+    origin = _sanitize_routing(origin, "origin")
+    if not isinstance(after_seq, int) or after_seq < 0:
+        raise ValueError("after_seq must be a non-negative integer")
+    if not isinstance(limit, int) or limit < 1:
+        raise ValueError("limit must be a positive integer")
+    return origin, min(limit, MAX_LIST_LIMIT)
 
 
 def _sanitize_hlc(value) -> str:
@@ -496,6 +539,72 @@ def write_watch_cursor(path: str, cursor: str, agent: str = None, required: bool
             raise
 
 
+# The events ``e`` of :origin that a peer is given by :rules, each with its verdict ``v`` if there is
+# one. It is one statement with the gap in it: a pull of another process can refuse an event and
+# store the next one between two.
+_SERVED = """
+    FROM events e LEFT JOIN verdicts v ON v.what = 'event' AND v.id = e.id AND v.rules = :rules
+    WHERE e.origin_replica = :origin AND v.withheld IS NOT 1 AND e.origin_seq < coalesce((
+        SELECT min(seq) FROM (
+            SELECT origin_seq AS seq FROM refused_ops WHERE origin = :origin
+            UNION ALL
+            SELECT g.origin_seq FROM verdicts w CROSS JOIN events g ON g.id = w.id
+            WHERE w.what = 'event' AND w.rules = :rules AND w.withheld
+                AND g.origin_replica = :origin
+        ) WHERE :origin != :own
+    ), 9223372036854775807)
+"""
+
+
+class _Judge:
+    """Says for one request what is withheld, and collects what it found out in ``new``.
+
+    With ``rules`` None, while the filter of what is shown is off, nothing is withheld.
+    """
+
+    def __init__(self, ls: "Logstream", rules: Optional[str]):
+        self.ls, self.rules, self.new = ls, rules, {}
+        self._end = time.monotonic() + JUDGE_SECONDS
+
+    def event(self, event: dict) -> Optional[bool]:
+        """Whether an event is withheld, for itself or for an artifact that it names. None when
+        the time is up."""
+        if self.rules is None:
+            return False
+        # The artifacts first: each has a verdict of its own to keep, so a request that has time
+        # for only one of them still brings the event nearer.
+        for artifact_id in event["artifact_ids"]:
+            withheld = self.artifact(artifact_id)
+            if withheld is None:
+                return None
+            if withheld:
+                self.new["event", event["id"]] = True
+                return True
+        return self._read("event", event["id"], _texts(_EVENT_FIELDS, event))
+
+    def artifact(self, artifact_id: str) -> Optional[bool]:
+        """Whether an artifact is withheld; None when the time is up."""
+        if self.rules is None:
+            return False
+        withheld = self.new.get(("artifact", artifact_id))
+        if withheld is None:
+            withheld = self.ls._kept_verdict("artifact", artifact_id, self.rules)
+        if withheld is not None:
+            return withheld
+        artifact = self.ls.get_artifact(artifact_id)
+        if artifact is None:
+            return False  # nothing to withhold, and no event is stored before its artifacts
+        return self._read("artifact", artifact_id, _texts(_ARTIFACT_FIELDS, artifact))
+
+    def _read(self, what: str, id_: str, texts: list) -> Optional[bool]:
+        from .redact_gates import holds_secret
+
+        if self.new and time.monotonic() > self._end:
+            return None  # but never before the first, or no request would come to an end
+        self.new[what, id_] = withheld = holds_secret(texts)
+        return withheld
+
+
 class Logstream:
     """Durable append-only coordination log (events + artifacts).
 
@@ -597,6 +706,16 @@ class Logstream:
                 refused_at TEXT NOT NULL,
                 PRIMARY KEY (origin, origin_seq)
             );
+
+            -- Whether an event or an artifact is withheld from peers, by the rules of that name.
+            -- A peer chooses the ids of its events, so one can be the id of an artifact here.
+            CREATE TABLE IF NOT EXISTS verdicts (
+                what TEXT NOT NULL,
+                id TEXT NOT NULL,
+                withheld INTEGER NOT NULL,
+                rules TEXT NOT NULL,
+                PRIMARY KEY (what, id)
+            ) WITHOUT ROWID;
         """)
         self._migrate_schema(conn)
         conn.commit()
@@ -1412,12 +1531,7 @@ class Logstream:
     def list_ops(self, origin: str, after_seq: int = 0, limit: int = 500) -> list[dict]:
         """Events authored by ``origin`` with origin_seq > after_seq, in
         author order. The anti-entropy pull unit."""
-        origin = _sanitize_routing(origin, "origin")
-        if not isinstance(after_seq, int) or after_seq < 0:
-            raise ValueError("after_seq must be a non-negative integer")
-        if not isinstance(limit, int) or limit < 1:
-            raise ValueError("limit must be a positive integer")
-        limit = min(limit, MAX_LIST_LIMIT)
+        origin, limit = _sanitize_page(origin, after_seq, limit)
         with self._lock:
             conn = self._conn()
             rows = conn.execute(
@@ -1427,6 +1541,127 @@ class Logstream:
             ).fetchall()
             events = [self._event_dict(row) for row in rows]
             return self._attach_artifact_ids(conn, events)
+
+    # What a peer is given. A row from before the detector, or one written while it was off, can hold
+    # a secret. It is withheld and not rewritten, as one that a peer sends is refused and not
+    # rewritten. A peer takes a sequence number for "I have all up to here", so what it is given of
+    # another replica ends before the first event that was refused or is withheld here: it gets the
+    # rest from the author, and would not look for the missing one if we gave it the next.
+
+    def served_ops(self, origin: str, after_seq: int = 0, limit: int = 500) -> list[dict]:
+        """The page of :meth:`list_ops` that a peer is given.
+
+        Events that are withheld are left out, and those behind them take their place. The page
+        ends before the first event that there was no time to judge.
+        """
+        origin, limit = _sanitize_page(origin, after_seq, limit)
+        page: list = []
+        with self._judging() as judge:
+            while len(page) < limit:
+                with self._lock:
+                    conn = self._conn()
+                    rows = conn.execute(
+                        f"SELECT e.rowid AS rowid, e.*, v.withheld {_SERVED}"
+                        " AND e.origin_seq > :after ORDER BY e.origin_seq LIMIT :limit",
+                        {
+                            "origin": origin,
+                            "own": self.replica_id,
+                            "rules": judge.rules,
+                            "after": after_seq,
+                            "limit": limit - len(page),
+                        },
+                    ).fetchall()
+                    events = self._attach_artifact_ids(conn, [self._event_dict(r) for r in rows])
+                if not events:
+                    break
+                for row, event in zip(rows, events):
+                    withheld = row["withheld"]
+                    if withheld is None:
+                        withheld = judge.event(event)
+                    if withheld is None or (withheld and origin != self.replica_id):
+                        return page
+                    if not withheld:
+                        page.append(event)
+                after_seq = events[-1]["origin_seq"]
+        return page
+
+    def served_artifact(self, artifact_id: str) -> Optional[dict]:
+        """:meth:`get_artifact` for a peer: None also for one that is withheld."""
+        with self._judging() as judge:
+            if judge.artifact(artifact_id):
+                return None
+        return self.get_artifact(artifact_id)
+
+    def served_vector(self) -> dict:
+        """The :meth:`version_vector` that a peer is given: for each origin the last event that
+        :meth:`served_ops` would give, or a peer would ask for the others in every round.
+
+        An event that nobody has judged yet counts as given: it is judged when it is asked for.
+        """
+        from .redact_gates import holds_secret
+
+        vector = {}
+        with self._judging() as judge:
+            for origin in self.version_vector():
+                if judge.rules and holds_secret({"origin_replica": origin}):
+                    continue
+                values = {"origin": origin, "own": self.replica_id, "rules": judge.rules}
+                with self._lock:
+                    top = (
+                        self._conn()
+                        .execute(
+                            f"SELECT e.origin_seq {_SERVED} ORDER BY e.origin_seq DESC LIMIT 1",
+                            values,
+                        )
+                        .fetchone()
+                    )
+                if top:
+                    vector[origin] = top["origin_seq"]
+        return vector
+
+    @contextlib.contextmanager
+    def _judging(self):
+        """A :class:`_Judge` for one request, whose verdicts are kept. Raises when the detector
+        does not work."""
+        from . import redact_gates
+
+        redact_gates.check_output()
+        config = paths.config_signature()
+        rules = redact_gates.rules_fingerprint() if redact_gates.output_enabled() else None
+        judge = _Judge(self, rules)
+        try:
+            yield judge
+        finally:
+            # With the settings changed meanwhile, nobody knows which rules a verdict is of.
+            if judge.new and paths.config_signature() == config:
+                self._keep_verdicts(judge)
+
+    def _keep_verdicts(self, judge: "_Judge") -> None:
+        rows = [(what, id_, withheld, judge.rules) for (what, id_), withheld in judge.new.items()]
+        try:
+            with self._lock:
+                conn = self._conn()
+                with conn:
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO verdicts (what, id, withheld, rules)"
+                        " VALUES (?, ?, ?, ?)",
+                        rows,
+                    )
+        except sqlite3.OperationalError as exc:  # a full disk, or a long write of another process
+            logger.warning("logstream: verdicts for peers not kept, to be made again: %s", exc)
+
+    def _kept_verdict(self, what: str, id_: str, rules: Optional[str]) -> Optional[bool]:
+        """Whether an event or an artifact is withheld by ``rules``; None when nobody judged it."""
+        with self._lock:
+            row = (
+                self._conn()
+                .execute(
+                    "SELECT withheld FROM verdicts WHERE what = ? AND id = ? AND rules = ?",
+                    (what, id_, rules),
+                )
+                .fetchone()
+            )
+        return None if row is None else bool(row["withheld"])
 
     def apply_remote_event(self, event: dict, expected_origin: Optional[str] = None) -> bool:
         """Fold one remote op into the local log, idempotently: :meth:`check_remote_event`, then
@@ -1507,7 +1742,8 @@ class Logstream:
             dict.fromkeys(_sanitize_routing(a, "artifact_id") for a in artifact_ids)
         )
         if made["origin_replica"] != self.replica_id:  # ours is here already
-            _refuse_secrets("remote event", {**authored, "metadata": event.get("metadata")}, made)
+            read = {**authored, **made, "metadata": event.get("metadata")}
+            _refuse_secrets("remote event", _texts(_EVENT_FIELDS, read))
         return {**authored, **made, "origin_seq": origin_seq, "metadata_json": metadata_json}
 
     def store_remote_event(self, checked: dict) -> bool:
@@ -1617,11 +1853,15 @@ class Logstream:
             )
         metadata = artifact.get("metadata")
         metadata_json = _sanitize_metadata(metadata)
-        _refuse_secrets(
-            "remote artifact",
-            {"created_by": created_by, "content": content, "metadata": metadata},
-            {"id": artifact_id, "created_at": created_at, "origin_replica": origin_replica},
-        )
+        read = {
+            "id": artifact_id,
+            "created_by": created_by,
+            "created_at": created_at,
+            "origin_replica": origin_replica,
+            "content": content,
+            "metadata": metadata,
+        }
+        _refuse_secrets("remote artifact", _texts(_ARTIFACT_FIELDS, read))
         with self._lock:
             conn = self._conn()
             with conn:

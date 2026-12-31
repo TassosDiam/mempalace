@@ -229,7 +229,7 @@ CUTS = {
         _LIST: ["…[:limit]"],
     },
     "logsync.py": {
-        _LIST: ["itertools.islice(profiles.items(), _MOST_PROFILES)"],
+        _LIST: ["itertools.islice(profiles.items(), _MOST_PROFILES)", "said[:_ORIGINS_SHOWN]"],
     },
     "mcp_server/http.py": {
         _LIST: ["oldest[:overflow]"],
