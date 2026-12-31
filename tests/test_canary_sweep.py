@@ -1122,13 +1122,18 @@ def _run_kg_import_legacy(env: SweepEnv) -> None:
     _cli("kg", "import-legacy", "--from", str(legacy), "--yes")
 
 
-def _wire_sync(local, peer) -> dict:
+def _wire_sync(local, peer, profile: dict) -> dict:
     """One sync round local←peer, with the peer's HTTP answers served in this process."""
     from mempalace import logsync
 
     def peer_get(_base_url, _token, path, params=None):
         if path == "/sync/version_vector":
-            return {"replica_id": peer.replica_id, "version_vector": peer.version_vector()}
+            return {
+                "replica_id": peer.replica_id,
+                "version_vector": peer.version_vector(),
+                "profile": profile,
+                "profiles": {"rep_other": profile},
+            }
         if path == "/sync/ops":
             ops = peer.list_ops(
                 params["origin"], after_seq=int(params["after"]), limit=int(params["limit"])
@@ -1143,7 +1148,9 @@ def _wire_sync(local, peer) -> dict:
 
 
 def _run_peer_sync(env: SweepEnv) -> None:
-    """A peer's logstream pulled into this palace. The peer stores its events unredacted."""
+    """A peer's logstream pulled into this palace, and what the hub writes of the peer itself. The
+    peer stores its events unredacted, and names a secret in its profile."""
+    from mempalace import mcp_server
     from mempalace.logstream import LOGSTREAM_DB_FILENAME, Logstream
 
     c = env.canaries
@@ -1163,7 +1170,11 @@ def _run_peer_sync(env: SweepEnv) -> None:
         )
     local = Logstream(db_path=str(env.palace / LOGSTREAM_DB_FILENAME))
     try:
-        _wire_sync(local, peer)
+        profile = {"roles": ["replica"], "hardware": f"deploy box, {c['assignment'].text}"}
+        stats = _wire_sync(local, peer, profile)
+        with patch.multiple(mcp_server, _PEER_SYNC_STATE={}, _KNOWN_PROFILES={}):
+            mcp_server._record_peer_sync({**stats, "peer_name": "peer"})
+            mcp_server._publish_mesh_state(str(env.palace))
     finally:
         local.close()
         peer.close()
@@ -1200,9 +1211,7 @@ PATHS = {
 
 # Paths that store a secret even with redaction on. Each one is a known gap; the
 # test turns red the day it is closed, so the entry is removed with the fix.
-KNOWN_GAPS = {
-    "peer_sync": "a peer's events and artifacts are stored as the peer sent them",
-}
+KNOWN_GAPS = {}
 
 
 def _redacting_paths() -> list:

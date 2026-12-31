@@ -158,7 +158,7 @@ def test_sync_sends_the_token_from_token_file(tmp_path, monkeypatch):
     )
     sent = []
 
-    def fake_sync(ls, url, token):
+    def fake_sync(ls, url, token, name):
         sent.append((url, token))
         return {"peer_url": url}
 
@@ -184,7 +184,7 @@ def test_sync_reports_an_unreadable_token_file_and_goes_on(tmp_path, monkeypatch
     )
     sent = []
     monkeypatch.setattr(
-        logsync, "sync_with_peer", lambda ls, url, token: sent.append((url, token)) or {}
+        logsync, "sync_with_peer", lambda ls, url, token, name: sent.append((url, token)) or {}
     )
     results = logsync.sync_all(None, str(tmp_path))
     assert sent == [("https://b.invalid", SECRET)]

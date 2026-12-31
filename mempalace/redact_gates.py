@@ -29,6 +29,9 @@ for drawer metadata, tool arguments, WAL lines, logstream metadata and the daemo
 filter redacted on the way in matches what was stored. A key that the caller chose is text too, and
 is redacted as an id is (:func:`_key_names`).
 
+What a peer of the logstream sends is judged by the same rules and refused, not rewritten
+(:func:`secret_kinds`), since its hashes and its copies elsewhere have to match.
+
 A placeholder is never matched again, so text that passes both layers is redacted once.
 
 A palace can hold text from before these gates, or from while they were off. So stored text is read
@@ -57,17 +60,20 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import functools
+import hashlib
 import inspect
 import json
 import re
 import threading
-from typing import Any, Callable, Iterator, NamedTuple, Optional, Tuple
+from pathlib import Path
+from typing import Any, Callable, FrozenSet, Iterator, NamedTuple, Optional, Tuple
 
 from . import redact as _redact
 from ._env import env_flag, env_str
 from .paths import config_signature
 from .privacy import hide_private_text
 from .tool_capabilities import READ_TOOLS
+from .version import __version__
 
 # ── On or off ────────────────────────────────────────────────────────────
 
@@ -673,6 +679,41 @@ def redact_value(value):
         return value
     _redact.patterns()
     return _structured(value)
+
+
+@_fail_closed
+def secret_kinds(value) -> FrozenSet[str]:
+    """The rules that would change ``value`` in a write, by the names ``secret_rules_off`` takes; none
+    when it would be stored as it is, or while the gates are off.
+
+    For what another machine wrote, which is refused and not rewritten: its hashes and its copies
+    elsewhere would no longer match. The answer needs no ``redaction.key`` and makes none, but one
+    that is there and cannot be used raises, as in a write."""
+    if not enabled():
+        return frozenset()
+    with _redact.trial() as hidden:
+        clean = _structured(value)
+    if clean is value or clean == value:
+        return frozenset()
+    # A value that only the name of its key gives away is counted by no rule.
+    return frozenset(hidden) or frozenset({"assignment"})
+
+
+def rules_fingerprint() -> str:
+    """A name for the rules and the settings that decide what is hidden. It changes with them, so
+    a verdict that was kept with it can be told from one of today's rules."""
+    from .config import MempalaceConfig
+
+    found = hashlib.sha256(__version__.encode())
+    for source in (_redact.__file__, __file__):
+        try:
+            found.update(Path(source).read_bytes())
+        except (OSError, TypeError):
+            pass  # no source beside the package: its version has to do
+    settings = MempalaceConfig()._file_config
+    secret = {key: settings[key] for key in sorted(settings) if str(key).startswith("secret_")}
+    found.update(json.dumps(secret, sort_keys=True, default=str).encode())
+    return found.hexdigest()[:8]
 
 
 @_fail_closed

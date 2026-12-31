@@ -1311,7 +1311,7 @@ def _record_peer_sync_locked(stats: dict, name: str, now: str) -> None:
             "profile": stats.get("remote_profile") or prior.get("profile"),
         }
         _merge_known_profiles(stats.get("remote_profiles") or {})
-        if stats.get("remote_profile") and stats.get("peer_replica"):
+        if stats.get("remote_profile") and stats.get("peer_replica") not in (None, "", "?"):
             _merge_known_profiles({stats["peer_replica"]: stats["remote_profile"]})
     _PEER_SYNC_STATE[name] = entry
 

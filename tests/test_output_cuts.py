@@ -228,6 +228,9 @@ CUTS = {
         _NAME: ["claimed[:16]", "digest[:16]"],
         _LIST: ["…[:limit]"],
     },
+    "logsync.py": {
+        _LIST: ["itertools.islice(profiles.items(), _MOST_PROFILES)"],
+    },
     "mcp_server/http.py": {
         _LIST: ["oldest[:overflow]"],
         _NAME: ["tailnet_user[:160]", "user_agent[:160]"],

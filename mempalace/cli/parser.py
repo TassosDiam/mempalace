@@ -1207,6 +1207,12 @@ def _run_command():
         "--peer", default=None, help="Peer base URL (default: all peers in peers.json)"
     )
     p_ls_sync.add_argument("--token", default=None, help="Bearer token for --peer")
+    p_ls_sync.add_argument(
+        "--retry-refused",
+        action="store_true",
+        help="Ask again only for the events that were refused for a secret in them, "
+        "after a change of the redaction rules",
+    )
     p_ls_sync.add_argument("--json", action="store_true", help="Machine-readable output")
 
     # task — guided logstream task lifecycle

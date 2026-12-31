@@ -693,12 +693,16 @@ def _decorate_mcp_tool_result(tool_name: str, result):
 
     if tool_name == "mempalace_status" and isinstance(result, dict):
         from ..egress_notices import for_an_agent
+        from ..logsync import refusals_line
         from ..redact_gates import off_notice, output_off_notice
         from ..update_awareness import cached_update_status, schedule_update_check
 
         redaction = " ".join(filter(None, (off_notice(), output_off_notice())))
         if redaction:
             result["redaction"] = redaction
+        refused = refusals_line(_config.palace_path)
+        if refused:
+            result["sync"] = refused
         result.setdefault("network", for_an_agent(_config.palace_path))
         result.setdefault("sqlite_integrity", _sqlite_integrity_payload())
         result.setdefault("library_versions", _stale_library_payload())

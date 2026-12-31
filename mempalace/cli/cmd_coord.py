@@ -200,6 +200,79 @@ def _watch_spec(args, as_json) -> dict:
     return spec
 
 
+def _logstream_sync(ls, args, as_json):
+    """Run ``logstream sync``: pull from the peers, or ask them again for what was refused."""
+    import json
+
+    from ..logsync import load_peers, refusals_said, retry_refused, sync_all, sync_with_peer
+
+    palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
+    again = getattr(args, "retry_refused", False)
+    try:
+        if args.peer:
+            peers = [{"url": args.peer, "token": args.token or ""}]
+        else:
+            peers = load_peers(palace_path)
+            if not peers and not (again and not ls.refused_ops()):
+                _logstream_fail(
+                    f"no peers configured ({palace_path}/peers.json) and no --peer given",
+                    as_json,
+                )
+        if again:
+            results = retry_refused(ls, peers)
+        elif args.peer:
+            results = [sync_with_peer(ls, args.peer, args.token or "")]
+        else:
+            results = sync_all(ls, palace_path)
+        results = _shown(results)
+    except Exception as exc:
+        _logstream_fail(exc, as_json)
+    rounds = results["peers"] if again else results
+    if as_json:
+        print(json.dumps(results, indent=2, ensure_ascii=False))
+    elif again:
+        _print_asked_again(results)
+    else:
+        for stats in rounds:
+            if stats.get("error"):
+                _print_peer_error(stats)
+                continue
+            refused = refusals_said(stats)
+            print(
+                f"  {stats.get('peer_name', stats['peer_url'])} "
+                f"({stats['peer_replica']}): +{stats['pulled_events']} events, "
+                f"+{stats['pulled_artifacts']} artifacts" + (f", {refused}" if refused else "")
+            )
+        if any(stats.get("refused_events") for stats in rounds):
+            print(
+                "  An event that holds a secret is not stored. After a change of the rules, "
+                "`mempalace logstream sync --retry-refused` asks for it again."
+            )
+    if any(stats.get("error") for stats in rounds):
+        sys.exit(1)
+
+
+def _print_peer_error(stats):
+    print(f"  {stats.get('peer_name', stats['peer_url'])}: ERROR {stats['error']}")
+
+
+def _print_asked_again(done):
+    """What came of ``logstream sync --retry-refused``."""
+    from ..logsync import kinds_said
+
+    if not done["asked"]:
+        print("  No event is refused.")
+        return
+    for stats in done["peers"]:
+        if stats["error"]:
+            _print_peer_error(stats)
+    kinds = f" ({kinds_said(done['refused_kinds'])})" if done["refused_kinds"] else ""
+    print(
+        f"  {done['asked']} refused event(s) asked for again: {done['stored']} stored, "
+        f"{done['refused_events']} refused again{kinds}, {done['not_given']} not given by any peer"
+    )
+
+
 def _logstream_watch(ls, args, as_json):
     """Run ``logstream watch`` — block until interesting events arrive.
 
@@ -453,40 +526,7 @@ def cmd_logstream(args):
         elif args.logstream_action == "watch":
             _logstream_watch(ls, args, as_json)
         elif args.logstream_action == "sync":
-            from ..logsync import load_peers, sync_all, sync_with_peer
-
-            palace_path = (
-                os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
-            )
-            try:
-                if args.peer:
-                    results = [sync_with_peer(ls, args.peer, args.token or "")]
-                else:
-                    if not load_peers(palace_path):
-                        _logstream_fail(
-                            f"no peers configured ({palace_path}/peers.json) and no --peer given",
-                            as_json,
-                        )
-                    results = sync_all(ls, palace_path)
-                results = _shown(results)
-            except Exception as exc:
-                _logstream_fail(exc, as_json)
-            if as_json:
-                print(json.dumps(results, indent=2, ensure_ascii=False))
-            else:
-                for stats in results:
-                    if stats.get("error"):
-                        print(
-                            f"  {stats.get('peer_name', stats['peer_url'])}: ERROR {stats['error']}"
-                        )
-                    else:
-                        print(
-                            f"  {stats.get('peer_name', stats['peer_url'])} "
-                            f"({stats['peer_replica']}): +{stats['pulled_events']} events, "
-                            f"+{stats['pulled_artifacts']} artifacts"
-                        )
-            if any(s.get("error") for s in results):
-                sys.exit(1)
+            _logstream_sync(ls, args, as_json)
         elif args.logstream_action == "ack":
             try:
                 event = ls.ack_event(

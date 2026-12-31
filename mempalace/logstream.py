@@ -82,6 +82,24 @@ _EVENT_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 _MAX_ROUTING_LENGTH = 256
 
 
+class HoldsSecret(ValueError):
+    """What a peer sent holds what the secret detector would hide, so it is not stored: rewritten, it
+    would no longer be what its author and every other replica hold. ``kinds`` names the rules."""
+
+    def __init__(self, what: str, kinds):
+        self.kinds = frozenset(kinds)
+        super().__init__(f"{what} holds a secret ({', '.join(sorted(self.kinds))})")
+
+
+def _refuse_secrets(what: str, *records: dict) -> None:
+    """Raise :class:`HoldsSecret` when a write of our own would hide something in ``records``."""
+    from .redact_gates import secret_kinds
+
+    kinds = secret_kinds(list(records))
+    if kinds:
+        raise HoldsSecret(what, kinds)
+
+
 def patch_placeholder_warning(kind: str, content: str) -> Optional[str]:
     """What to say of a patch that holds the placeholder of a secret, or None. ``git apply`` takes
     it for text and writes it into the file, without an error."""
@@ -565,6 +583,19 @@ class Logstream:
                 event_id TEXT NOT NULL,
                 artifact_id TEXT NOT NULL,
                 PRIMARY KEY (event_id, artifact_id)
+            );
+
+            -- Events of peers that were refused for a secret in them, without the secret. A pull
+            -- goes on after them, so each is asked for once.
+            CREATE TABLE IF NOT EXISTS refused_ops (
+                origin TEXT NOT NULL,
+                origin_seq INTEGER NOT NULL,
+                event_id TEXT NOT NULL,
+                peer TEXT NOT NULL,
+                kinds TEXT NOT NULL,
+                rules TEXT NOT NULL,
+                refused_at TEXT NOT NULL,
+                PRIMARY KEY (origin, origin_seq)
             );
         """)
         self._migrate_schema(conn)
@@ -1324,6 +1355,60 @@ class Logstream:
             ).fetchall()
         return {row["origin_replica"]: row["top"] for row in rows}
 
+    def pull_vector(self) -> dict:
+        """{origin_replica: the origin_seq a pull goes on after}: the highest that was stored or
+        refused.
+
+        It is for our own pulls and never served. A peer reads a vector as what this replica
+        holds, and would not look elsewhere for an event that was refused here.
+        """
+        vector = self.version_vector()
+        with self._lock:
+            rows = self._conn().execute(
+                "SELECT origin, max(origin_seq) AS top FROM refused_ops GROUP BY origin"
+            )
+            for row in rows:
+                vector[row["origin"]] = max(vector.get(row["origin"], 0), row["top"])
+        return vector
+
+    def record_refusal(self, origin: str, origin_seq: int, event_id: str, peer: str, kinds) -> None:
+        """Write down that an event of a peer was refused, and by which rules, unless it is stored.
+
+        The id of the event and the name of the peer can hold the secret themselves, so they are
+        written as a reader of them would see them.
+        """
+        from . import redact, redact_gates
+
+        with redact.reading():
+            said = redact_gates.redact_value(
+                {"id": _sanitize_routing(event_id, "id"), "peer": peer}
+            )
+        values = (
+            origin,
+            origin_seq,
+            said["id"],
+            said["peer"],
+            ", ".join(sorted(kinds)),
+            redact_gates.rules_fingerprint(),
+            _utc_now_iso(),
+        )
+        with self._lock:
+            conn = self._conn()
+            with conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO refused_ops"
+                    " (origin, origin_seq, event_id, peer, kinds, rules, refused_at)"
+                    " SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS"
+                    " (SELECT 1 FROM events WHERE origin_replica = ? AND origin_seq = ?)",
+                    (*values, origin, origin_seq),
+                )
+
+    def refused_ops(self) -> list[dict]:
+        """The events of peers that were refused and are not stored since, in author order."""
+        with self._lock:
+            rows = self._conn().execute("SELECT * FROM refused_ops ORDER BY origin, origin_seq")
+            return [dict(row) for row in rows]
+
     def list_ops(self, origin: str, after_seq: int = 0, limit: int = 500) -> list[dict]:
         """Events authored by ``origin`` with origin_seq > after_seq, in
         author order. The anti-entropy pull unit."""
@@ -1344,15 +1429,19 @@ class Logstream:
             return self._attach_artifact_ids(conn, events)
 
     def apply_remote_event(self, event: dict, expected_origin: Optional[str] = None) -> bool:
-        """Fold one remote op into the local log, idempotently.
+        """Fold one remote op into the local log, idempotently: :meth:`check_remote_event`, then
+        :meth:`store_remote_event`."""
+        return self.store_remote_event(self.check_remote_event(event, expected_origin))
+
+    def check_remote_event(self, event: dict, expected_origin: Optional[str] = None) -> dict:
+        """What :meth:`store_remote_event` takes for one remote op, before its artifacts are asked
+        for.
 
         Verbatim rule: the event is stored exactly as authored (id,
         created_at, hlc, origin stamps untouched); only the local rowid —
-        the arrival cursor — is ours. Referenced artifacts must already be
-        applied (sync pulls artifacts first) so readers never see a dangling
-        id, same invariant as append_event. Returns True if inserted, False
-        if we already had it. Raises ValueError on malformed input or a
-        missing artifact.
+        the arrival cursor — is ours. So an event that holds a secret, in any
+        string a peer chooses, is refused whole and not rewritten: it raises
+        :class:`HoldsSecret`. Raises ValueError on malformed input.
 
         A peer is trusted for what it relays, not for its shape: every field
         passes the same checks ``append_event`` applies to a local author
@@ -1379,90 +1468,96 @@ class Logstream:
         ):
             if not event.get(key):
                 raise ValueError(f"remote event is missing required field {key!r}")
-        event_id = _sanitize_routing(event["id"], "id")
-        event_type = _sanitize_event_type(event["type"])
-        stream = _sanitize_routing(event["stream"], "stream")
-        room = _sanitize_routing(event["room"], "room")
-        topic = _sanitize_routing(event.get("topic"), "topic", required=False)
-        from_agent = _sanitize_routing(event["from_agent"], "from_agent")
-        to_agent = _sanitize_routing(event.get("to_agent"), "to_agent", required=False)
-        correlation_id = _sanitize_routing(
-            event.get("correlation_id"), "correlation_id", required=False
-        )
-        branch = _sanitize_routing(event.get("branch"), "branch", required=False)
-        base_commit = _sanitize_routing(event.get("base_commit"), "base_commit", required=False)
-        status = _sanitize_status(event.get("status"))
-        body = _sanitize_body(event.get("body"), self.max_body_bytes)
-        created_at = _sanitize_routing(event["created_at"], "created_at")
-        origin_replica = _sanitize_routing(event["origin_replica"], "origin_replica")
+        # What append_event redacts for a local author, and what it makes itself.
+        authored = {
+            "stream": _sanitize_routing(event["stream"], "stream"),
+            "room": _sanitize_routing(event["room"], "room"),
+            "topic": _sanitize_routing(event.get("topic"), "topic", required=False),
+            "from_agent": _sanitize_routing(event["from_agent"], "from_agent"),
+            "to_agent": _sanitize_routing(event.get("to_agent"), "to_agent", required=False),
+            "correlation_id": _sanitize_routing(
+                event.get("correlation_id"), "correlation_id", required=False
+            ),
+            "branch": _sanitize_routing(event.get("branch"), "branch", required=False),
+            "base_commit": _sanitize_routing(
+                event.get("base_commit"), "base_commit", required=False
+            ),
+            "status": _sanitize_status(event.get("status")),
+            "body": _sanitize_body(event.get("body"), self.max_body_bytes),
+        }
+        made = {
+            "id": _sanitize_routing(event["id"], "id"),
+            "type": _sanitize_event_type(event["type"]),
+            "created_at": _sanitize_routing(event["created_at"], "created_at"),
+            "origin_replica": _sanitize_routing(event["origin_replica"], "origin_replica"),
+            "hlc": _sanitize_hlc(event["hlc"]),
+        }
         origin_seq = _sanitize_origin_seq(event["origin_seq"])
-        hlc = _sanitize_hlc(event["hlc"])
         metadata_json = _sanitize_metadata(event.get("metadata"))
-        if expected_origin is not None and origin_replica != expected_origin:
+        if expected_origin is not None and made["origin_replica"] != expected_origin:
             raise ValueError(
-                f"remote event {event_id!r} is stamped origin_replica={origin_replica!r}, "
+                f"remote event {made['id']!r} is stamped "
+                f"origin_replica={made['origin_replica']!r}, "
                 f"not the origin {expected_origin!r} it was served for"
             )
-        if origin_replica == self.replica_id:
-            return False  # our own op echoed back — by definition already present
-        raw_artifact_ids = event.get("artifact_ids") or []
-        if not isinstance(raw_artifact_ids, list):
+        artifact_ids = event.get("artifact_ids") or []
+        if not isinstance(artifact_ids, list):
             raise ValueError("artifact_ids must be a list of artifact id strings")
-        artifact_ids = list(
-            dict.fromkeys(_sanitize_routing(a, "artifact_id") for a in raw_artifact_ids)
+        made["artifact_ids"] = list(
+            dict.fromkeys(_sanitize_routing(a, "artifact_id") for a in artifact_ids)
         )
+        if made["origin_replica"] != self.replica_id:  # ours is here already
+            _refuse_secrets("remote event", {**authored, "metadata": event.get("metadata")}, made)
+        return {**authored, **made, "origin_seq": origin_seq, "metadata_json": metadata_json}
 
+    def store_remote_event(self, checked: dict) -> bool:
+        """Insert what :meth:`check_remote_event` returned. Referenced artifacts must already be
+        applied (sync pulls artifacts first) so readers never see a dangling
+        id, same invariant as append_event. Returns True if inserted, False
+        if we already had it. Raises ValueError for a missing artifact.
+        """
+        if checked["origin_replica"] == self.replica_id:
+            return False  # our own op echoed back — by definition already present
         with self._lock:
             conn = self._conn()
             with conn:
                 dup = conn.execute(
-                    "SELECT 1 FROM events WHERE id = ? OR (origin_replica = ? AND origin_seq = ?)",
-                    (event_id, origin_replica, origin_seq),
+                    "SELECT 1 FROM events WHERE id = :id"
+                    " OR (origin_replica = :origin_replica AND origin_seq = :origin_seq)",
+                    checked,
                 ).fetchone()
                 if dup:
                     return False
-                for artifact_id in artifact_ids:
+                for artifact_id in checked["artifact_ids"]:
                     found = conn.execute(
                         "SELECT 1 FROM artifacts WHERE id = ?", (artifact_id,)
                     ).fetchone()
                     if not found:
                         raise ValueError(
-                            f"remote event {event_id!r} references artifact "
+                            f"remote event {checked['id']!r} references artifact "
                             f"{artifact_id!r} not yet applied locally"
                         )
                 conn.execute(
                     "INSERT INTO events (id, type, stream, room, topic, from_agent, to_agent,"
                     " correlation_id, branch, base_commit, status, body, created_at,"
                     " metadata_json, origin_replica, origin_seq, hlc)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        event_id,
-                        event_type,
-                        stream,
-                        room,
-                        topic,
-                        from_agent,
-                        to_agent,
-                        correlation_id,
-                        branch,
-                        base_commit,
-                        status,
-                        body,
-                        created_at,
-                        metadata_json,
-                        origin_replica,
-                        origin_seq,
-                        hlc,
-                    ),
+                    " VALUES (:id, :type, :stream, :room, :topic, :from_agent, :to_agent,"
+                    " :correlation_id, :branch, :base_commit, :status, :body, :created_at,"
+                    " :metadata_json, :origin_replica, :origin_seq, :hlc)",
+                    checked,
                 )
-                for artifact_id in artifact_ids:
+                for artifact_id in checked["artifact_ids"]:
                     conn.execute(
                         "INSERT OR IGNORE INTO event_artifacts (event_id, artifact_id)"
                         " VALUES (?, ?)",
-                        (event_id, artifact_id),
+                        (checked["id"], artifact_id),
                     )
+                conn.execute(
+                    "DELETE FROM refused_ops WHERE origin = ? AND origin_seq = ?",
+                    (checked["origin_replica"], checked["origin_seq"]),
+                )
         # Absorb the remote instant so our next local op sorts after it.
-        self._clock.observe(hlc)
+        self._clock.observe(checked["hlc"])
         return True
 
     def has_artifact(self, artifact_id: str) -> bool:
@@ -1477,7 +1572,9 @@ class Logstream:
         """Fold one remote artifact in, idempotently, verifying its hash.
 
         Content is verbatim; the sha256 must match or the artifact is
-        rejected — a corrupt transfer must never enter the store.
+        rejected — a corrupt transfer must never enter the store. One that
+        holds a secret, in any string a peer chooses, is refused whole too:
+        :class:`HoldsSecret`.
         """
         if not isinstance(artifact, dict):
             raise ValueError("remote artifact must be an object")
@@ -1518,7 +1615,13 @@ class Logstream:
                 f"remote artifact {artifact_id!r} failed hash verification "
                 f"(claimed {claimed[:16]}..., computed {digest[:16]}...)"
             )
-        metadata_json = _sanitize_metadata(artifact.get("metadata"))
+        metadata = artifact.get("metadata")
+        metadata_json = _sanitize_metadata(metadata)
+        _refuse_secrets(
+            "remote artifact",
+            {"created_by": created_by, "content": content, "metadata": metadata},
+            {"id": artifact_id, "created_at": created_at, "origin_replica": origin_replica},
+        )
         with self._lock:
             conn = self._conn()
             with conn:

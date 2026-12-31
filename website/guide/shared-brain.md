@@ -579,6 +579,26 @@ Two steps per machine:
    that have never exchanged credentials still converge through a common
    peer, and a machine that was offline for a week just re-pulls the tail.
 
+A peer may run without [redaction](/guide/redaction), or with other rules, so what it
+sends is checked before it is stored. An event that holds a secret in any field, or
+names an artifact that does, is refused whole: with the secret replaced it would no
+longer be the event that the other replicas hold. The round goes on with the next event. The
+refusal is written down without the secret, in the table `refused_ops` of
+`logstream.sqlite3`, and `mempalace status` and the hub's log say how many there are and
+which rules they met. The peer is not told.
+
+A refused event is not asked for again by itself. When it was no secret, turn the rule off with
+[`secret_rules_off`](/guide/redaction#rules) and run:
+
+```bash
+mempalace logstream sync --retry-refused
+```
+
+Another rule may catch the same value. The command says which rules refused it this time.
+
+With `redact_secrets` off nothing is refused. When the detector cannot work, because of a
+setting that does not parse for example, nothing is pulled until that is fixed.
+
 `GET /sync/peers` on any hub shows the estate: which peers were reachable
 last round, their version vectors, and any replicas known only through
 gossip. The `mempalace_mesh_peers` MCP tool gives the same payload without

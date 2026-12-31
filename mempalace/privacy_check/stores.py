@@ -390,6 +390,7 @@ def _log(path: str, file: str) -> Iterator[Store]:
         (
             ("events", "value", lambda: _with_metadata(_table(path, "events"))),
             ("artifacts", "value", lambda: _with_metadata(_table(path, "artifacts"))),
+            ("refused events", "value", lambda: map(Row, _table(path, "refused_ops"))),
         ),
     )
 

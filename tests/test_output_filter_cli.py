@@ -283,7 +283,7 @@ SHOWS_NONE = {
     "init": "what it finds in a project, before any of it is stored",
     "instructions": "fixed text",
     "integrity-check": "states of files",
-    "logstream sync": "counts, and names of peers from peers.json",
+    "logstream sync": "counts, names of rules, and names of peers from peers.json",
     "mcp": "a setup command",
     "mine": "the names of the files it reads; through a hub or the daemon, the same",
     "palace set-embedder": "names of models",

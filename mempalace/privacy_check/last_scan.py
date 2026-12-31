@@ -7,32 +7,15 @@ more than the scan counted.
 
 from __future__ import annotations
 
-import hashlib
 import json
-from pathlib import Path
 from typing import Any, Dict
 
-from .. import paths, redact, redact_gates
-from ..config import MempalaceConfig
+from .. import paths
 from ..fsio import atomic_write_json
+from ..redact_gates import rules_fingerprint
 from ..timeutil import localize, parse_iso, utc_now_iso
-from ..version import __version__
 
 FILENAME = "privacy_scans.json"
-
-
-def _rules() -> str:
-    """A name for the rules and the settings that decide what is hidden."""
-    found = hashlib.sha256(__version__.encode())
-    for module in (redact, redact_gates):
-        try:
-            found.update(Path(module.__file__).read_bytes())
-        except (OSError, TypeError):
-            pass  # no source beside the package: its version has to do
-    settings = MempalaceConfig()._file_config
-    secret = {key: settings[key] for key in sorted(settings) if str(key).startswith("secret_")}
-    found.update(json.dumps(secret, sort_keys=True, default=str).encode())
-    return found.hexdigest()[:8]
 
 
 def _read() -> Dict[str, Any]:
@@ -51,7 +34,7 @@ def save(palace: str, report: Dict[str, Any]) -> None:
         return
     record = {
         "at": utc_now_iso(),
-        "rules": _rules(),
+        "rules": rules_fingerprint(),
         "rows": sum(row["rows"] for row in report["stores"]),
         "found": sum(row["with"] for row in report["stores"]) + report["cut"]["alone"],
         "incomplete": report["incomplete"],
@@ -76,6 +59,6 @@ def line(palace: str) -> str:
         )
     if record.get("incomplete"):
         text += "; it was not complete"
-    if record["rules"] != _rules():
+    if record["rules"] != rules_fingerprint():
         text += "; the rules changed since, so scan again"
     return text
