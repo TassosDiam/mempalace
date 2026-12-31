@@ -15,10 +15,11 @@ from types import SimpleNamespace
 
 import pytest
 from test_egress import settings  # noqa: F401
-from test_logstream_sse import _open_stream, patched_palace  # noqa: F401
-from test_mcp_http_transport import _get, _post
+from test_logstream_sse import _append, _open_stream, _read_frames, patched_palace  # noqa: F401
+from test_mcp_http_transport import _get, _post, _send
 
 from mempalace import (
+    _net,
     cli,
     egress,
     format_miner,
@@ -40,35 +41,72 @@ _PUBLISHED = "MEMPALACE_MCP_EXTRA_ALLOWED_HOSTS"
 
 @pytest.fixture
 def server(tokenless_http_hub):
-    """Starts the real MCP HTTP server; gives its port."""
+    """Starts the real MCP HTTP server; gives its port. ``server.client`` is the address that its
+    clients come from: a test can only connect from this machine."""
     started = []
 
     def start(host="127.0.0.1"):
         httpd = mcp._build_http_server(host, 0)
         started.append(httpd)
+        accept = httpd.get_request
+
+        def get_request():
+            request, address = accept()
+            return request, address if start.client is None else (start.client, address[1])
+
+        httpd.get_request = get_request
         threading.Thread(
             target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
         ).start()
         return httpd.server_address[1]
 
+    start.client = None
     yield start
     for httpd in started:
         httpd.shutdown()
         httpd.server_close()
 
 
-@pytest.mark.parametrize("level", _STRICT)
-@pytest.mark.parametrize("bind", ["0.0.0.0", "::", "", "192.168.1.20", "100.101.102.103", "box"])
-def test_a_server_that_others_can_reach_does_not_start(
+_CALL = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+_EXTERNAL_CLIENTS = ["203.0.113.9", "::ffff:8.8.8.8", "2001:db8::9", "2002:c0a8:101::1", ""]
+_PRIVATE_CLIENTS = ["127.0.0.1", "192.168.1.20", "100.101.102.103", "::ffff:10.0.0.5", "fe80::1%2"]
+
+
+def _every_answer(port, headers=None):
+    """The answer to a request for each thing that the server has, and for one it has not."""
+    paths = ["/healthz", "/statusz", "/mcp", "/logstream/stream", "/sync/version_vector", "/x"]
+    answers = {f"GET {path}": _send(port, "GET", path, headers)[:2] for path in paths}
+    for path in ("/mcp", "/mcp/light", "/x"):
+        answers[f"POST {path}"] = _post(port, path, _CALL, headers)[:2]
+    answers["DELETE /mcp"] = _send(port, "DELETE", "/mcp", headers)[:2]
+    return answers
+
+
+@pytest.mark.parametrize(
+    "level, bind, why",
+    [
+        *(
+            ("deny", bind, "other machines can reach")
+            for bind in ["0.0.0.0", "::", "", "192.168.1.20", "100.101.102.103", "box"]
+        ),
+        # Each client of a server there would be refused.
+        *(
+            ("local-only", bind, "external host")
+            for bind in ["203.0.113.5", "010.0.0.1", "[2001:db8::5]"]
+        ),
+    ],
+)
+def test_a_server_where_the_level_allows_no_client_does_not_start(
     settings,  # noqa: F811
     monkeypatch,
     caplog,
     level,
     bind,
+    why,
 ):
     path = settings(egress_policy=level)
     monkeypatch.setattr(mcp, "_http_resolve_token", lambda host: pytest.fail("made a token"))
-    with pytest.raises(EgressRefused, match="other machines can reach"):
+    with pytest.raises(EgressRefused, match=why):
         mcp._build_http_server(bind, 0)
     with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as stopped:
         mcp._serve_http(bind, 0)
@@ -77,16 +115,49 @@ def test_a_server_that_others_can_reach_does_not_start(
 
 
 @pytest.mark.parametrize("level", _STRICT)
-def test_a_server_that_a_proxy_publishes_does_not_start(settings, monkeypatch, level):  # noqa: F811
+@pytest.mark.parametrize("bind", ["127.0.0.1", "0.0.0.0"])
+def test_a_server_that_a_proxy_publishes_does_not_start(
+    settings,  # noqa: F811
+    monkeypatch,
+    level,
+    bind,
+):
     settings(egress_policy=level)
     monkeypatch.setenv(_PUBLISHED, "palace.tailnet.ts.net")
     with pytest.raises(EgressRefused, match="a proxy publishes"):
-        mcp._build_http_server("127.0.0.1", 0)
+        mcp._build_http_server(bind, 0)
+
+
+@pytest.mark.parametrize("address, starts", [("192.168.1.20", True), ("203.0.113.5", False)])
+def test_a_name_to_listen_on_is_judged_by_the_address_it_got(
+    settings,  # noqa: F811
+    server,
+    monkeypatch,
+    address,
+    starts,
+):
+    settings(egress_policy="local-only")
+    real, bound = _net.bind_without_reverse_dns, []
+
+    def bind(httpd):
+        real(httpd)
+        httpd.server_address = (address, httpd.server_address[1])
+        bound.append(httpd)
+
+    monkeypatch.setattr(_net, "bind_without_reverse_dns", bind)
+    if starts:
+        assert _get(server("localhost"), "/healthz")[0] == 200
+        return
+    with pytest.raises(EgressRefused, match="external host"):
+        mcp._build_http_server("localhost", 0)
+    assert bound[0].socket.fileno() == -1  # closed, and nothing could connect to it before
 
 
 @pytest.mark.parametrize("level", ["ask", *_STRICT])
 @pytest.mark.parametrize("bind", ["127.0.0.1", "localhost", "127.0.0.2"])
 def test_a_server_on_this_machine_answers_it(settings, server, level, bind):  # noqa: F811
+    if bind == "127.0.0.2" and sys.platform == "darwin":
+        pytest.skip("macOS gives loopback one address")
     settings(egress_policy=level)
     conn = http.client.HTTPConnection(bind, server(bind), timeout=5)
     conn.request("GET", "/healthz")
@@ -94,55 +165,178 @@ def test_a_server_on_this_machine_answers_it(settings, server, level, bind):  # 
     conn.close()
 
 
-@pytest.mark.parametrize("path", ["/healthz", "/statusz", "/mcp", "/logstream/stream"])
-def test_a_proxied_request_is_answered_in_ask_only(settings, server, path):  # noqa: F811
-    """``tailscale serve`` in front of a server on loopback, which nobody declared."""
+@pytest.mark.parametrize("bind", ["0.0.0.0", "127.0.0.1"])
+@pytest.mark.parametrize("client", _EXTERNAL_CLIENTS)
+def test_an_external_client_gets_nothing_in_local_only(
+    settings,  # noqa: F811
+    server,
+    monkeypatch,
+    bind,
+    client,
+):
+    settings(egress_policy="local-only")
+    port = server(bind)
+    server.client = client
+    for name in ("_http_dispatch", "_http_status_payload", "_http_serve_sync"):
+        monkeypatch.setattr(mcp, name, lambda *_a: pytest.fail("reached the palace"))
+    for asked, (status, body) in _every_answer(port).items():
+        assert (asked, status) == (asked, 403)
+        assert f"Refused: an answer to {client} (external host".encode() in body
+        assert b"config.json" not in body
+
+
+@pytest.mark.parametrize("client", _PRIVATE_CLIENTS)
+def test_the_private_network_is_answered_in_local_only(
+    settings,  # noqa: F811
+    server,
+    patched_palace,  # noqa: F811
+    client,
+):
+    settings(egress_policy="local-only")
+    port = server("0.0.0.0")
+    server.client = client
+    assert _get(port, "/healthz")[0] == _get(port, "/statusz")[0] == 200
+    assert _post(port, "/mcp", _CALL)[0] == 200
+    conn, stream = _open_stream(port)
+    assert stream.status == 200
     settings(egress_policy="deny")
-    port = server()
-    status, body = _get(port, path, {"X-Forwarded-For": "100.101.102.103"})
-    assert status == 403
-    assert b"Refused: an answer to another machine" in body
-    assert b"config.json" not in body
+    assert stream.read() == b""  # ended before the palace is taken away
+    conn.close()
 
 
+def test_the_private_network_still_needs_the_token(settings, server, monkeypatch):  # noqa: F811
+    settings(egress_policy="local-only")
+    monkeypatch.setenv("MEMPALACE_MCP_HTTP_TOKEN", "t" * 40)
+    port = server("0.0.0.0")
+    server.client = "192.168.1.20"
+    assert _post(port, "/mcp", _CALL)[0] == 401
+    assert _post(port, "/mcp", _CALL, {"Authorization": "Bearer " + "t" * 40})[0] == 200
+
+
+@pytest.mark.parametrize("client", ["203.0.113.9", "192.168.1.20"])
+def test_ask_answers_every_client(settings, server, client):  # noqa: F811
+    settings(egress_policy="ask")
+    port = server("0.0.0.0")
+    server.client = client
+    assert _get(port, "/healthz", {"X-Forwarded-For": "203.0.113.9"})[0] == 200
+
+
+@pytest.mark.parametrize(
+    "level, why",
+    [("deny", "an answer to another machine"), ("local-only", "an answer through a proxy")],
+)
+@pytest.mark.parametrize(
+    "header",
+    # What a header says about the client is not taken: the client can write it too.
+    [{"X-Forwarded-For": "192.168.1.20"}, {"Via": "1.1 box"}, {"Tailscale-User-Login": "a@b"}],
+)
+def test_a_proxied_request_is_answered_in_ask_only(
+    settings,  # noqa: F811
+    server,
+    level,
+    why,
+    header,
+):
+    """``tailscale serve`` in front of a server on loopback, which nobody declared."""
+    settings(egress_policy=level)
+    for asked, (status, body) in _every_answer(server(), header).items():
+        assert (asked, status) == (asked, 403)
+        assert f"Refused: {why}".encode() in body
+        assert b"config.json" not in body
+
+
+@pytest.mark.parametrize(
+    "level, client, goes_on",
+    [
+        ("local-only", "192.168.1.20", True),
+        ("local-only", "203.0.113.9", False),
+        ("deny", "192.168.1.20", False),
+    ],
+)
 def test_a_running_server_keeps_to_a_level_that_became_tighter(
     settings,  # noqa: F811
     server,
     patched_palace,  # noqa: F811
+    level,
+    client,
+    goes_on,
 ):
     settings(egress_policy="ask")
     port = server("0.0.0.0")
-    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
-    assert _post(port, "/mcp", call)[0] == 200
+    server.client = client
+    assert _post(port, "/mcp", _CALL)[0] == 200
     conn, stream = _open_stream(port)
     assert stream.status == 200
-    settings(egress_policy="local-only")
-    assert _post(port, "/mcp", call)[0] == 403
-    assert stream.read() == b""  # the open stream ends, with nothing more in it
+    settings(egress_policy=level)
+    assert _post(port, "/mcp", _CALL)[0] == (200 if goes_on else 403)
+    if goes_on:
+        sent = _append(body="after the level changed")
+        assert _read_frames(stream, 1)[0]["id"] == sent["id"]
+        settings(egress_policy="deny")
+    assert stream.read().strip() == b""  # the open stream ends, with nothing more in it
     conn.close()
 
 
-@pytest.mark.parametrize("words", [["--host", "0.0.0.0"], []])
+@pytest.mark.parametrize("bind", ["127.0.0.1", "0.0.0.0"])
+def test_a_published_server_answers_nobody_once_the_level_is_tighter(
+    settings,  # noqa: F811
+    server,
+    monkeypatch,
+    bind,
+):
+    """Every request can come through the proxy, and one that adds no header leaves no trace."""
+    settings(egress_policy="ask")
+    monkeypatch.setenv(_PUBLISHED, "palace.tailnet.ts.net")
+    port = server(bind)
+    assert _get(port, "/healthz")[0] == 200
+    settings(egress_policy="local-only")
+    status, body = _get(port, "/healthz")
+    assert status == 403 and b"an answer through a proxy" in body
+
+
+@pytest.mark.parametrize(
+    "level, words, published, remedy",
+    [
+        ("deny", ["--host", "0.0.0.0"], False, "Let it listen on 127.0.0.1"),
+        ("deny", [], True, f"with no {_PUBLISHED}"),
+        ("local-only", ["--host", "0.0.0.0"], True, f"with no {_PUBLISHED}"),
+        ("local-only", ["--host", "203.0.113.5"], False, "Let it listen on 127.0.0.1"),
+        ("local-only", ["--host", "0.0.0.0"], False, None),
+        ("local-only", ["--host", "100.101.102.103"], False, None),
+    ],
+)
 def test_serve_stops_before_it_makes_anything(
     settings,  # noqa: F811
     monkeypatch,
     capsys,
     tmp_path,
+    level,
     words,
+    published,
+    remedy,
 ):
-    settings(egress_policy="deny")
-    if not words:
+    settings(egress_policy=level)
+    if published:
         monkeypatch.setenv(_PUBLISHED, "palace.tailnet.ts.net")
-    monkeypatch.setattr("os.execve", lambda *_a: pytest.fail("started"))
-    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: pytest.fail("started"))
+    started = []
+
+    def start(*command, **_options):
+        started.append(command)
+        raise SystemExit(0)
+
+    monkeypatch.setattr("os.execve", start)
+    monkeypatch.setattr(subprocess, "run", start)
     palace = tmp_path / "palace"
     monkeypatch.setattr(sys, "argv", ["mempalace", "--palace", str(palace), "serve", *words])
     monkeypatch.setattr(egress, "install_guard", lambda: None)
     with pytest.raises(SystemExit) as stopped:
         cli.main()
-    assert stopped.value.code == 1
     said = capsys.readouterr()
-    assert "Let it listen on 127.0.0.1" in said.err
+    if remedy is None:
+        assert started and stopped.value.code == 0
+        return
+    assert not started and stopped.value.code == 1
+    assert remedy in said.err
     assert "Starting" not in said.out
     assert not palace.exists()
 

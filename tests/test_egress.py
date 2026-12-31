@@ -818,3 +818,67 @@ def test_a_name_to_bind_to_is_within_reach_and_not_looked_up(resolver):
     resolver.answers["my-laptop"] = ["127.0.1.1"]
     assert egress.reaches_other_machines("my-laptop")
     assert resolver.asked == []
+
+
+@pytest.mark.parametrize(
+    "level, bind, published, refused",
+    [
+        ("ask", "203.0.113.5", True, None),
+        ("local-only", "127.0.0.1", False, None),
+        ("local-only", "0.0.0.0", False, None),  # each client is judged
+        ("local-only", "::", False, None),
+        ("local-only", None, False, None),
+        ("local-only", "192.168.1.20", False, None),
+        ("local-only", "[fe80::1%2]", False, None),
+        ("local-only", "my-laptop", False, None),  # judged by the address it gets
+        ("local-only", " 203.0.113.5 ", False, "external host"),
+        ("local-only", "[2001:db8::5]", False, "external host"),
+        ("local-only", "::ffff:8.8.8.8", False, "external host"),
+        ("local-only", "127.0.0.1", True, "a proxy publishes"),
+        ("local-only", "203.0.113.5", True, "a proxy publishes"),
+        ("deny", "127.0.0.1", False, None),
+        ("deny", "0.0.0.0", False, "other machines can reach"),
+        ("deny", "192.168.1.20", False, "other machines can reach"),
+        ("deny", "203.0.113.5", False, "other machines can reach"),
+        ("deny", "my-laptop", False, "other machines can reach"),
+        ("deny", "127.0.0.1", True, "a proxy publishes"),
+    ],
+)
+def test_where_a_server_may_listen(settings, resolver, level, bind, published, refused):
+    path = settings(egress_policy=level)
+    if refused is None:
+        egress.check_listener(bind, published)
+    else:
+        with pytest.raises(egress.EgressRefused, match=refused) as raised:
+            egress.check_listener(bind, published)
+        assert f'"{level}"' in str(raised.value) and str(path) not in str(raised.value)
+        assert str(path) in raised.value.remedy
+        allows = '"local-only" allows' if refused.startswith("other") else 'Only "ask" allows'
+        assert allows in raised.value.remedy
+    assert resolver.asked == []
+
+
+@pytest.mark.parametrize(
+    "level, client, remote, proxied, refused",
+    [
+        ("ask", "203.0.113.9", True, True, None),
+        ("local-only", "127.0.0.1", False, False, None),
+        ("local-only", "127.0.0.1", True, False, None),
+        ("local-only", "192.168.1.20", True, False, None),
+        ("local-only", "192.168.1.20", True, True, "an answer through a proxy"),
+        ("local-only", "127.0.0.1", False, True, "an answer through a proxy"),
+        ("local-only", "203.0.113.9", True, False, "an answer to 203.0.113.9 .external host"),
+        ("local-only", "203.0.113.9", False, False, "an answer to 203.0.113.9 .external host"),
+        ("local-only", "", False, False, "external host"),
+        ("deny", "127.0.0.1", False, False, None),
+        ("deny", "127.0.0.1", True, False, "an answer to another machine"),
+    ],
+)
+def test_which_client_a_server_may_answer(settings, level, client, remote, proxied, refused):
+    path = settings(egress_policy=level)
+    if refused is None:
+        egress.check_client(client, remote=remote, proxied=proxied)
+        return
+    with pytest.raises(egress.EgressRefused, match=refused) as raised:
+        egress.check_client(client, remote=remote, proxied=proxied)
+    assert f'"{level}"' in str(raised.value) and str(path) not in str(raised.value)

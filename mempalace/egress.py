@@ -290,8 +290,12 @@ def reaches_other_machines(bind: Optional[str]) -> bool:
 
     Only loopback cannot. ``0.0.0.0`` and ``::`` are this machine as a destination and every
     network card as a bind address; a name is not looked up."""
-    host = (bind or "").strip().strip("[]").lower()
+    host = _bind_address(bind)
     return host != "localhost" and not _within(_literal(host) or "", _LOOPBACK)
+
+
+def _bind_address(bind: Optional[str]) -> str:
+    return (bind or "").strip().strip("[]").lower()
 
 
 # ── Destinations ─────────────────────────────────────────────────────────
@@ -521,15 +525,55 @@ def refuse_outside_ask(what: str, why: str) -> None:
 
 
 def check_listener(bind: Optional[str], published: bool = False) -> None:
-    """Raise :class:`EgressRefused` in ``local-only`` and ``deny``, for a server that other
-    machines can reach: at the address ``bind``, or since a proxy publishes it."""
-    if published or reaches_other_machines(bind):
-        refuse_outside_ask(
-            "a server that a proxy publishes to other machines"
-            if published
-            else f"a server on {bind}, which other machines can reach",
-            "Let it listen on 127.0.0.1, with no MEMPALACE_MCP_EXTRA_ALLOWED_HOSTS.",
+    """Raise :class:`EgressRefused` when a server may not listen on ``bind``, or not be published
+    by a proxy.
+
+    ``deny`` allows loopback only. ``local-only`` allows every network card and the addresses of
+    the private network, since :func:`check_client` judges each client. Behind a proxy that is
+    not possible: the server sees the address of the proxy. A name is not looked up here, so
+    whoever binds to one asks again with the address it got."""
+    now = policy()
+    if now.level == ASK:
+        return
+    if published:
+        raise _refused(
+            "a server that a proxy publishes to other machines (",
+            "Let clients connect to the server itself, with no MEMPALACE_MCP_EXTRA_ALLOWED_HOSTS. "
+            'Only "ask" allows a proxy, which hides where a client is.',
+            now,
         )
+    if now.level == DENY and reaches_other_machines(bind):
+        raise _refused(
+            f"a server on {bind}, which other machines can reach (",
+            'Let it listen on 127.0.0.1. "local-only" allows the private network.',
+            now,
+        )
+    address = _literal(_bind_address(bind))
+    if address is not None and _where(address) == EXTERNAL:
+        raise _refused(
+            f"a server on {bind} (external host, ",
+            "Let it listen on 127.0.0.1, or on an address of the private network. "
+            'Only "ask" allows an external one.',
+            now,
+        )
+
+
+def check_client(address: str, *, remote: bool, proxied: bool) -> None:
+    """Raise :class:`EgressRefused` when a server may not answer the client at ``address``.
+
+    ``remote`` is whether the request may come from another machine, and ``proxied`` whether it
+    may come through a proxy. Then ``local-only`` allows no answer: ``address`` is that of the
+    proxy, and what a header says about the client, the client can have written."""
+    now = policy()
+    if now.level == LOCAL_ONLY and _where(address) == EXTERNAL:
+        said = f"an answer to {address} (external host, "
+    elif now.level == LOCAL_ONLY and proxied:
+        said = "an answer through a proxy ("
+    elif now.level == DENY and remote:
+        said = "an answer to another machine ("
+    else:
+        return
+    raise _refused(said, 'Only "ask" allows it.', now)
 
 
 def check_server(level: Optional[str], server: str) -> None:

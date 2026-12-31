@@ -585,13 +585,16 @@ def _http_refuse(handler, code: int, *args) -> None:
 def _http_refused_by_level(handler) -> str:
     """Why ``egress_policy`` does not let this client be answered, or ``""``.
 
-    A server that could start answers this machine only, but the level can change while it runs,
-    and a proxy that nobody declared can stand in front of it."""
-    if _http_request_may_be_remote(handler):
-        try:
-            egress.refuse_outside_ask("an answer to another machine", "")
-        except egress.EgressRefused as exc:
-            return str(exc)
+    Asked for each request, and again while a stream is open: the level can change while the
+    server runs, and a proxy that nobody declared can stand in front of it."""
+    try:
+        egress.check_client(
+            handler.client_address[0] if handler.client_address else "",
+            remote=_http_request_may_be_remote(handler),
+            proxied=handler.server.published or _http_proxied(handler.headers),
+        )
+    except egress.EgressRefused as exc:
+        return str(exc)
     return ""
 
 
@@ -1671,7 +1674,8 @@ def _build_http_server(host: str, port: int):
 
     from .._net import bind_without_reverse_dns
 
-    egress.check_listener(host, bool(env_str(_HTTP_EXTRA_ALLOWED_HOSTS_ENV)))
+    published = bool(env_str(_HTTP_EXTRA_ALLOWED_HOSTS_ENV))
+    egress.check_listener(host, published)
     auth_token = _http_resolve_token(host)
 
     # Resolve TLS before bind so a bad cert/key fails loudly rather than at the
@@ -1699,6 +1703,8 @@ def _build_http_server(host: str, port: int):
             # back to a name, and a host without reverse DNS for it waits out
             # the resolver before the first request is served.
             bind_without_reverse_dns(self)
+            # ``host`` can be a name. No client can connect yet: the socket does not listen.
+            egress.check_listener(self.server_address[0], published)
 
         # socketserver's default listen backlog is 5. The palace RWLock means
         # one slow request can hold every handler thread while new sessions
@@ -1888,6 +1894,7 @@ def _build_http_server(host: str, port: int):
     httpd.local_only_tokenless = not auth_token and _http_local_only(host)
     # Reachable from other machines: every mine is confined to allowed roots.
     httpd.network_reachable = not _http_local_only(host)
+    httpd.published = published
     httpd.same_origins = _http_same_origins(httpd.scheme, bound_port)
     return httpd
 
