@@ -14,8 +14,10 @@ import os
 import stat
 
 import pytest
+from test_paths import link_to_nowhere
 
 from mempalace.config import DEFAULT_PALACE_PATH, MempalaceConfig
+from mempalace.exclusion import ExcludeProjectsInvalid
 
 REAL = {
     "palace_path": "/mnt/data/palace",
@@ -227,6 +229,26 @@ def test_a_config_reached_through_a_symlink_is_written_through_it(tmp_path):
     assert on_disk["backend"] == "qdrant"
     assert on_disk["palace_path"] == REAL["palace_path"]
     assert [p for p in _kept_files(tmp_path) if "unreadable" in p.name] == []
+
+
+@pytest.mark.parametrize("folder_too", [False, True])
+def test_a_config_behind_a_link_to_nowhere_is_not_written(tmp_path, capsys, folder_too):
+    """Its settings are on a disk that is not connected. A new file, there or in place of the
+    link, would be the one that is read from then on."""
+    folder = tmp_path / "mempalace"
+    link = folder if folder_too else folder / "config.json"
+    target = tmp_path / "mounted"
+    target.mkdir()
+    link_to_nowhere(link, target / "gone")
+
+    cfg = MempalaceConfig(config_dir=str(folder))
+    cfg.set_hook_setting("silent_save", False)
+    assert cfg.init() == folder / "config.json"
+
+    assert "could not be read" in capsys.readouterr().err
+    assert list(target.iterdir()) == [] and link.is_symlink()
+    with pytest.raises(ExcludeProjectsInvalid):
+        cfg.exclude_projects
 
 
 def test_a_bom_is_not_a_config_that_failed_to_parse(tmp_path):

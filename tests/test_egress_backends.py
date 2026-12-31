@@ -18,7 +18,13 @@ from test_egress import resolver, settings  # noqa: F401
 from mempalace import cli, egress
 from mempalace.backends import BaseBackend, PalaceRef, _libpq, registry as backends
 from mempalace.backends.base import BackendError, BackendRefused
-from mempalace.backends.milvus import MilvusBackend, MilvusCollection, _MilvusConfig
+from mempalace.backends.milvus import (
+    MilvusBackend,
+    MilvusCollection,
+    _admitted,
+    _MilvusConfig,
+    milvus_uri_is_server,
+)
 from mempalace.backends.pgvector import _PgVectorClient, _PgVectorConfig
 from mempalace.backends.qdrant import QdrantBackend, _QdrantConfig, _QdrantRESTClient
 from mempalace.egress import EgressRefused
@@ -515,6 +521,90 @@ def test_milvus_asks_a_global_cluster_for_other_hosts_only_in_ask(settings, libr
         assert f'"{entry}"' in raised.value.remedy
         settings(egress_policy="ask", egress_hosts=[entry])
         assert _open_milvus(libraries, one) == {"uri": one}
+
+
+_NOT_USABLE = [
+    # pymilvus takes them for a server, and what looks at the raw text does not.
+    "ht\ttp://203.0.113.9:1",
+    "htt\tps://203.0.113.9:1",
+    "tc\np://203.0.113.9:1",
+    "\x01http://203.0.113.9:1",
+    "http://203.0.\r113.9:1",
+    "ht\ttp://127.0.0.1:1",
+    "http://127.0.0.1:1/a b",
+    # It reads no host here, and connects to localhost.
+    "http:203.0.113.9:1",
+    "tcp:localhost:1",
+    "http://",
+    # gRPC decodes the host, after everyone has read it.
+    "http://%31%30.9.0.9:1",
+    "http://127.0.0.1:99999",
+    # A file by its end, and a server or a socket by its start.
+    "http://127.0.0.1:1/x.db",
+    "HTTP://127.0.0.1:1/x.db",
+    # It ends so only once it is put together from its parts.
+    "http://127.0.0.1:1/x.db\n",
+    "http://127.0.0.1:1/x.db#",
+    "http://ⓗⓞⓢⓣ.ⓓⓑ",
+    "ht\ttp://127.0.0.1:1/x.db",
+    "unix:/run/x.db",
+    # Nothing that pymilvus opens.
+    "grpc://127.0.0.1:1",
+    "postgresql://127.0.0.1:1",
+    "UNIX:/run/milvus.sock",
+    "unix-abstract:x",
+    "folder/milvus",
+    "/folder/milvus.DB",
+]
+
+
+@pytest.mark.parametrize("level", _LEVELS)
+@pytest.mark.parametrize("uri", _NOT_USABLE)
+def test_a_milvus_address_that_two_could_read_differently_opens_nothing(
+    settings,  # noqa: F811
+    libraries,
+    monkeypatch,
+    tmp_path,
+    level,
+    uri,
+):
+    """gRPC is native code, so nothing after this sees where it connects. The same refusal at
+    each level: no setting allows it."""
+    folder = tmp_path / "here"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    settings(egress_policy=level, egress_hosts=["203.0.113.9", "http://203.0.113.9"])
+    with pytest.raises(
+        BackendRefused, match=r"backend milvus, to .* \(not a usable address\)\.$"
+    ) as raised:
+        MilvusBackend()._client(_MilvusConfig(uri=uri, token="hunter2"))
+    assert "tcp://" in raised.value.remedy and '".db"' in raised.value.remedy
+    assert "folder" not in str(raised.value)
+    assert libraries.opened == [] and list(folder.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "uri", ["/a b/ta\tb/http:/x.db", "a%20b.db", "C:\\palace\\milvus.db", ".db"]
+)
+def test_a_path_that_ends_in_db_is_a_file_whatever_is_in_it(uri):
+    assert _admitted(uri) == (None, [{"uri": uri, "grpc_options": _NO_PROXY}])
+    assert not milvus_uri_is_server(uri)
+
+
+@pytest.mark.resolves_dns
+def test_milvus_gets_an_address_put_together_from_what_was_judged(settings, resolver, libraries):  # noqa: F811
+    """Never the text of the setting: gRPC would look up a name as it is written there."""
+    settings(egress_policy="ask", egress_hosts=["bücher.example", "http://[2001:4860::1]"])
+    for uri, given in {
+        "HTTPS://me:Pw@BÜCHER.example/Db1": "https://me:Pw@xn--bcher-kva.example/Db1",
+        "https://bücher。example:7": "https://xn--bcher-kva.example:7",
+    }.items():
+        assert _open_milvus(libraries, uri) == {"uri": given}
+    six = "http://[2001:4860::1]:7/d"
+    assert _open_milvus(libraries, six) == {"uri": six, "grpc_options": _NO_PROXY}
+    settings(egress_policy="deny")
+    local = _open_milvus(libraries, "https://ⓛⓞⓒⓐⓛⓗⓞⓢⓣ:7")
+    assert (local["uri"], local["server_name"]) == ("https://127.0.0.1:7", "localhost")
 
 
 def test_the_proxy_of_the_user_is_for_an_encrypted_external_milvus(settings, libraries):  # noqa: F811

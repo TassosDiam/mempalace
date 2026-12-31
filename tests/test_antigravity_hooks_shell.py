@@ -30,7 +30,7 @@ from pathlib import Path
 import pytest
 
 from mempalace import paths
-from tests.test_paths import config_layouts
+from tests.test_paths import config_layouts, homes_with_a_broken_link
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HOOKS_DIR = REPO_ROOT / "hooks" / "antigravity"
@@ -1534,6 +1534,7 @@ def test_shell_config_dir_matches_python_in_every_layout(
     if xdg:
         monkeypatch.setenv("XDG_CONFIG_HOME", f"~/{xdg}")
     homes = [home for home, _, _ in config_layouts(tmp_path / "homes", xdg or ".config")]
+    homes += homes_with_a_broken_link(tmp_path / "homes")
     env = {**os.environ, "HOME": str(tmp_path), "MEMPAL_STATE_DIR": str(tmp_path / "state")}
     result = subprocess.run(
         [

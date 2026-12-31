@@ -122,6 +122,8 @@ def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
     This machine and the private network are reached without a proxy, at the addresses that were
     judged. A caller that can say what it sends asks ``egress.admit`` first, for a refusal that
     names it; one that sends text has to ask ``egress.admit_content``.
+
+    An address or a key that ``http.client`` cannot write into a request is a ``URLError`` too.
     """
     full_url = url.full_url if isinstance(url, urllib.request.Request) else url
     try:
@@ -136,7 +138,13 @@ def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
     if _holds_credential(request):
         egress.admit_credential(full_url, "a key or token")
     direct = request.destination.where != egress.EXTERNAL
-    return _no_redirect_opener(direct=direct).open(request, data, timeout)
+    try:
+        return _no_redirect_opener(direct=direct).open(request, data, timeout)
+    except (ValueError, http.client.InvalidURL) as exc:
+        # Not repeated: for a header it holds the value, which can be a key.
+        raise URLError(
+            f"the address or a header cannot be written into a request ({type(exc).__name__})"
+        ) from None
 
 
 def connection_to(url: str, what: str, timeout: float) -> http.client.HTTPConnection:
@@ -168,7 +176,7 @@ def url_origin(url) -> str:
         host, port = parts.hostname, parts.port
     except (TypeError, ValueError):
         host = None
-    if not host or not parts.scheme or "\\" in parts.netloc:
+    if not host or not parts.scheme or "\\" in parts.netloc or egress.is_ambiguous(url):
         return "(an address that cannot be read)"
     host = f"[{host}]" if ":" in host else host
     return f"{parts.scheme}://{host}" + ("" if port is None else f":{port}")

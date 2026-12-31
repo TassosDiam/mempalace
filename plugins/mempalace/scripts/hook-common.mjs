@@ -57,7 +57,23 @@ export function ensureStateDir(stateDir) {
 }
 
 function holdsSettings(dir) {
-  return ['config.json', 'people_map.json'].some((name) => fs.existsSync(path.join(dir, name)));
+  const files = ['config.json', 'people_map.json'].map((name) => path.join(dir, name));
+  return files.some((file) => fs.existsSync(file)) || files.some(isBehindBrokenLink);
+}
+
+/**
+ * Whether `file` is missing because it, or a folder on the way to it, is a symlink that leads
+ * nowhere, as to a disk that is not connected.
+ */
+function isBehindBrokenLink(file) {
+  for (let part = file; ; part = path.dirname(part)) {
+    try {
+      fs.lstatSync(part);
+      return !fs.existsSync(part);
+    } catch {
+      if (path.dirname(part) === part) return false;
+    }
+  }
 }
 
 /**

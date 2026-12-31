@@ -192,7 +192,22 @@ mempal_expand_home() {
 }
 
 mempal_holds_settings() {
-    [ -f "$1/config.json" ] || [ -f "$1/people_map.json" ]
+    [ -f "$1/config.json" ] || [ -f "$1/people_map.json" ] \
+        || mempal_behind_broken_link "$1/config.json" \
+        || mempal_behind_broken_link "$1/people_map.json"
+}
+
+# Whether $1 is missing because it, or a folder on the way to it, is a
+# symlink that leads nowhere, as to a disk that is not connected.
+mempal_behind_broken_link() {
+    local part="$1"
+    until [ -e "$part" ] || [ -L "$part" ]; do
+        case "$part" in
+            */*) part="${part%/*}" ;;
+            *) return 1 ;;
+        esac
+    done
+    [ ! -e "$part" ]
 }
 
 # Print the config directory, resolved the way mempalace.config does:

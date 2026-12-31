@@ -30,7 +30,7 @@ import mempalace
 from mempalace import egress
 from mempalace.backends import _libpq
 from mempalace.backends.base import BackendError, BackendRefused
-from mempalace.backends.milvus import MilvusBackend, _MilvusConfig
+from mempalace.backends.milvus import MilvusBackend, _admitted, _MilvusConfig
 from mempalace.backends.pgvector import _PgVectorClient, _PgVectorConfig
 
 pytestmark = pytest.mark.skipif(
@@ -332,6 +332,50 @@ def test_the_token_of_milvus_goes_to_another_machine_only_with_tls(settings, mil
     with pytest.raises(Exception, match="(?i)not found|unimplemented"):
         _open(uris[0], token=token)
     assert ("Connect", base64.b64encode(token.encode()).decode()) in server.calls
+
+
+def test_what_the_gate_cannot_read_in_a_milvus_address_reaches_no_server(
+    settings,  # noqa: F811
+    milvus,
+):
+    """pymilvus alone connects for each of these, as the last call shows."""
+    from pymilvus import MilvusClient
+
+    settings(egress_policy="deny")
+    server = milvus("127.0.0.1:0")
+    here = f"127.0.0.1:{server.port}"
+    uris = [f"ht\ttp://{here}", f"tc\np://{here}", f"\x01http://{here}", f"tcp:{here}"]
+    uris += [f"http://%31%32%37.0.0.1:{server.port}"]
+    for uri in uris:
+        with pytest.raises(BackendRefused, match="not a usable address"):
+            _open(uri)
+    assert server.calls == []
+    for uri in uris[:3] + uris[4:]:
+        del server.calls[:]
+        with pytest.raises(Exception, match="(?i)not found|unimplemented"):
+            MilvusClient(uri=uri, grpc_options={"grpc.enable_http_proxy": 0}, dedicated=True)
+        assert server.calls, repr(uri)
+
+
+@pytest.mark.resolves_dns
+@pytest.mark.parametrize(
+    "uri, address",
+    [
+        ("http://127.1", "127.0.0.1:19530"),
+        ("https://localhost", "127.0.0.1:443"),
+        ("TCP://me:pw@127.0.0.1:7/Db", "127.0.0.1:7"),
+        ("http://127.0.0.1:0", "127.0.0.1:19530"),
+        ("https://m.example.com", "m.example.com:443"),
+        ("http://m.example.com:7/a;b?c#d", "m.example.com:7"),
+        ("https://BÜCHER.example", "xn--bcher-kva.example:443"),
+        ("unix:/run/milvus.sock", "unix:/run/milvus.sock"),
+    ],
+)
+def test_pymilvus_reads_the_address_that_was_judged(settings, resolver, uri, address):  # noqa: F811
+    manager = pytest.importorskip("pymilvus.client.connection_manager")
+    settings(egress_hosts=["http://m.example.com", "bücher.example"])
+    _to, given = _admitted(uri)
+    assert [manager.ConnectionConfig.from_uri(one["uri"]).address for one in given] == [address]
 
 
 @pytest.mark.resolves_dns

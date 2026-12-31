@@ -21,6 +21,7 @@ from typing import Any, Optional
 from urllib.parse import SplitResult, urlsplit
 
 from .. import egress
+from .._net import url_origin
 from ..config import (
     DEFAULT_MILVUS_CONSISTENCY_LEVEL,
     normalize_milvus_consistency_level,
@@ -81,12 +82,31 @@ RESERVED_FIELDS = {
 _FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+_FILE, _SOCKET, _SERVER, _UNUSABLE = "file", "socket", "server", "unusable"
+_SCHEMES = ("http", "https", "tcp")
+
+
+def _kind(uri: str) -> str:
+    """What ``uri`` is to pymilvus, by its own tests and in its order: a file by its end, a UNIX
+    socket by its start, and all else a server, which it reads with ``urlparse``.
+
+    ``_UNUSABLE`` is what it does not open, and what it could read as something else than the gate
+    does. Nothing after this sees where gRPC connects, so that is never handed on."""
+    start = re.sub(r"[\x00-\x20\x7f]", "", uri).lower()  # what ``urlparse`` drops
+    if uri.endswith(".db"):
+        is_address = start.startswith(("unix:", *(f"{scheme}:" for scheme in _SCHEMES)))
+        return _UNUSABLE if is_address else _FILE
+    if uri.startswith("unix:"):
+        return _SOCKET
+    if not egress.names_a_server(uri) or urlsplit(uri).scheme not in _SCHEMES:
+        return _UNUSABLE
+    # What it is given is put together from the parts, and it looks at the end of that.
+    return _UNUSABLE if _server(uri)[0].geturl().endswith(".db") else _SERVER
+
+
 def milvus_uri_is_server(uri: Optional[str]) -> bool:
-    """Return whether ``uri`` targets service-managed Milvus storage."""
-    if not uri:
-        return False
-    normalized = uri.strip().lower()
-    return normalized.startswith(("http://", "https://", "tcp://", "grpc://"))
+    """Whether ``uri`` targets service-managed Milvus storage, also when it cannot be used."""
+    return bool(uri) and _kind(uri) not in (_FILE, _SOCKET)
 
 
 # gRPC sends every connection by way of ``http_proxy``, ``https_proxy`` or ``grpc_proxy``, also
@@ -97,20 +117,27 @@ _NO_PROXY = {"grpc.enable_http_proxy": 0}
 def serves_a_file() -> bool:
     """Whether the settings name a file, which Milvus Lite serves on a port of this machine."""
     uri = _MilvusConfig.from_options().uri
-    return not milvus_uri_is_server(uri) and not (uri or "").startswith("unix:")
+    return not uri or _kind(uri) == _FILE
 
 
 def _server(uri: str) -> tuple[SplitResult, str, int, str]:
-    """The parts of ``uri``, its host and port, and the URL that the gate judges."""
-    parts = urlsplit(uri)
-    try:
-        # The ports of pymilvus; an address that cannot be read is left for the gate to refuse.
-        port = parts.port or (443 if parts.scheme == "https" else 19530)
-        host = parts.hostname or ""
-    except ValueError:
-        port, host = 0, ""
+    """For the ``uri`` of a server: its parts, with the host as the gate reads it, that host, the
+    port, and the URL that the gate judges."""
+    parts, host = urlsplit(uri), egress.host_of(uri)
+    port = parts.port or (443 if parts.scheme == "https" else 19530)  # the ports of pymilvus
     written = f"[{host}]" if ":" in host else host
-    return parts, host, port, f"{parts.scheme}://{written}:{port}" if host else uri
+    login, at, _host = parts.netloc.rpartition("@")
+    netloc = login + at + written + ("" if parts.port is None else f":{parts.port}")
+    return parts._replace(netloc=netloc), host, port, f"{parts.scheme}://{written}:{port}"
+
+
+def _cannot_be_used(uri: str) -> egress.EgressRefused:
+    return egress.EgressRefused(
+        f"the palace, backend milvus, to {url_origin(uri)} (not a usable address)",
+        "Write the address of a Milvus server with http://, https:// or tcp://, with no space or "
+        'control character in it, and with no ".db" at its end. A file has ".db" at its end, and '
+        'a UNIX socket "unix:" at its start.',
+    )
 
 
 def _admitted(
@@ -118,20 +145,26 @@ def _admitted(
 ) -> tuple[Optional[egress.Destination], list[dict]]:
     """Where ``uri`` goes, and what ``MilvusClient`` is given for each address to try in turn.
 
-    Raises ``BackendRefused`` when the network settings do not allow it. gRPC is native code, so
-    nothing in Python sees where it connects: it gets an address in place of a name, and the name
-    beside it, for TLS and for a server that answers to several.
+    Raises ``BackendRefused`` when the network settings do not allow it, or when it cannot be
+    used. gRPC is native code, so nothing in Python sees where it connects: it gets an address in
+    place of a name, and the name beside it, for TLS and for a server that answers to several. It
+    never gets the text of the setting, only what is put together from the parts that were judged.
     """
+    kind = _kind(uri)
+    if kind == _UNUSABLE:
+        with refusals():
+            raise _cannot_be_used(uri)
+    if kind != _SERVER:
+        return None, [{"uri": uri, "grpc_options": _NO_PROXY}]
+    parts, host, port, server = _server(uri)
+    uri = parts.geturl()
     direct = {"uri": uri, "grpc_options": _NO_PROXY}
-    if not milvus_uri_is_server(uri):
-        return None, [direct]  # a file, or a UNIX socket
     global_cluster = "global-cluster" in uri.lower()  # as pymilvus tells one
     if global_cluster:
         with refusals():
             egress.refuse_outside_ask(
                 "a Milvus global cluster", "pymilvus asks it for other servers to connect to."
             )
-    parts, host, port, server = _server(uri)
     # pymilvus sends a login in the URI, or the token, as a header.
     to = admit(server, "milvus", key=bool(token) or "@" in parts.netloc)
     if global_cluster:
@@ -934,7 +967,8 @@ class MilvusBackend(RemoteMarkerMixin, BaseBackend):
         if not milvus_uri_is_server(config.uri):
             return ServersInUse()
         setting = MempalaceConfig().where_set("MEMPALACE_MILVUS_URI", "milvus_uri")
-        servers = ((_server(config.uri)[3], setting),)
+        usable = _kind(config.uri) == _SERVER
+        servers = ((_server(config.uri)[3] if usable else config.uri, setting),)
         return ServersInUse(servers, lambda: _admitted(config.uri, config.token))
 
     def __init__(self):
@@ -1025,7 +1059,7 @@ class MilvusBackend(RemoteMarkerMixin, BaseBackend):
                 del self._clients[config]
                 self._close_client(client)
             destination, addresses = _admitted(config.uri or DEFAULT_DB_FILENAME, config.token)
-            if config.uri and not milvus_uri_is_server(config.uri) and config.uri[:5] != "unix:":
+            if config.uri and _kind(config.uri) == _FILE:
                 parent = os.path.dirname(os.path.abspath(config.uri)) or "."
                 os.makedirs(parent, exist_ok=True)
                 try:

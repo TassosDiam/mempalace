@@ -205,6 +205,45 @@ def test_a_login_in_the_address_is_refused_and_not_repeated(server, wrap):
     assert server.seen == []
 
 
+@pytest.mark.parametrize("wrap", [str, Request])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://local\nhost:{port}/",
+        "http://127.0.0.1:{port}\n/x",
+        "ht\ttp://127.0.0.1:{port}/",
+        "http://127.0.0.1:{port}/a b",
+        "http://127.0.0.1:{port}/\x7f",
+        # These are read, and then the request cannot be written.
+        "http://ⓛⓞⓒⓐⓛⓗⓞⓢⓣ:{port}/",
+        "http://１２７.0.0.1:{port}/",
+        "http://127.0.0.1:{port}/café",
+    ],
+)
+def test_an_address_that_no_request_can_carry_is_a_failed_connection(server, wrap, url):
+    """``http.client`` raises ``InvalidURL`` and ``UnicodeEncodeError`` for them, for which no
+    caller waits, and ``InvalidURL`` is not even an ``OSError`` or a ``ValueError``."""
+    with pytest.raises(URLError, match="cannot"):
+        _net.urlopen(wrap(url.format(port=server.port)), timeout=5)
+    assert server.seen == []
+
+
+@pytest.mark.parametrize("key", ["hunter2\nX-Other: 1", "hunter2-κλειδί"])
+def test_a_key_that_no_request_can_carry_is_not_repeated(server, key):
+    request = Request(
+        f"http://127.0.0.1:{server.port}/", headers={"Authorization": f"Bearer {key}"}
+    )
+    with pytest.raises(URLError, match="cannot") as caught:
+        _net.urlopen(request, timeout=5)
+    assert "hunter2" not in str(caught.value)
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    assert server.seen == []
+
+
+def test_white_space_around_an_address_changes_nothing(server):
+    assert _net.urlopen(f" http://127.0.0.1:{server.port}/x\n", timeout=5).status == 200
+
+
 # ── A level that does not allow it ───────────────────────────────────────
 
 

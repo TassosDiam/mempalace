@@ -27,7 +27,7 @@ Two settings in [`config.json`](/guide/configuration#global-config) decide:
 
 `MEMPALACE_EGRESS_POLICY` sets the level for one shell or service, and what that starts. It can only make the level of the file stricter, so a variable left over from another day opens nothing.
 
-A value that is none of the three counts as `deny`, and so does a `config.json` that cannot be read. A change in the file counts from the next connection on, also in a server that is running. After you made the level stricter, restart the servers all the same: `local-only` and `deny` have a second check for what a library opens by itself, and a server gets that when it starts.
+A value that is none of the three counts as `deny`, and so does a `config.json` that cannot be read, also one behind a symlink that leads nowhere. A change in the file counts from the next connection on, also in a server that is running. After you made the level stricter, restart the servers all the same: `local-only` and `deny` have a second check for what a library opens by itself, and a server gets that when it starts.
 
 ## What Connects
 
@@ -48,7 +48,7 @@ Text is [redacted](/guide/redaction) before it is sent, unless you turned that o
 
 The address of a server decides, not how its name looks:
 
-- **This machine**: `localhost`, `127.0.0.0/8`, `::1/128`.
+- **This machine**: `localhost`, `127.0.0.0/8`, `::1/128`, and as a destination also `0.0.0.0` and `::`.
 - **Private network**: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `100.64.0.0/10`, which Tailscale uses, `fc00::/7`, `fe80::/10`.
 - **External**: every other address.
 

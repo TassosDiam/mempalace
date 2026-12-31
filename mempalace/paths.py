@@ -11,6 +11,9 @@ Two roots, kept apart on purpose:
     3. ``$XDG_CONFIG_HOME/mempalace`` if ``XDG_CONFIG_HOME`` is set and absolute
     4. ``~/.config/mempalace``
 
+  Settings behind a symlink that leads nowhere, as to a disk that is not
+  connected, count as held: they are there, and cannot be read now.
+
   ``hooks/antigravity/lib/common.sh``, ``hooks/cursor/lib/common.sh`` and
   ``plugins/mempalace/scripts/hook-common.mjs`` resolve it the same way.
 
@@ -205,7 +208,17 @@ def lock_dir() -> str:
 
 
 def _holds_settings(directory: Path) -> bool:
-    return any((directory / name).is_file() for name in _SETTINGS_FILES)
+    files = [directory / name for name in _SETTINGS_FILES]
+    return any(file.is_file() for file in files) or any(map(is_behind_a_broken_link, files))
+
+
+def is_behind_a_broken_link(path) -> bool:
+    """Whether ``path`` is missing because it, or a folder on the way to it, is a symlink that
+    leads nowhere. What it holds is then unknown; a file that was never made holds nothing."""
+    for part in (path, *Path(path).parents):
+        if os.path.lexists(part):
+            return not os.path.exists(part)
+    return False
 
 
 def _legacy_palace_has_store() -> bool:
@@ -269,9 +282,12 @@ def file_signature(path: str) -> Optional[Tuple[int, ...]]:
 
 def config_signature() -> Tuple[str, Optional[Tuple[int, ...]]]:
     """The path of ``config.json`` and its :func:`file_signature`, for settings that a running
-    server reads again when they change."""
+    server reads again when they change. One behind a broken link is not one that is missing."""
     path = str(config_dir() / "config.json")
-    return path, file_signature(path)
+    signature = file_signature(path)
+    if signature is None and is_behind_a_broken_link(path):
+        signature = (-1,)
+    return path, signature
 
 
 def config_palace_path(directory: Path) -> Path:

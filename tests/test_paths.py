@@ -138,6 +138,93 @@ def test_a_legacy_palace_wins_over_an_xdg_directory_without_settings(home):
     assert paths.config_dir() == home / ".mempalace"
 
 
+# ── Settings behind a link that leads nowhere ────────────────────────────
+
+
+def link_to_nowhere(path, target=None):
+    """A symlink at ``path``, as one to a disk that is not connected."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.symlink_to(target or path.parent / "not-connected" / "x")
+    except OSError as exc:
+        pytest.skip(f"symlink creation not permitted for this user: {exc}")
+
+
+@pytest.mark.parametrize(
+    "missing, link, broken",
+    [
+        ("a/b/config.json", None, False),
+        ("a/b/config.json", "a/b/config.json", True),
+        ("a/b/config.json", "a/b", True),
+        ("a/b/config.json", "a", True),
+        ("a/b/config.json", "a/b/other.json", False),
+    ],
+)
+def test_a_link_on_the_way_tells_missing_from_never_made(tmp_path, missing, link, broken):
+    if link:
+        link_to_nowhere(tmp_path / link)
+    assert paths.is_behind_a_broken_link(tmp_path / missing) is broken
+
+
+def test_a_link_that_leads_somewhere_is_not_broken(tmp_path):
+    link_to_nowhere(tmp_path / "a")
+    (tmp_path / "not-connected" / "x").mkdir(parents=True)
+    assert not paths.is_behind_a_broken_link(tmp_path / "a" / "config.json")
+    (tmp_path / "a" / "config.json").write_text("{}", encoding="utf-8")
+    assert not paths.is_behind_a_broken_link(tmp_path / "a" / "config.json")
+
+
+@pytest.mark.parametrize("store", [False, True])
+@pytest.mark.parametrize(
+    "link, folder",
+    [
+        (".mempalace/config.json", ".mempalace"),
+        (".mempalace/people_map.json", ".mempalace"),
+        (".mempalace", ".mempalace"),
+        (".config/mempalace/config.json", ".config/mempalace"),
+        (".config/mempalace", ".config/mempalace"),
+        (".config", ".config/mempalace"),
+    ],
+)
+def test_a_broken_link_keeps_the_config_directory_that_it_had(home, store, link, folder):
+    """With the disk connected the settings are there. Without it the other directory would be
+    taken, with its own settings, palace and redaction key, or with none."""
+    if store and link != ".mempalace":
+        _touch(home / ".mempalace", STORE)
+    link_to_nowhere(home / link)
+    assert paths.config_dir() == home / folder
+
+
+def test_the_signature_tells_a_broken_link_from_no_file(home):
+    path = home / ".config" / "mempalace" / "config.json"
+    path.parent.mkdir(parents=True)
+    assert paths.config_signature() == (str(path), None)
+    link_to_nowhere(path)
+    assert paths.config_signature()[1] is not None
+    path.unlink()
+    assert paths.config_signature() == (str(path), None)
+
+
+def homes_with_a_broken_link(root):
+    """For the shell and Node copies of the resolver, as :func:`config_layouts`."""
+    links = (
+        ".mempalace/config.json",
+        ".mempalace/people_map.json",
+        ".mempalace",
+        ".config/mempalace/config.json",
+        ".config/mempalace",
+        ".config",
+    )
+    for number, link in enumerate(links):
+        for store in (False, True):
+            home = root / f"linked{number}{store}"
+            home.mkdir(parents=True)
+            if store and link != ".mempalace":
+                _touch(home / ".mempalace", STORE)
+            link_to_nowhere(home / link)
+            yield home
+
+
 def config_layouts(root, xdg_base=".config"):
     """One home under ``root`` for every mix of the files that decide the config directory.
 

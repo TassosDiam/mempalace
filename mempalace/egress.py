@@ -341,16 +341,34 @@ _outside: dict = {}  # the verdict on each listed name that is external, and unt
 _OUTSIDE_FOR_S = 30.0  # one request asks for the verdict several times
 
 
+# ``urlsplit`` drops a tab, a line break and a leading control character without a word. A library
+# that looks at the text itself then finds another address in it, or none.
+_NEVER_IN_A_URL = re.compile(r"[\x00-\x20\x7f]")
+# Every parser leaves these in the name of the host. What is made of them then is up to who
+# connects: urllib and gRPC decode "%31" to "1".
+_NEVER_IN_A_NAME = re.compile(r"[\s%]")
+
+
+def is_ambiguous(url: Optional[str]) -> bool:
+    """Whether ``url`` holds a character with which two libraries can read two addresses."""
+    return bool(_NEVER_IN_A_URL.search((url or "").strip()))
+
+
 def _read(url: Optional[str]) -> Tuple[str, str, int]:
     """Scheme, host and port of ``url``; ``ValueError`` when no request can be made for it, with
     a message that repeats nothing of it."""
     scheme = host = None
     try:
+        if is_ambiguous(url):
+            raise ValueError
         parts = urlsplit(url or "")
-        scheme, port = parts.scheme, parts.port
+        scheme, port, named = parts.scheme, parts.port, parts.hostname or ""
         # urllib and urlsplit find another host in "http://evil.example\@localhost".
-        if parts.hostname and "\\" not in parts.netloc and not re.search(r"\s", parts.hostname):
-            host = parts.hostname if ":" in parts.hostname else _ascii(parts.hostname)
+        if named and "\\" not in parts.netloc:
+            if ":" in named and not re.search(r"\s", named):
+                host = named  # an IPv6 address, where "%" is before its interface
+            elif not _NEVER_IN_A_NAME.search(named):
+                host = _ascii(named)
     except ValueError:  # its message can hold a password, taken for the port
         host = None
     if scheme in _PORTS and host:
@@ -673,6 +691,11 @@ def to_allow(entry: str) -> str:
 
 def _there() -> str:
     return f"to egress_hosts in {home_as_tilde(config_signature()[0])}"
+
+
+def host_of(url: str) -> str:
+    """The host of ``url`` as it is judged, in ASCII; ``ValueError`` when it cannot be read."""
+    return _read(url)[1]
 
 
 def same_server(url: Optional[str], other: Optional[str]) -> bool:

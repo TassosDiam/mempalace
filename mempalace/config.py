@@ -7,6 +7,7 @@ The default config directory is resolved by ``paths.config_dir`` (XDG with
 back-compat for existing ``~/.mempalace`` installs).
 """
 
+import errno
 import hashlib
 import json
 import logging
@@ -622,8 +623,9 @@ class MempalaceConfig:
         #              or a hand-edit that lost a brace lands here, and the
         #              first setter renames it aside before writing
         #   "unread"   it is there and could not be read at all, a permission
-        #              bit or a directory at that name, and the first setter
-        #              declines rather than writing defaults into it
+        #              bit, a directory at that name or a symlink that leads
+        #              nowhere, and the first setter declines rather than
+        #              writing defaults into it
         self._file_config_state = "absent"
         self._file_config_error = None
         # Why an "unparsed" file was set aside, for the warnings below.
@@ -632,6 +634,13 @@ class MempalaceConfig:
             raw = self._config_file.read_bytes()
         except FileNotFoundError:
             raw = None
+            if paths.is_behind_a_broken_link(self._config_file):
+                # The settings are on a disk that is not connected, or in a
+                # folder that moved: nobody knows what they say.
+                self._file_config_state = "unread"
+                self._file_config_error = FileNotFoundError(
+                    errno.ENOENT, "a symbolic link to it leads nowhere", str(self._config_file)
+                )
         except OSError as exc:
             # Present, or unreachable: not proven absent, so not ours to lose.
             # A permission bit, a directory at that name, a symlink loop and a
@@ -2036,8 +2045,11 @@ class MempalaceConfig:
         (or the constructor's ``palace_path``). Defaults are left out, so a
         later release's defaults and the environment keep applying (env, then
         file, then default), and the default palace keeps following the
-        config directory. An existing file is never rewritten.
+        config directory. An existing file is never rewritten, nor made anew
+        where a symlink leads nowhere: it would hide the one that comes back.
         """
+        if paths.is_behind_a_broken_link(self._config_file):
+            return self._config_file
         self._config_dir.mkdir(parents=True, exist_ok=True)
         # Restrict directory permissions to owner only (Unix)
         try:

@@ -170,9 +170,28 @@ def test_a_milvus_server_is_named_and_a_file_is_not(conf, palace):
     conf(backend="milvus", milvus_uri=f"http://{_LAN}:19530")
     (found,) = _found(palace)
     assert found[:3] == ("the palace (backend milvus)", f"http://{_LAN}:19530", "private network")
-    for uri in (str(palace / "x.db"), None):
+    for uri in (str(palace / "x.db"), "unix:/run/milvus.sock", None):
         conf(backend="milvus", **({"milvus_uri": uri} if uri else {}))
         assert _found(palace) == []
+
+
+def test_a_milvus_server_is_named_with_the_port_that_pymilvus_uses(conf, palace):
+    for scheme, port in (("http", 19530), ("tcp", 19530), ("https", 443)):
+        conf(backend="milvus", milvus_uri=f"{scheme}://{_LAN}/db")
+        assert _found(palace)[0].server == f"{scheme}://{_LAN}:{port}"
+
+
+@pytest.mark.parametrize("level", egress.LEVELS)
+@pytest.mark.parametrize("uri", ["ht\ttp://203.0.113.9:1", "grpc://127.0.0.1:1"])
+def test_a_milvus_address_that_cannot_be_used_is_named_with_its_setting(
+    conf, palace, status, level, uri
+):
+    conf(backend="milvus", milvus_uri=uri, egress_policy=level)
+    (found,) = _found(palace)
+    assert (found.where, found.refused) == ("not a usable address", True)
+    assert "milvus_uri" in found.setting
+    out = status()
+    assert "opens no connection" not in out and "Milvus Lite" not in out
 
 
 # ── pgvector, which libpq can send elsewhere than its DSN says ───────────
@@ -830,7 +849,12 @@ def test_the_status_says_that_milvus_lite_listens(conf, palace, status, uri):
 
 @pytest.mark.parametrize(
     "backend, uri",
-    [("chroma", None), ("milvus", f"http://{_LAN}:19530"), ("milvus", "unix:/run/milvus.sock")],
+    [
+        ("chroma", None),
+        ("milvus", f"http://{_LAN}:19530"),
+        ("milvus", "unix:/run/milvus.sock"),
+        ("milvus", "http://127.0.0.1:19530/x.db"),
+    ],
 )
 def test_the_status_does_not_say_it_of_another_palace(conf, status, backend, uri):
     conf(backend=backend, **({"milvus_uri": uri} if uri else {}))

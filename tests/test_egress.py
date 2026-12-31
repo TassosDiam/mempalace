@@ -7,9 +7,11 @@ import json
 import logging
 import os
 import socket
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from test_paths import link_to_nowhere
 
 from mempalace import egress
 from mempalace.egress import EXTERNAL, PRIVATE_NETWORK, THIS_MACHINE
@@ -189,6 +191,20 @@ def test_an_address_is_read_as_the_resolver_reads_it(written, address, where):
         ("http://localhost:port/", EXTERNAL),
         ("http://localhost../", EXTERNAL),
         ("http://127.0.0.1 x/", EXTERNAL),
+        # The parser drops these characters, or leaves them to the library that connects.
+        ("ht\ttp://127.0.0.1/", EXTERNAL),
+        ("http://local\nhost/", EXTERNAL),
+        ("http://localhost\r\n/v1", EXTERNAL),
+        ("\x00http://localhost/", EXTERNAL),
+        ("\x01http://localhost/", EXTERNAL),
+        ("http://localhost/a b", EXTERNAL),
+        ("http://localhost/\x7f", EXTERNAL),
+        # urllib and gRPC decode it, and would connect to another host than the one read here.
+        ("http://%31%30.9.0.9/", EXTERNAL),
+        ("http://%6cocalhost/", EXTERNAL),
+        # Around an address white space means nothing to anyone.
+        (" http://localhost:11434/v1\n", THIS_MACHINE),
+        ("http://[fe80::1%25eth0]/", PRIVATE_NETWORK),
         ("", EXTERNAL),
         (None, EXTERNAL),
     ],
@@ -210,6 +226,18 @@ def test_the_error_for_a_bad_address_repeats_nothing_of_it(url):
     with pytest.raises(ValueError, match="^the address cannot be read$") as caught:
         egress.check_address(url)
     assert caught.value.__cause__ is None and caught.value.__context__ is None
+
+
+@pytest.mark.resolves_dns
+@pytest.mark.parametrize("url", ["http://%62ox:80/", "http://b\tox:80/", "http://box:80/a b"])
+def test_no_resolver_is_asked_about_an_address_that_cannot_be_read(settings, resolver, url):
+    """Nor does an entry in the list allow it: the host that is listed may not be the one that a
+    library reads there."""
+    settings(egress_hosts=["box", "http://box"])
+    resolver.answers.update({"%62ox": ["10.0.0.5"], "box": ["10.0.0.5"]})
+    assert egress.judge(url) == egress.Destination(EXTERNAL)
+    assert not egress.listed(url) and not egress.names_a_server(url)
+    assert resolver.asked == []
 
 
 @pytest.mark.parametrize("url", ["postgresql://localhost:5432", "tcp://localhost:19530"])
@@ -572,6 +600,25 @@ def test_the_status_says_why_the_level_is_deny_when_nobody_set_it(settings, monk
     settings(egress_policy="ask")
     monkeypatch.setenv("MEMPALACE_EGRESS_POLICY", "allow")
     assert '"deny" (unknown MEMPALACE_EGRESS_POLICY; ' in egress.status_line()
+
+
+@pytest.mark.parametrize("link", ["config.json", "", ".."])
+def test_settings_behind_a_link_that_leads_nowhere_are_deny(tmp_path, monkeypatch, caplog, link):
+    """As on a disk that is not connected: they may say "deny", and nobody can tell."""
+    path = tmp_path / "on" / "mempalace" / "config.json"
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(path.parent))
+    assert egress.policy().level == "ask"
+    link_to_nowhere(Path(os.path.normpath(path.parent / link)))
+    # Seen by a process that runs, both when the disk goes and when it comes back.
+    assert egress.policy().level == "deny"
+    assert f'"deny" ({path} cannot be read)' in egress.status_line()
+    assert [f"{path} cannot be read: egress_policy is deny"] == _said(caplog)
+    monkeypatch.setenv("MEMPALACE_EGRESS_POLICY", "ask")
+    assert egress.policy().level == "deny"
+    monkeypatch.delenv("MEMPALACE_EGRESS_POLICY")
+    path.resolve().parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"egress_policy": "local-only"}', encoding="utf-8")
+    assert egress.policy().level == "local-only"
 
 
 @pytest.mark.parametrize("level", egress.LEVELS)

@@ -42,7 +42,7 @@ from pathlib import Path
 import pytest
 
 from mempalace import paths
-from tests.test_paths import config_layouts
+from tests.test_paths import config_layouts, homes_with_a_broken_link
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOKS_DIR = REPO_ROOT / "hooks" / "cursor"
@@ -288,6 +288,7 @@ class TestKillSwitches:
         monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
         env = {"XDG_CONFIG_HOME": f"~/{xdg}"} if xdg else {}
         homes = [str(h) for h, _, _ in config_layouts(tmp_path / "homes", xdg or ".config")]
+        homes += map(str, homes_with_a_broken_link(tmp_path / "homes"))
         loop = f'for h in {shlex.join(homes)}; do HOME="$h"; mempal_config_dir; done'
         out = _run_common_snippet(loop, tmp_path, extra_env=env)
         expected = []

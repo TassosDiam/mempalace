@@ -65,6 +65,9 @@ def test_an_address_is_scheme_host_and_port(url, shown):
         "http:///pw-9x7k2",
         "//host:80/pw-9x7k2",
         "http://evil.example\\pw-9x7k2@localhost/",
+        "ht\ttp://host:80/pw-9x7k2",
+        "\x01http://host:80/pw-9x7k2",
+        "http://host:80/pw 9x7k2",
     ],
 )
 def test_an_address_that_cannot_be_read_is_not_repeated(url):

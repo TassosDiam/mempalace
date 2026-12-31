@@ -111,7 +111,7 @@ def test_the_ranges_are_those_the_gate_uses():
     local, private = re.search(
         r"\*\*This machine\*\*(.*?)\n- \*\*Private network\*\*(.*?)\n", text
     ).groups()
-    assert {n for n in _networks(local)} == set(egress._LOOPBACK)
+    assert {n for n in _networks(local)} == set(egress._LOOPBACK + egress._UNSPECIFIED)
     assert {n for n in _networks(private)} == set(egress._PRIVATE)
 
 

@@ -24,7 +24,7 @@ import pytest
 
 from mempalace import paths
 from mempalace.config import normalize_wing_name
-from tests.test_paths import config_layouts
+from tests.test_paths import config_layouts, homes_with_a_broken_link
 from tests.test_wing_slug import SHELL_CORPUS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -344,6 +344,10 @@ def test_node_config_dir_matches_python_in_every_layout(
         monkeypatch.setenv("USERPROFILE", str(home))
         actual = node_probe.call("resolveConfigDir", str(home))
         assert actual == str(paths.config_dir()), (in_legacy, in_xdg)
+    for home in homes_with_a_broken_link(tmp_path / "homes"):
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        assert node_probe.call("resolveConfigDir", str(home)) == str(paths.config_dir()), home
 
 
 # ── Save hook (Stop event) ────────────────────────────────────────────
