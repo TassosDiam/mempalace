@@ -39,6 +39,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from abc import ABC, abstractmethod
+from http import HTTPStatus
+from http.client import HTTPException
 from pathlib import Path
 from typing import Optional
 
@@ -52,7 +54,10 @@ _HTTP_TIMEOUT_S = 30
 
 
 class TransportError(Exception):
-    """A peer was unreachable or answered outside the protocol."""
+    """A peer was unreachable or answered outside the protocol. ``unanswered`` says the first: the
+    next request would wait for it as long."""
+
+    unanswered = False
 
 
 class TransportRefused(egress.Refused, TransportError):
@@ -151,9 +156,22 @@ def admit_peer(url: str, has_token: bool) -> None:
         egress.admit_credential(url, "the token of a peer")
 
 
+def _status_said(code: int) -> str:
+    """An HTTP error by its standard name: the peer can write any other after the number."""
+    try:
+        said = f"HTTP Error {code}: {HTTPStatus(code).phrase}"
+    except ValueError:
+        said = f"HTTP Error {code}"
+    return said + (", not followed" if 300 <= code < 400 else "")
+
+
 def http_request(base_url: str, token: str, path: str, params: dict = None) -> dict:
-    """The HTTPS wire primitive: one bearer-authenticated GET, JSON back."""
-    url = base_url.rstrip("/") + path
+    """The HTTPS wire primitive: one bearer-authenticated GET, JSON back.
+
+    An error repeats nothing that a peer wrote. ``params`` can come from one too (the origin and
+    the ids that it named), so the address in an error ends before them.
+    """
+    where = url = base_url.rstrip("/") + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
     request = urllib.request.Request(url)
@@ -163,11 +181,20 @@ def http_request(base_url: str, token: str, path: str, params: dict = None) -> d
         admit_peer(url, bool(token))
         # Never follows a redirect: the bearer token would travel with it.
         with _net.urlopen(request, timeout=_http_timeout_s()) as response:
-            return json.loads(response.read().decode("utf-8"))
+            answer = response.read()
     except egress.EgressRefused as exc:
         raise TransportRefused(exc) from None
-    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-        raise TransportError(f"{url}: {exc}") from None
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise TransportError(f"{where}: {_status_said(exc.code)}") from None
+    except (OSError, HTTPException) as exc:
+        failed = TransportError(f"{where}: {_net.in_plain_words(exc)}")
+        failed.unanswered = isinstance(exc, OSError)
+        raise failed from None
+    try:
+        return json.loads(answer.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise TransportError(f"{where}: the answer is not JSON that can be read") from None
 
 
 class Transport(ABC):

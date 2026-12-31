@@ -245,11 +245,16 @@ def _logstream_sync(ls, args, as_json):
             )
         if any(stats.get("refused_events") for stats in rounds):
             print(
-                "  An event that holds a secret is not stored. After a change of the rules, "
+                "  A refused event is not stored. After a change of the rules, "
                 "`mempalace logstream sync --retry-refused` asks for it again."
             )
+        if any(stats.get("unfinished") for stats in rounds):
+            print(_NOT_ALL_YET)
     if any(stats.get("error") for stats in rounds):
         sys.exit(1)
+
+
+_NOT_ALL_YET = "  A peer has more events than it could check or send in this round: run this again."
 
 
 def _print_peer_error(stats):
@@ -271,6 +276,13 @@ def _print_asked_again(done):
         f"  {done['asked']} refused event(s) asked for again: {done['stored']} stored, "
         f"{done['refused_events']} refused again{kinds}, {done['not_given']} not given by any peer"
     )
+    if done["given_another"]:
+        print(
+            f"  For {done['given_another']} of them a peer gave another event under the number, "
+            "which was not stored."
+        )
+    if done["unfinished"]:
+        print(_NOT_ALL_YET)
 
 
 def _logstream_watch(ls, args, as_json):

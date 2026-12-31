@@ -32,10 +32,11 @@ MAX_FUTURE_DRIFT_MS = 60_000
 
 
 def parse(hlc: str):
-    """Return (ms, counter, replica_id) or raise ValueError."""
+    """Return (ms, counter, replica_id) or raise ValueError, which does not repeat ``hlc``: it can be
+    what a peer wrote."""
     m = _HLC_RE.match(hlc)
     if not m:
-        raise ValueError(f"not a valid HLC string: {hlc!r}")
+        raise ValueError("not a valid HLC string")
     return int(m.group(1)), int(m.group(2), 16), m.group(3)
 
 

@@ -1048,11 +1048,13 @@ def _http_serve_sync(handler, path: str) -> bool:
     """RFC 004 step 0: pull-based anti-entropy endpoints for peer replicas.
 
     GET /sync/version_vector           → {replica_id, version_vector}
-    GET /sync/ops?origin=&after=&limit → {origin, events, count} (author order)
+    GET /sync/ops?origin=&after=&limit → {origin, events, count, more} (author
+                                         order; more: ask again for the rest)
     GET /sync/artifact?id=             → {artifact} (exact content + sha256)
 
-    An event or an artifact that holds a secret is withheld, and the vector
-    does not count it; 503 when the detector cannot tell.
+    An event or an artifact that holds a secret is withheld, and so is one that
+    the detector cannot read, and the vector does not count it; 503 when the
+    detector does not work.
 
     Bearer policy enforced by the caller; served lock-free like all
     logstream traffic. Returns False when the path is not a sync route.
@@ -1089,8 +1091,8 @@ def _http_serve_sync(handler, path: str) -> bool:
             origin = query.get("origin") or ""
             after = int(query.get("after", "0") or 0)
             limit = int(query.get("limit", "500") or 500)
-            events = _call_logstream(lambda ls: ls.served_ops(origin, after_seq=after, limit=limit))
-            send(200, {"origin": origin, "events": events, "count": len(events)})
+            events, more = _call_logstream(lambda ls: ls.served_page(origin, after, limit))
+            send(200, {"origin": origin, "events": events, "count": len(events), "more": more})
             return True
         if path == "/sync/artifact":
             artifact_id = query.get("id") or ""
@@ -1337,7 +1339,7 @@ def _mesh_peers_payload() -> dict:
     """
     import socket
 
-    from ..logsync import load_peers
+    from ..logsync import load_peers, name_of
 
     replica_id = _call_logstream(lambda ls: ls.replica_id)
     local_vector = _call_logstream(lambda ls: ls.version_vector())
@@ -1358,7 +1360,7 @@ def _mesh_peers_payload() -> dict:
     named_origins = {replica_id}
     peers = []
     for peer in configured:
-        name = peer.get("name") or peer["url"]
+        name = name_of(peer)
         state = dict(local_peers.get(name) or published_peers.get(name) or {})
         state.pop("url", None)  # peers.json is authoritative for the url
         if state.get("replica_id"):

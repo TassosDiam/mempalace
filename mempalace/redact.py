@@ -546,7 +546,10 @@ class SecretRedactionFailed(SecretPatternsUnavailable):
     """The detector raised on some text: a bug, not a config problem. The gates turn any such
     error into this one, so a caller that stops a write when the patterns cannot load stops this
     one too. It names the error's type only, and does not keep the error: an error's message can
-    quote the text it failed on, and a UnicodeEncodeError holds the whole value."""
+    quote the text it failed on, and a UnicodeEncodeError holds the whole value. ``passing`` says
+    that the text need not be the cause, as when there was no memory left."""
+
+    passing = False
 
 
 class RedactionKeyUnusable(SecretPatternsUnavailable):
@@ -590,14 +593,17 @@ def naming_the_cause() -> Iterator[None]:
 # A placeholder this module wrote. Every pass matches it first and keeps it as it is, so a later
 # pass never rewrites an earlier one's work, and redaction is idempotent even when a configured
 # pattern would match its hex. An env placeholder's name is scanned before that (_redact_env_names).
-# One that was made where there was no key for the hash (reading) names its kind alone.
+# One that was made where there was no key for the hash (reading) names its kind alone. "unreadable"
+# stands for a text that the detector failed on, where one had to be written all the same.
 _HASHED_KINDS = "|".join(
     sorted({*DEFAULT_PATTERNS, *SHAPE_PATTERNS, "encoded", "ethkey", "keypair", "mnemonic"})
 )
 _PLACEHOLDER = (
-    rf"\[redacted (?:[a-z]+ hmac:[0-9a-f]{{8}}|{_HASHED_KINDS}|custom|code|assignment"
+    rf"\[redacted (?:[a-z]+ hmac:[0-9a-f]{{8}}|{_HASHED_KINDS}|custom|code|assignment|unreadable"
     r"|env [A-Za-z_][A-Za-z0-9_]{0,80})\]"
 )
+
+UNREADABLE_PLACEHOLDER = "[redacted unreadable]"
 
 _KEEP = re.compile(_PLACEHOLDER)
 # The same in an id of the knowledge graph, which writes a blank as an underscore, and an underscore
@@ -606,6 +612,24 @@ _KEEP_IN_ID = re.compile(
     _PLACEHOLDER.replace(" ", "_").replace("[A-Za-z_][A-Za-z0-9_]{0,80}", "(?:%5F|[a-z0-9]){1,81}")
     + "_?"
 )
+
+
+def could_be_of(clean: str, text: str) -> bool:
+    """Whether ``clean`` can be what the rules of some time made of ``text``: it has what stands
+    around the placeholders, in the same order. What one of them stands for is not compared."""
+    first, *between = _KEEP.split(clean)
+    if not between:
+        return text == clean
+    last = between.pop()
+    at, end = len(first), len(text) - len(last)
+    if at > end or not text.startswith(first) or not text.endswith(last):
+        return False
+    for piece in between:
+        found = text.find(piece, at, end)
+        if found < 0:
+            return False
+        at = found + len(piece)
+    return True
 
 
 def placeholders_as_written(stored_id: str) -> str:
@@ -2271,6 +2295,26 @@ def _redact_env(text: str, extra: Tuple[str, ...] = (), ignore: Tuple[str, ...] 
         return f"[redacted env {names[m.group(0)]}]"
 
     return combined.sub(replace, text)
+
+
+def exported_values() -> Tuple[str, ...]:
+    """What the environment pass would hide now: the value of each exported secret, in every form it
+    looks for; none while it is off. For :func:`mentions`, not to be shown."""
+    with reading():
+        settings = _state()[1]
+    if not settings.env or "env" in settings.off:
+        return ()
+    built = _env_pass(settings.env_names, settings.env_ignore)
+    return tuple(built[1]) if built else ()
+
+
+def mentions(text: str, values: Tuple[str, ...]) -> bool:
+    """Whether one of ``values`` is in ``text``, as it is written or as a reader sees it. Much
+    cheaper than to redact it."""
+    if any(value in text for value in values):
+        return True
+    shown = _as_shown(text)[0]
+    return shown != text and any(value in shown for value in values)
 
 
 def redact_exported(text: str) -> str:

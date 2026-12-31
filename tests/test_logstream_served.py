@@ -9,6 +9,7 @@ Every value here is random and made at run time.
 import json
 import os
 import sqlite3
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -34,13 +35,14 @@ from test_logsync_refusals import (  # noqa: F401  (fixtures)
     _pull,
     _refused,
     _terminal,
+    boom,
     hub,
     ls,
     own,
     wire,
 )
 
-from mempalace import logstream, logsync, redact_gates
+from mempalace import logstream, logsync, redact, redact_gates
 from mempalace.logstream import Logstream
 from mempalace.transport import TransportError
 
@@ -661,14 +663,15 @@ def test_a_key_that_cannot_be_used_does_not_stop_it(ls, raw, hub, settings):
     assert _given(ls) == [1]
 
 
-def test_an_error_in_the_detector_gives_nothing_and_what_was_judged_is_kept(
+def test_a_detector_that_breaks_gives_nothing_and_what_was_judged_is_kept(
     ls, raw, hub, monkeypatch
 ):
-    raw(ls, _event(1), _event(2, body="boom"), _event(3))
-    work = redact_gates._structured
+    raw(ls, _event(1), _event(2), _event(3))
+    work, asked = redact_gates._structured, []
 
     def broken(value, spans=False):
-        if "boom" in json.dumps(value):
+        asked.append(value)
+        if len(asked) > 1:
             raise ZeroDivisionError("with the text in it")
         return work(value, spans)
 
@@ -808,3 +811,258 @@ def test_a_hub_names_its_rules_before_it_answers(hub, monkeypatch):
     with pytest.raises(SystemExit):
         hub._serve_http("127.0.0.1", 0)
     assert order == ["rules", "server"]
+
+
+# ── What was exported since a row was judged ─────────────────────────────
+
+
+@pytest.fixture(autouse=True)
+def _nothing_exported(monkeypatch):
+    """The secrets of whoever runs the tests make a request look through what is kept."""
+    for name in list(os.environ):
+        if redact._env_secret_name(name):
+            monkeypatch.delenv(name)
+
+
+@pytest.fixture
+def exported(monkeypatch):
+    """Export a password, which no rule knows by its shape, as the hub that starts again has it."""
+
+    def export(value=None, name="DEPLOY_TOKEN"):
+        value = value or _password()
+        monkeypatch.setenv(name, value)
+        return value
+
+    return export
+
+
+def _plain():
+    """A value that the detector finds only in the environment."""
+    value = _password()
+    assert not redact_gates.holds_secret({"body": f"use {value} there"})
+    return value
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        lambda value: {"body": f"use {value} there"},
+        lambda value: {"body": f"use {value[:4]}\x1b[32m{value[4:]} there"},
+        lambda value: {"metadata": {"note": {"deep": [f"use {value}"]}}},
+        lambda value: {"metadata": {f"use {value}": 1}},
+        lambda value: {"topic": value},
+        lambda value: {"id": f"evt_{value}"},
+    ],
+    ids=["body", "with a colour in it", "metadata", "a key of metadata", "topic", "id"],
+)
+def test_a_value_exported_since_is_not_given(ls, raw, exported, form):
+    value = _plain()
+    raw(ls, _event(1), _event(2, **form(value)), _event(3), *(_event(n, OTHER) for n in (1, 2)))
+    twin = form(value) if "id" not in form(value) else {"id": f"evt2_{value}"}
+    raw(ls, _event(3, OTHER, **twin), _event(4, OTHER))
+    _mine(ls)
+    assert _given(ls, ls.replica_id) == [1, 2, 3] and _given(ls, OTHER) == [1, 2, 3, 4]
+    exported(value)
+    assert _given(ls, ls.replica_id) == [1, 3] and _given(ls, OTHER) == [1, 2]
+    # As with a row that is judged now for the first time, the verdict stays.
+    assert ls.served_vector() == {ls.replica_id: 3, OTHER: 2}
+    assert "1 event of this replica" in _line(ls) and f"{OTHER} from number 3" in _line(ls)
+
+
+def test_an_artifact_with_a_value_exported_since(ls, raw, exported):
+    value = _plain()
+    bad, good = _artifact(1, content=f"use {value}\n"), _artifact(2)
+    names = [good["id"], bad["id"]]
+    raw(
+        ls,
+        _event(1, artifact_ids=[good["id"]]),
+        _event(2, artifact_ids=names),
+        _event(3),
+        artifacts=[bad, good],
+    )
+    _mine(ls)
+    assert _given(ls, ls.replica_id) == [1, 2, 3] and ls.served_artifact(bad["id"])
+    exported(value)
+    assert _given(ls, ls.replica_id) == [1, 3]
+    assert ls.served_artifact(bad["id"]) is None and ls.served_artifact(good["id"])
+
+
+def test_an_event_does_not_outlive_the_verdict_of_its_artifact(ls, raw, exported, monkeypatch):
+    """The artifact is asked for alone. Later the variable is gone, and with it the reason to look
+    at the event again, whose artifact would be answered with 404."""
+    value = _plain()
+    bad = _artifact(1, content=f"use {value}\n")
+    namesake = _artifact(1, id=_event(1)["id"])  # a peer chooses the ids
+    raw(
+        ls,
+        _event(1, artifact_ids=[bad["id"]]),
+        _event(2),
+        _event(3, artifact_ids=[bad["id"]], body=_token()),
+        artifacts=[bad, namesake],
+    )
+    _mine(ls)
+    assert _given(ls, ls.replica_id) == [1, 2] and ls.served_artifact(namesake["id"])
+    before = {row[:3] for row in _verdicts(ls)}
+    exported(value)
+    assert ls.served_artifact(bad["id"]) is None
+    assert before - {row[:3] for row in _verdicts(ls)} == {
+        ("artifact", bad["id"], 0),
+        ("event", _event(1)["id"], 0),
+    }
+    monkeypatch.delenv("DEPLOY_TOKEN")
+    assert ls.served_artifact(bad["id"]) is None and _given(ls, ls.replica_id) == [2]
+
+
+def test_a_value_that_is_only_in_a_placeholder_is_given(ls, raw, exported, judged):
+    raw(ls, _event(1, body="use [redacted env deploy_door_9] there"), _event(2))
+    assert _given(ls) == [1, 2]
+    judged.clear()
+    exported("redacted env")
+    assert _given(ls) == [1, 2] and judged == [_event(1)["id"]]
+
+
+def test_a_row_with_nothing_exported_in_it_is_not_judged_again(ls, raw, exported, judged):
+    file = _artifact(1)
+    raw(ls, *(_event(n, artifact_ids=[file["id"]]) for n in (1, 2, 3)), artifacts=[file])
+    assert _given(ls) == [1, 2, 3]
+    judged.clear()
+    exported()
+    read, asked = ls.get_artifact, []
+    with patch.object(ls, "get_artifact", lambda id_: asked.append(id_) or read(id_)):
+        assert _given(ls) == [1, 2, 3] and judged == []
+    assert asked == [file["id"]]  # and for three events it is read once
+
+
+def test_an_artifact_is_read_again_only_for_a_reason(ls, raw, exported):
+    good, bad = _artifact(1), _artifact(2, content=f"key {_token()}\n")
+    raw(ls, artifacts=[good, bad])
+    assert ls.served_artifact(good["id"]) and ls.served_artifact(bad["id"]) is None
+    read, asked = ls.get_artifact, []
+    with patch.object(ls, "get_artifact", lambda id_: asked.append(id_) or read(id_)):
+        assert ls.served_artifact(good["id"]) and asked == [good["id"]]  # to be given
+        exported()
+        assert ls.served_artifact(bad["id"]) is None and asked == [good["id"]]
+
+
+@pytest.mark.parametrize("off", [{"secret_env": False}, {"secret_rules_off": ["env"]}])
+def test_with_the_rule_off_an_exported_value_is_given(ls, raw, settings, exported, judged, off):
+    value = _plain()
+    raw(ls, _event(1, body=f"use {value}"))
+    settings(**off)
+    assert _given(ls) == [1]
+    judged.clear()
+    exported(value)
+    assert _given(ls) == [1] and judged == []
+
+
+def test_looking_for_what_was_exported_ends_with_the_time_of_a_request(
+    ls, raw, exported, monkeypatch
+):
+    raw(ls, *(_event(n) for n in range(1, 4)))
+    assert _given(ls) == [1, 2, 3]
+    exported()
+    monkeypatch.setattr(logstream, "JUDGE_SECONDS", -1)
+    assert ls.served_page(AUTHOR) == (ls.list_ops(AUTHOR)[:1], True)  # one at least, or no end
+    assert _given(ls, after=1) == [2] and ls.served_page(AUTHOR, 2) == (
+        ls.list_ops(AUTHOR, 2),
+        False,
+    )
+
+
+# ── A row that the detector cannot read ──────────────────────────────────
+
+
+def _page(ls, origin=None):
+    return _Serves(ls).answer("/sync/ops", {"origin": origin or ls.replica_id})
+
+
+def test_a_row_that_cannot_be_read_is_withheld_and_the_page_is_given(ls, raw, hub, boom):
+    file = _artifact(1, content="boom\n")
+    raw(
+        ls,
+        _event(1),
+        _event(2, body="boom"),
+        _event(3, artifact_ids=[file["id"]]),
+        _event(4),
+        _event(5, body="boom"),
+        artifacts=[file],
+    )
+    raw(ls, *(_event(n, OTHER, body="boom" if n == 2 else "x") for n in (1, 2, 3)))
+    _mine(ls)
+    for _ in range(2):  # judged now, and as it was kept
+        status, page = _page(ls)
+        assert status == 200 and [event["origin_seq"] for event in page["events"]] == [1, 4]
+        assert page["more"] is False
+        page = _page(ls, OTHER)[1]
+        assert [event["origin_seq"] for event in page["events"]] == [1] and page["more"] is False
+        assert _Serves(ls).answer("/sync/artifact", {"id": file["id"]})[0] == 404
+    assert ls.served_vector() == {ls.replica_id: 4, OTHER: 1}
+
+
+def test_what_cannot_be_read_is_said_in_the_status(ls, raw, boom):
+    raw(ls, _event(1, body="boom"), _event(2, body=_token()), _event(3, body=_token()))
+    _mine(ls)
+    ls.served_ops(ls.replica_id)
+    line = _line(ls)
+    assert "2 events of this replica, for a secret" in line
+    assert "1 event of this replica that the secret detector cannot read" in line
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="its JSON is not read at that depth")
+def test_metadata_that_is_nested_too_deep_is_withheld(ls, raw, hub):
+    raw(ls, _event(1), _event(2, metadata=peers._deep(3000)), _event(3))
+    _mine(ls)
+    status, page = _page(ls)
+    assert status == 200 and [event["origin_seq"] for event in page["events"]] == [1, 3]
+
+
+def test_an_event_whose_artifact_nobody_could_ask_for_is_withheld(ls, raw, hub):
+    """A log can hold an id with a line break from before what comes in was checked."""
+    raw(ls, _event(1), _event(2), _event(3))
+    _mine(ls)
+    with ls._conn() as conn:
+        conn.execute("INSERT INTO event_artifacts VALUES (?, ?)", (_event(2)["id"], "art\nx"))
+    status, page = _page(ls)
+    assert status == 200 and [event["origin_seq"] for event in page["events"]] == [1, 3]
+    assert _Serves(ls).answer("/sync/artifact", {"id": "art\nx"})[0] == 400
+    assert "1 event of this replica that the secret detector cannot read" in _line(ls)
+
+
+def test_the_vector_leaves_out_an_origin_that_cannot_be_read(ls, raw, boom):
+    raw(ls, _event(1), _event(1, "rep_boom"))
+    assert ls.served_vector() == {AUTHOR: 1}
+
+
+@pytest.mark.parametrize("error", [MemoryError, OSError])
+def test_an_error_that_passes_gives_nothing_and_no_verdict_is_kept_of_it(ls, raw, hub, boom, error):
+    boom.error = error
+    raw(ls, _event(1), _event(2, body="boom"), _event(3))
+    status, answer = _page(ls, AUTHOR)
+    assert status == 503 and "with the text" not in answer["error"]
+    assert [row[1] for row in _verdicts(ls)] == [_event(1)["id"]]
+
+
+# ── A page that ends for want of time ────────────────────────────────────
+
+
+def test_the_page_says_that_there_is_more(ls, hub, monkeypatch, tmp_path, wire):
+    for n in range(3):
+        ls.append_event(type="note", stream="s", room="r", from_agent="a", body=f"{n}")
+    monkeypatch.setattr(logstream, "JUDGE_SECONDS", -1)
+    pages = [_page(ls)[1] for _ in range(3)]
+    assert [(page["count"], page["more"]) for page in pages] == [(1, True), (2, True), (3, False)]
+
+
+def test_a_pull_waits_for_a_long_run_that_is_withheld(ls, raw, wire, monkeypatch, tmp_path):
+    raw(ls, *(_event(n, body=_token()) for n in range(1, 9)), _event(9))
+    _mine(ls)
+    monkeypatch.setattr(logstream, "JUDGE_SECONDS", -1)
+    with Logstream(db_path=str(tmp_path / "c" / "logstream.sqlite3")) as c:
+        stats = _pull(c, wire, _Serves(ls))
+    assert (stats["pulled_events"], stats["unfinished"]) == (1, False)
+
+
+def test_an_artifact_that_there_was_no_time_to_judge_is_not_given(ls):
+    ls.apply_remote_artifact(_artifact(1))
+    with patch.object(logstream._Judge, "artifact", lambda self, artifact_id: None):
+        assert ls.served_artifact(_artifact(1)["id"]) is None

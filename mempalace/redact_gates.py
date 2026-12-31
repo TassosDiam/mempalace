@@ -180,10 +180,34 @@ def _fail_closed(gate):
         except _redact.SecretPatternsUnavailable:
             raise
         except Exception as exc:  # noqa: BLE001 - any bug in a rule must stop the write
-            failed = type(exc).__name__
+            failed, passing = type(exc).__name__, isinstance(exc, (MemoryError, OSError))
         # Raised outside the handler, so the error is not even kept as hidden context: its
         # message, or a UnicodeEncodeError's ``object``, can hold the text not yet redacted.
-        raise _redact.SecretRedactionFailed(f"the secret detector raised {failed}")
+        failure = _redact.SecretRedactionFailed(f"the secret detector raised {failed}")
+        failure.passing = passing
+        raise failure
+
+    return run
+
+
+class Unreadable(_redact.SecretRedactionFailed):
+    """The detector fails on this one value and works on others. That does not pass, so whoever goes
+    through rows of other machines has to go on without the row, or stops at it for ever."""
+
+
+def _tells_unreadable(judge):
+    """``judge``, raising :class:`Unreadable` when it is the value that it fails on."""
+
+    @functools.wraps(judge)
+    def run(value):
+        try:
+            return judge(value)
+        except _redact.SecretRedactionFailed as exc:
+            if exc.passing:
+                raise
+            why = str(exc)
+        judge({"body": "a word"})  # raises when it is not the value
+        raise Unreadable(why)
 
     return run
 
@@ -681,6 +705,7 @@ def redact_value(value):
     return _structured(value)
 
 
+@_tells_unreadable
 @_fail_closed
 def secret_kinds(value) -> FrozenSet[str]:
     """The rules that would change ``value`` in a write, by the names ``secret_rules_off`` takes; none
@@ -688,7 +713,8 @@ def secret_kinds(value) -> FrozenSet[str]:
 
     For what another machine wrote, which is refused and not rewritten: its hashes and its copies
     elsewhere would no longer match. The answer needs no ``redaction.key`` and makes none, but one
-    that is there and cannot be used raises, as in a write."""
+    that is there and cannot be used raises, as in a write. A value that the detector cannot read
+    raises :class:`Unreadable`."""
     if not enabled():
         return frozenset()
     with _redact.trial() as hidden:
@@ -699,15 +725,36 @@ def secret_kinds(value) -> FrozenSet[str]:
     return frozenset(hidden) or frozenset({"assignment"})
 
 
+@_tells_unreadable
 @_fail_closed
 def holds_secret(value) -> bool:
     """Whether the detector would hide something in ``value``, whatever the switches say: for a
     verdict that is kept, and must not say "nothing" because a switch was off for a moment. It
-    needs no ``redaction.key``, as any reading."""
+    needs no ``redaction.key``, as any reading. A value that the detector cannot read raises
+    :class:`Unreadable`."""
     with _redact.reading():
         _redact.patterns()
         clean = _structured(value)
     return clean != value
+
+
+@_fail_closed
+def mentions(value, exported: Tuple[str, ...]) -> bool:
+    """Whether one of the ``exported`` values (:func:`~mempalace.redact.exported_values`) is in a
+    string of ``value``, at any depth. For a verdict that was kept: the environment is no part of the rules it is kept
+    with. Where this says yes the detector has to read the value again, since a placeholder can hold
+    such a text too."""
+    left = [value]
+    while left:
+        item = left.pop()
+        if isinstance(item, dict):
+            left += item.keys()
+            left += item.values()
+        elif isinstance(item, (list, tuple)):
+            left += item
+        elif isinstance(item, str) and _redact.mentions(item, exported):
+            return True
+    return False
 
 
 @functools.lru_cache(maxsize=None)

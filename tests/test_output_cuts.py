@@ -225,7 +225,6 @@ CUTS = {
         _REPLY: ["e.read().decode('utf-8', errors='replace')[:ECHO_LIMIT]", "text[start:covered]"],
     },
     "logstream.py": {
-        _NAME: ["claimed[:16]", "digest[:16]"],
         _LIST: ["…[:limit]"],
     },
     "logsync.py": {

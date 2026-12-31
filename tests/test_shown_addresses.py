@@ -15,7 +15,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from mempalace import _net, egress, embedding, layers, mcp_server, paths, searcher, service, sync
+from mempalace import (
+    _net,
+    egress,
+    embedding,
+    layers,
+    logsync,
+    mcp_server,
+    paths,
+    searcher,
+    service,
+    sync,
+)
 from mempalace.backends.base import (
     BackendError,
     BackendMismatchError,
@@ -80,6 +91,21 @@ def test_every_address_in_a_text():
         "http://127.0.0.1:9: <urlopen error refused>, then https://h.example. And 'http://y'"
     )
     assert _net.url_origins("no address here: a/b") == "no address here: a/b"
+
+
+@pytest.mark.parametrize(
+    "text, shown",
+    [
+        ("https://[redacted assignment]@h.example:9/deep/a: no", "https://h.example:9: no"),
+        ("https://h.example/?key=[redacted aws hmac:ac5ea653]/deep: no", "https://h.example: no"),
+        ("https://h.example/deep/[redacted jwt]. Then", "https://h.example. Then"),
+        ("https://h.example/deep [redacted jwt] deep", "https://h.example [redacted jwt] deep"),
+        ("https://[redacted jwt]/deep: no", "https://x: no"),
+    ],
+)
+def test_an_address_in_which_something_was_hidden(text, shown):
+    """The placeholder has a blank in it, and what is after that is still the address."""
+    assert _net.url_origins(text) == shown
 
 
 @pytest.fixture
@@ -226,7 +252,10 @@ def estate(monkeypatch, config, palace_path, kg):
         mcp_server,
         "_PEER_SYNC_STATE",
         {
-            unnamed: {"reachable": False, "last_error": f"{unnamed}/sync/ops?after=0: timed out"},
+            logsync.name_of(peers[0]): {
+                "reachable": False,
+                "last_error": logsync._shown(f"{unnamed}/sync/ops: timed out"),
+            },
             "attic": {
                 "reachable": True,
                 "replica_id": "rep_a",
@@ -263,8 +292,6 @@ def test_the_tool_names_no_machine(estate):
 
 def test_a_token_file_that_cannot_be_read(estate, home, palace_path, caplog):
     """Its path is in the error of the peer, which the tool, the log and the terminal repeat."""
-    from mempalace import logsync
-
     tokens = home / "keys"
     tokens.mkdir()
     (tokens / "empty").write_text("")

@@ -21,7 +21,7 @@ from unittest.mock import patch
 import pytest
 from _old_palace import BROKEN, _password, _rand, _token, settings  # noqa: F401  (a fixture)
 
-from mempalace import _once, cli, logsync, redact, redact_gates
+from mempalace import _once, cli, logstream, logsync, redact, redact_gates
 from mempalace.hlc import render
 from mempalace.logstream import HoldsSecret, Logstream
 from mempalace.transport import TransportError
@@ -492,20 +492,6 @@ def test_a_detector_that_does_not_work_ends_the_round_and_refuses_nothing(
     assert (stats["pulled_events"], stats["refused_events"]) == (2, 1)
 
 
-def test_an_error_in_the_detector_ends_the_round_there(ls, wire, monkeypatch):
-    def broken(value, spans=False):
-        if "boom" in json.dumps(value):
-            raise ZeroDivisionError("with the text in it")
-        return value
-
-    monkeypatch.setattr(redact_gates, "_structured", broken)
-    peer = Peer(_event(1), _event(2, body="boom"), _event(3))
-    with pytest.raises(redact.SecretRedactionFailed) as failed:
-        _pull(ls, wire, peer)
-    assert "with the text" not in str(failed.value)
-    assert _held(ls) == [1] and ls.refused_ops() == []
-
-
 def test_a_refusal_needs_and_makes_no_key(ls, wire, settings, monkeypatch):
     def none_can_be_made(path):
         raise OSError("read-only file system")
@@ -795,7 +781,7 @@ def test_one_event_that_fails_does_not_keep_the_others(ls, refused, settings):
     refused.events[1]["status"] = "owned"
     done = _retry(ls)
     assert (done["stored"], done["not_given"]) == (1, 1) and _refused(ls) == [(AUTHOR, 2)]
-    assert "status=" in done["peers"][0]["error"]
+    assert "event 2: status is not one of" in done["peers"][0]["error"]
 
 
 def test_a_detector_that_does_not_work_leaves_the_register(ls, refused, settings):
@@ -1014,3 +1000,570 @@ def test_kinds_are_counted_by_event(ls, wire):
     two = f"{_token()} and {_token()}"
     stats = _pull(ls, wire, Peer(_event(1, body=two), _event(2, body=two)))
     assert Counter(stats["refused_kinds"]) == {"github": 2}
+
+
+# ── A row that the detector cannot read ──────────────────────────────────
+
+
+def _deep(levels):
+    """Metadata that JSON and SQLite take, and that no detector which goes down into it can read."""
+    value = []
+    for _ in range(levels):
+        value = [value]
+    return {"plan": value}
+
+
+@pytest.fixture
+def boom(monkeypatch):
+    """A detector with a bug: it fails on each text that says so. Set ``boom.error`` for which."""
+    work, how = redact_gates._structured, SimpleNamespace(error=ZeroDivisionError)
+
+    def broken(value, spans=False):
+        if "boom" in json.dumps(value):
+            raise how.error("with the text in it")
+        return work(value, spans)
+
+    monkeypatch.setattr(redact_gates, "_structured", broken)
+    return how
+
+
+@pytest.mark.parametrize("where", ["event", "artifact"])
+def test_an_event_that_cannot_be_read_is_refused_and_the_round_goes_on(ls, wire, boom, where):
+    file = _artifact(1, content="boom\n")
+    change = {"body": "boom"} if where == "event" else {"artifact_ids": [file["id"]]}
+    peer = Peer(_event(1), _event(2, **change), _event(3), _event(4, **change), _event(9, OTHER))
+    peer.artifacts[file["id"]] = file
+    stats = _pull(ls, wire, peer)
+    assert _held(ls) == [1, 3] and _held(ls, OTHER) == [9]
+    assert (stats["refused_events"], stats["refused_kinds"]) == (2, {"unreadable": 2})
+    assert [row["kinds"] for row in ls.refused_ops()] == ["unreadable", "unreadable"]
+    assert peer.count("/sync/artifact") == (where == "artifact")
+    peer.asked.clear()
+    _pull(ls, wire, peer)
+    assert peer.count("/sync/ops") == 0
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="its JSON is not read at that depth")
+def test_an_event_that_is_nested_too_deep(ls, wire):
+    _pull(ls, wire, Peer(_event(1), _event(2, metadata=_deep(3000)), _event(3)))
+    assert _held(ls) == [1, 3] and ls.refused_ops()[0]["kinds"] == "unreadable"
+
+
+@pytest.mark.parametrize("error", [MemoryError, OSError])
+def test_an_error_that_passes_ends_the_round_and_refuses_nothing(ls, wire, boom, error):
+    boom.error = error
+    with pytest.raises(redact.SecretRedactionFailed) as failed:
+        _pull(ls, wire, Peer(_event(1), _event(2, body="boom"), _event(3)))
+    assert not isinstance(failed.value, redact_gates.Unreadable)
+    assert _held(ls) == [1] and ls.refused_ops() == []
+
+
+def test_a_detector_that_fails_on_everything_ends_the_round(ls, wire, monkeypatch):
+    def broken(value, spans=False):
+        raise ZeroDivisionError("with the text in it")
+
+    peer = Peer(_event(1))
+    ask = peer.get
+
+    def get(url, token, path, params=None):
+        if path == "/sync/ops":  # the name of the origin was read before
+            monkeypatch.setattr(redact_gates, "_structured", broken)
+        return ask(url, token, path, params)
+
+    peer.get = get
+    with pytest.raises(redact.SecretRedactionFailed) as failed:
+        _pull(ls, wire, peer)
+    assert not isinstance(failed.value, redact_gates.Unreadable)
+    assert "with the text" not in str(failed.value) and ls.refused_ops() == []
+
+
+def test_what_of_a_vector_cannot_be_read_is_left_out(ls, wire, boom):
+    peer = Peer(
+        _event(1),
+        _event(1, "rep_boom"),
+        profile={**PROFILE, "hardware": "boom"},
+        profiles={OTHER: {**PROFILE, "hardware": "boom"}, "rep_boom": PROFILE, AUTHOR: PROFILE},
+        replica_id="boom",
+    )
+    stats = _pull(ls, wire, peer)
+    assert (stats["pulled_events"], stats["refused_origins"]) == (1, 1)
+    assert (stats["peer_replica"], stats["remote_profile"]) == ("?", None)
+    assert stats["remote_profiles"] == {AUTHOR: PROFILE}
+
+
+def test_an_id_that_cannot_be_read_is_written_down_without_it(ls, wire, boom):
+    peer = Peer(_event(1, id="evt_boom"), _event(2))
+    _pull(ls, wire, peer, name="harbour")
+    (row,) = ls.refused_ops()
+    assert "boom" not in row["event_id"] and row["peer"] == "harbour" and _held(ls) == [2]
+
+
+def test_what_there_was_no_memory_to_hide_is_not_written_down(ls, boom):
+    boom.error = MemoryError
+    with pytest.raises(redact.SecretRedactionFailed):
+        ls.record_refusal(AUTHOR, 2, "evt_boom", "harbour", {"github"})
+    assert ls.refused_ops() == []
+
+
+def test_after_the_detector_is_mended_it_is_asked_for_and_stored(ls, wire, monkeypatch):
+    peer = Peer(_event(1), _event(2, id="evt_boom"), _event(3, body="boom"))
+    with monkeypatch.context() as during:
+        work = redact_gates._structured
+
+        def broken(value, spans=False):
+            assert "boom" not in json.dumps(value)
+            return work(value, spans)
+
+        during.setattr(redact_gates, "_structured", broken)
+        _pull(ls, wire, peer)
+        assert _refused(ls) == [(AUTHOR, 2), (AUTHOR, 3)]
+        assert _retry(ls)["refused_kinds"] == {"unreadable": 2}
+    assert ls.refused_ops()[0]["event_id"] == redact.UNREADABLE_PLACEHOLDER
+    assert _retry(ls)["stored"] == 2 and _held(ls) == [1, 2, 3]
+
+
+@pytest.mark.parametrize("gates", ["on", "off"])
+def test_an_author_here_cannot_write_what_no_detector_could_read(ls, monkeypatch, gates):
+    if gates == "off":
+        monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "0")
+    most = logstream.MAX_METADATA_DEPTH
+    say = {"type": "note", "stream": "s", "room": "r", "from_agent": "a"}
+    for write in (
+        lambda metadata: ls.append_event(**say, metadata=metadata),
+        lambda metadata: ls.put_artifact("note", "x", "a", metadata),
+    ):
+        write(_deep(most - 2))  # the object and the innermost list count too
+        for wrong in (_deep(most - 1), _deep(100_000), {"a": ({"b": _deep(most - 4)},)}):
+            with pytest.raises(ValueError, match="metadata is nested more than"):
+                write(wrong)
+    assert len(ls.list_events()) == 1
+
+
+# ── An id that is taken ──────────────────────────────────────────────────
+
+
+def test_an_event_with_the_id_of_another_is_written_down(ls, wire):
+    peer = Peer(_event(1), _event(2, id=_event(1)["id"], body="not the first"), _event(3))
+    stats = _pull(ls, wire, peer, name="harbour")
+    assert _held(ls) == [1, 3]
+    assert (stats["pulled_events"], stats["refused_events"]) == (2, 1)
+    assert stats["refused_kinds"] == {"id-taken": 1}
+    (row,) = ls.refused_ops()
+    assert (row["origin_seq"], row["event_id"], row["kinds"]) == (2, _event(1)["id"], "id-taken")
+    # A replica behind this one is told of the gap, and gets the rest from another.
+    assert [event["origin_seq"] for event in ls.served_ops(AUTHOR)] == [1]
+
+
+@pytest.mark.parametrize("origin", [AUTHOR, OTHER])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"type": "patch.applied"},
+        {"stream": "other"},
+        {"room": "other"},
+        {"topic": None},
+        {"from_agent": "other"},
+        {"to_agent": None},
+        {"correlation_id": "other"},
+        {"branch": "other"},
+        {"base_commit": None},
+        {"status": "applied"},
+        {"body": "other"},
+        {"created_at": "2026-12-30T00:00:01Z"},
+        {"metadata": {}},
+    ],
+    ids=lambda change: next(iter(change)),
+)
+def test_an_event_that_differs_in_one_field_is_another(ls, wire, change, origin):
+    ls.apply_remote_event(_event(1))
+    _pull(ls, wire, Peer({**_event(1), **change, "origin_replica": origin, "origin_seq": 2}))
+    assert _refused(ls) == [(origin, 2)] and _held(ls) == [1]
+    assert ls.refused_ops()[0]["kinds"] == "id-taken"
+
+
+def test_the_same_event_under_two_origins_is_here_already(ls, wire):
+    """Two machines that began with a copy of one old log stamped its events each as its own."""
+    file, other = _artifact(1), _artifact(2)
+    ls.apply_remote_artifact(file)
+    ls.apply_remote_event(_event(1, artifact_ids=[file["id"]]))
+    stamp = {"origin_replica": OTHER, "origin_seq": 5, "hlc": render(1_783_038_850_000, 0, OTHER)}
+    copy = {**_event(1, artifact_ids=[file["id"]]), **stamp}
+    peer = Peer(copy, artifacts=[file, other])
+    stats = _pull(ls, wire, peer)
+    assert (stats["pulled_events"], stats["refused_events"]) == (0, 0) and ls.refused_ops() == []
+    # With another artifact it is another event.
+    peer.events[:] = [{**copy, "artifact_ids": [other["id"]]}]
+    assert _pull(ls, wire, peer)["refused_kinds"] == {"id-taken": 1}
+
+
+def test_an_event_that_is_here_under_its_number_is_no_refusal(ls):
+    ls.apply_remote_event(_event(1))
+    assert ls.apply_remote_event(_event(1)) is False
+    assert ls.apply_remote_event(_event(1, id="evt_other")) is False
+    assert ls.refused_ops() == []
+
+
+def test_an_event_whose_id_was_taken_is_stored_when_a_peer_gives_it_with_its_own(ls, wire):
+    """Its id was what was wrong, so the right event has another."""
+    attic = {"name": "attic", "url": "https://attic.example"}
+    bad = _event(2, id=_event(1)["id"], body="not the first")
+    _pull(ls, wire, Peer(_event(1), bad), name="harbour")
+    assert _retry(ls)["refused_kinds"] == {"id-taken": 1}
+    wire[attic["url"]] = Peer(_event(1), _event(2))
+    done = _retry(ls, HARBOUR, attic)
+    assert (done["stored"], done["refused_events"], done["not_given"]) == (1, 0, 0)
+    assert done["refused_kinds"] == {} and _held(ls) == [1, 2] and ls.refused_ops() == []
+
+
+# ── An error says which field, and never what is in it ───────────────────
+
+MARK = "Zq7-of-the-peer"
+WRONG = {
+    "an id with a line break": {"id": f"x\n{MARK}"},
+    "a long id": {"id": MARK * 30},
+    "an id that is no text": {"id": [MARK]},
+    "type": {"type": MARK},
+    "type that is no text": {"type": {MARK: 1}},
+    "status": {"status": MARK},
+    "stream": {"stream": [MARK]},
+    "room": {"room": f"a\x00{MARK}"},
+    "from_agent": {"from_agent": MARK * 30},
+    "to_agent": {"to_agent": {MARK: 1}},
+    "correlation_id": {"correlation_id": [MARK]},
+    "body": {"body": [MARK]},
+    "a body with a null": {"body": f"\x00{MARK}"},
+    "a long body": {"body": MARK * 20_000},
+    "created_at": {"created_at": [MARK]},
+    "metadata": {"metadata": MARK},
+    "long metadata": {"metadata": {"a": MARK * 5_000}},
+    "hlc": {"hlc": MARK},
+    "hlc that is no text": {"hlc": [MARK]},
+    "origin_replica": {"origin_replica": MARK},
+    "artifact_ids": {"artifact_ids": MARK},
+    "an artifact id": {"artifact_ids": [[MARK]]},
+    "an artifact id with a line break": {"artifact_ids": [f"a\n{MARK}"]},
+    "an artifact that is not given": {"artifact_ids": [MARK]},
+}
+WRONG_ARTIFACT = {
+    "no artifact": [MARK],
+    "kind": {"kind": MARK},
+    "kind that is no text": {"kind": [MARK]},
+    "sha256": {"sha256": MARK},
+    "the hash of another": {"sha256": "ab" * 32},
+    "content": {"content": [MARK]},
+    "content with a null": {"content": f"\x00{MARK}"},
+    "half a character": {"content": f"\ud800{MARK}"},
+    "created_by": {"created_by": [MARK]},
+    "created_at": {"created_at": MARK * 30},
+    "metadata": {"metadata": MARK},
+    "another id": {"id": MARK},
+}
+
+
+def _fails_without_the_value(ls, wire, peer, caplog):
+    """The error of a round with ``peer``, which quotes nothing of it wherever it is said."""
+    wire[PEER] = peer
+    (stats,) = logsync.sync_all(ls, "unused", SimpleNamespace(peers=lambda: [HARBOUR]))
+    assert stats["error"] and MARK not in json.dumps(stats) + caplog.text
+    assert ls.refused_ops() == []
+    return stats["error"]
+
+
+@pytest.mark.parametrize("wrong", WRONG)
+def test_no_error_quotes_an_event(ls, wire, monkeypatch, caplog, wrong):
+    monkeypatch.setenv("MEMPALACE_REDACT_OUTPUT", "0")
+    peer = Peer(_event(1), vector={AUTHOR: 7})
+    bad = {**_event(7), **WRONG[wrong]}
+    get = peer.get
+
+    def by_number(url, token, path, params=None):
+        if path == "/sync/ops":
+            return {"events": [bad] if params["after"] else [_event(1)]}
+        return get(url, token, path, params)
+
+    peer.get = by_number
+    said = _fails_without_the_value(ls, wire, peer, caplog)
+    assert "event 7" in said and _held(ls) == [1]
+
+
+@pytest.mark.parametrize("wrong", WRONG_ARTIFACT)
+def test_no_error_quotes_an_artifact(ls, wire, monkeypatch, caplog, wrong):
+    monkeypatch.setenv("MEMPALACE_REDACT_OUTPUT", "0")
+    file = _artifact(1)
+    change = WRONG_ARTIFACT[wrong]
+    peer = Peer(_event(7, artifact_ids=[file["id"]]))
+    peer.artifacts[file["id"]] = {**file, **change} if isinstance(change, dict) else change
+    said = _fails_without_the_value(ls, wire, peer, caplog)
+    assert "event 7" in said and "abab" not in said and file["id"] not in said
+
+
+@pytest.mark.parametrize("seq", [MARK, [MARK], None, True, 0, 1.5, -3])
+def test_no_error_quotes_the_number_of_an_event(ls, wire, monkeypatch, caplog, seq):
+    monkeypatch.setenv("MEMPALACE_REDACT_OUTPUT", "0")
+    peer = Peer(vector={AUTHOR: 7})
+    peer.get = lambda url, token, path, params=None: (
+        {"replica_id": OTHER, "version_vector": {AUTHOR: 7}}
+        if path == "/sync/version_vector"
+        else {"events": [{**_event(7), "origin_seq": seq}]}
+    )
+    assert "origin_seq" in _fails_without_the_value(ls, wire, peer, caplog)
+
+
+@pytest.mark.parametrize(
+    "vector", [{MARK: MARK}, {MARK: [1]}, {MARK: -1}, {"": 3}, [MARK], {AUTHOR: MARK * 100_000}]
+)
+def test_no_error_quotes_the_vector(ls, wire, monkeypatch, caplog, vector):
+    monkeypatch.setenv("MEMPALACE_REDACT_OUTPUT", "0")
+    said = _fails_without_the_value(ls, wire, Peer(vector=vector), caplog)
+    assert "version_vector" in said and len(said) < 200
+
+
+def test_a_local_author_is_still_told_what_was_wrong(ls):
+    say = {"stream": "s", "room": "r", "from_agent": "a"}
+    with pytest.raises(ValueError, match="type='Task Request'"):
+        ls.append_event(type="Task Request", **say)
+    with pytest.raises(ValueError, match="status='owned'"):
+        ls.append_event(type="note", status="owned", **say)
+
+
+# ── Ask again: which event, and of whom ──────────────────────────────────
+
+
+def test_another_event_under_the_number_is_not_stored(ls, refused, settings, capsys):
+    _off(settings, "github", "assignment")
+    refused.events[1] = _event(2, id="evt_another", body="not the one that was refused")
+    done = _retry(ls)
+    assert (done["stored"], done["refused_events"], done["not_given"]) == (1, 0, 1)
+    assert done["given_another"] == 1 and done["peers"][0]["error"] is None
+    assert _held(ls) == [1, 3, 4] and _refused(ls) == [(AUTHOR, 2)]
+
+
+def test_another_event_of_one_peer_is_nothing_to_say_when_the_next_gives_the_right_one(
+    ls, refused, wire, settings
+):
+    attic = {"name": "attic", "url": "https://attic.example"}
+    wire[attic["url"]] = Peer(*refused.events, artifacts=list(refused.artifacts.values()))
+    refused.events[1] = _event(2, id="evt_another")
+    done = _retry(ls, HARBOUR, attic)
+    assert (done["refused_events"], done["not_given"], done["given_another"]) == (2, 0, 0)
+    _off(settings, "github", "assignment")
+    done = _retry(ls, HARBOUR, attic)
+    assert (done["stored"], done["given_another"]) == (2, 0)
+
+
+def test_another_event_is_said_at_the_terminal(ls, own, refused, settings, capsys):
+    _off(settings, "github", "assignment")
+    assert "another event" not in _terminal(capsys, "logstream", "sync", "--retry-refused").out
+    refused.events.append(_event(5, body=_token()))
+    _off(settings)
+    _terminal(capsys, "logstream", "sync")
+    refused.events[-1] = _event(5, id="evt_another")
+    done = _terminal(capsys, "logstream", "sync", "--retry-refused")
+    assert "1 not given by any peer" in done.out and "another event" in done.out
+
+
+@pytest.mark.parametrize(
+    "form, other",
+    [
+        ("evt_{0}", "evx_{0}"),
+        ("evt_{0}_end", "evt_{0}_enx"),
+        ("{0}", None),
+        ("evt {0} and {1}", "evt {0} or {1}"),
+        ("a {0} b {1} c", "a {0} c {1} b"),
+        ("a {0} b {1} b {0} c", "a {0} b {1} c"),
+    ],
+)
+def test_an_id_that_holds_the_secret_is_known_again(ls, wire, settings, form, other):
+    """The register has it hidden by the rules of then, and those of now show it."""
+    secrets = _token(), _token()
+    bad = _event(1, id=form.format(*secrets))
+    peer = Peer(bad)
+    _pull(ls, wire, peer, name="harbour")
+    assert ls.refused_ops()[0]["event_id"] != bad["id"]
+    _off(settings, "github", "token")
+    if other:
+        peer.events[:] = [_event(1, id=other.format(*secrets))]
+        assert (_retry(ls)["stored"], _held(ls)) == (0, [])
+    peer.events[:] = [bad]
+    assert _retry(ls)["stored"] == 1 and ls.list_ops(AUTHOR)[0]["id"] == bad["id"]
+
+
+def test_an_id_is_compared_as_it_was_written_down(ls, wire, settings):
+    peer = Peer(_event(1, id=" evt_\ud800x ", body=_token()))
+    _pull(ls, wire, peer, name="harbour")
+    _off(settings, "github")
+    assert _retry(ls)["stored"] == 1
+
+
+def _many_refused(ls, wire, count=20):
+    peer = Peer(*(_event(n, body=_token()) for n in range(1, count + 1)))
+    _pull(ls, wire, peer, name="harbour")
+    peer.asked.clear()
+    return peer
+
+
+def test_a_peer_whose_events_cannot_be_asked_for_is_left_after_the_first(
+    ls, wire, settings, caplog
+):
+    peer = _many_refused(ls, wire)
+    attic = {"name": "attic", "url": "https://attic.example"}
+    other = wire[attic["url"]] = Peer(*peer.events)
+    ask = peer.get
+
+    def get(url, token, path, params=None):
+        answer = ask(url, token, path, params)
+        if path == "/sync/ops":
+            raise TransportError(f"{url}{path}: HTTP Error 503: Service Unavailable")
+        return answer
+
+    peer.get = get
+    _off(settings, "github")
+    done = _retry(ls, HARBOUR, attic)
+    assert peer.count("/sync/ops") == 1 and other.count("/sync/ops") == 20
+    assert done["stored"] == 20 and "503" in done["peers"][0]["error"]
+    assert done["peers"][1]["error"] is None and caplog.text.count("503") == 1
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_peer_that_does_not_give_an_artifact(ls, wire, settings, answers):
+    """One that answers may still have the next event; one that does not is waited for once."""
+    files = [_artifact(n, content=f"{n} {_token()}\n") for n in (1, 2, 3)]
+    events = [_event(n, artifact_ids=[file["id"]]) for n, file in enumerate(files, 1)]
+    peer = Peer(*events, artifacts=files)
+    _pull(ls, wire, peer, name="harbour")
+    peer.asked.clear()
+    ask = peer.get
+
+    def get(url, token, path, params=None):
+        if path == "/sync/artifact" and params["id"] == files[0]["id"]:
+            peer.asked.append((path, params))
+            error = TransportError(f"{url}{path}: HTTP Error 404: Not Found")
+            error.unanswered = not answers
+            raise error
+        return ask(url, token, path, params)
+
+    peer.get = get
+    _off(settings, "github")
+    done = _retry(ls)
+    assert done["stored"] == (2 if answers else 0) and done["peers"][0]["error"]
+    assert peer.count("/sync/artifact") == (3 if answers else 1)
+
+
+# ── A peer that has not judged all it has ────────────────────────────────
+
+
+def _slow(peer, empty, forever=False):
+    """``peer``, which says for so many requests that it has more and gives nothing."""
+    ask, left = peer.get, [empty]
+
+    def get(url, token, path, params=None):
+        answer = ask(url, token, path, params)
+        if path == "/sync/ops" and (forever or left[0]):
+            left[0] -= 1
+            return {"events": [], "more": True}
+        return answer
+
+    peer.get = get
+    return peer
+
+
+def test_a_page_that_is_empty_for_want_of_time_is_asked_for_again(ls, own, wire, capsys):
+    peer = wire[PEER] = _slow(Peer(_event(1), _event(2)), 3)
+    done = _terminal(capsys, "logstream", "sync")
+    assert "+2 events" in done.out and "again" not in done.out and done.code == 0
+    assert [p["after"] for path, p in peer.asked if path == "/sync/ops"] == [0, 0, 0, 0]
+
+
+def test_a_peer_that_never_comes_to_an_end_is_left_and_it_is_said(ls, own, wire, capsys):
+    peer = wire[PEER] = _slow(Peer(_event(1), _event(1, OTHER)), 0, forever=True)
+    stats = logsync.sync_with_peer(ls, PEER)
+    assert stats["unfinished"] is True and stats["pulled_events"] == 0
+    # Each origin is asked for once at least.
+    assert peer.count("/sync/ops") == logsync._MOST_WAITS + 2
+    done = _terminal(capsys, "logstream", "sync")
+    assert "+0 events" in done.out and "run this again" in done.out and done.code == 0
+    assert json.loads(_terminal(capsys, "logstream", "sync", "--json").out)[0]["unfinished"]
+
+
+def test_what_a_peer_gave_is_taken_before_it_is_asked_for_more(ls, wire):
+    peer = Peer(_event(1), _event(2))
+    get = peer.get
+    peer.get = lambda *asked: {**get(*asked), "more": True}
+    stats = _pull(ls, wire, peer)
+    assert peer.count("/sync/ops") == 1 and _held(ls) == [1, 2] and not stats["unfinished"]
+
+
+@pytest.mark.parametrize("more", [False, None, "yes", 1])
+def test_a_page_that_says_nothing_of_more_ends_the_origin(ls, wire, more):
+    peer = Peer(vector={AUTHOR: 5})
+    get = peer.get
+    peer.get = lambda url, token, path, params=None: {
+        **get(url, token, path, params),
+        **({"more": more} if path == "/sync/ops" else {}),
+    }
+    stats = _pull(ls, wire, peer)
+    assert peer.count("/sync/ops") == 1 and stats["unfinished"] is False
+
+
+def test_a_round_that_ends_at_the_most_pages_says_so(ls, wire, monkeypatch):
+    monkeypatch.setattr(logsync, "_PULL_BATCH", 1)
+    monkeypatch.setattr(logsync, "_MAX_BATCHES_PER_ORIGIN", 2)
+    peer = Peer(*(_event(n) for n in range(1, 5)))
+    assert [_pull(ls, wire, peer)["unfinished"] for _ in range(3)] == [True, False, False]
+    assert _held(ls) == [1, 2, 3, 4]
+
+
+def test_a_refused_event_that_a_peer_has_not_judged_yet(ls, refused, own, settings, capsys):
+    _off(settings, "github", "assignment")
+    _slow(refused, 2)
+    assert _retry(ls)["stored"] == 2
+    _off(settings)
+    for n in (3, 4, 5):
+        ls.record_refusal(OTHER, n, _event(n)["id"], "harbour", {"github"})
+        refused.events.append(_event(n, OTHER))
+    _slow(refused, 0, forever=True)
+    refused.asked.clear()
+    done = _retry(ls)
+    assert (done["not_given"], done["unfinished"]) == (3, True)
+    assert refused.count("/sync/ops") == logsync._MOST_WAITS + 1  # and not for each of the three
+    out = _terminal(capsys, "logstream", "sync", "--retry-refused").out
+    assert "3 not given" in out and "run this again" in out
+
+
+# ── The line of the status, for each cause ───────────────────────────────
+
+
+def test_the_line_says_why_each_was_refused(ls, wire, boom):
+    _pull(ls, wire, Peer(_event(1), _event(2, body="boom")))
+    assert "1 event from peers was refused" in _line(ls) and "for a secret" not in _line(ls)
+    assert "1 that the secret detector cannot read" in _line(ls)
+    more = [_event(3, body=_token()), _event(4, body=_token()), _event(5, id=_event(1)["id"])]
+    stats = _pull(ls, wire, Peer(*more))
+    line = _line(ls)
+    assert "4 events from peers were refused" in line and "2 for a secret (github 2)" in line
+    assert "1 that the secret detector cannot read" in line and "1 with the id" in line
+    assert "\n" not in line and "--retry-refused" in line
+    assert logsync.refusals_said(stats) == "3 refused (github 2, id-taken 1)"
+
+
+# ── The estate of a hub ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("shown", ["1", "0"])
+def test_a_peer_with_no_name_is_found_again_by_its_address(
+    ls, wire, hub, monkeypatch, palace_path, shown
+):
+    monkeypatch.setenv("MEMPALACE_REDACT_OUTPUT", shown)
+    url = f"http://127.0.0.1:9/?key={_token()}"
+    peers = [{"url": url}, {"name": "attic", "url": "https://attic.example"}]
+    with open(os.path.join(palace_path, "peers.json"), "w") as f:
+        json.dump({"peers": peers}, f)
+    wire["https://attic.example"] = Peer(_event(1))
+    for stats in logsync.sync_all(ls, "unused", SimpleNamespace(peers=lambda: peers)):
+        hub._record_peer_sync(stats)
+    for here in ("in this process", "as it was published"):
+        first, second = hub._mesh_peers_payload()["peers"]
+        assert first["reachable"] is False and "refused" in first["last_error"], here
+        assert second["name"] == "attic" and second["reachable"] is True
+        hub._publish_mesh_state(palace_path)
+        hub._PEER_SYNC_STATE.clear()

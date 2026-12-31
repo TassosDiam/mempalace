@@ -596,6 +596,12 @@ refusal is written down without the secret, in the table `refused_ops` of
 `logstream.sqlite3`, and `mempalace status` and the hub's log say how many there are and
 which rules they met. The peer is not told.
 
+Two more kinds of event are refused in the same way: `unreadable` is one that the detector fails
+on, with metadata nested thousands of levels deep for example, and `id-taken` is one with
+the id of another event that is here. An event with a field of the wrong form ends the round with
+that peer, with an error that names the event and the field. No error repeats what the
+peer sent.
+
 A refused event is not asked for again by itself. When it was no secret, turn the rule off with
 [`secret_rules_off`](/guide/redaction#rules) and run:
 
@@ -603,14 +609,17 @@ A refused event is not asked for again by itself. When it was no secret, turn th
 mempalace logstream sync --retry-refused
 ```
 
-Another rule may catch the same value. The command says which rules refused it this time.
+Another rule may catch the same value. The command says which rules refused it this time. Only
+the event that was refused is stored: when a peer gives another one under its number, the command
+says so. A peer that does not answer is asked once, not once for each event.
 
 With `redact_secrets` off nothing is refused. When the detector cannot work, because of a
 setting that does not parse for example, nothing is pulled until that is fixed.
 
 What this machine gives to its peers is checked as well. An event or an artifact that holds a
-secret, from before redaction or written while it was off, is withheld. It stays in the log
-here, the events after it are given, and the peer is not told.
+secret, from before redaction or written while it was off, is withheld, and so is one that the
+detector cannot read. It stays in the log here, the events after it are given, and the peer is
+not told. New metadata may be nested at most 100 levels deep, so that it can always be read.
 
 Of another replica, a peer gets only the events before the first one that was refused or is
 withheld here. It takes the rest from the author or from another peer. If it got the later ones
@@ -620,8 +629,11 @@ says how many events of this replica are withheld, and from which number on thos
 not given.
 
 An event is judged the first time a peer asks for it, and the verdict is kept until the rules
-change. One request spends about five seconds on this and answers with what it has, so the first
-sync of a long log can take several requests. With
+change. One that was found clean is also looked through, each time it is given, for the secrets that
+the environment of the hub holds now ([`secret_env`](/guide/redaction#settings)). One request
+spends about five seconds on all this and answers with what it has, so the first sync of a long log
+can take several requests. A round asks again up to twelve times. When there is still more,
+`mempalace logstream sync` says so, and the next round goes on from there. With
 [`redact_output`](/guide/redaction#settings) off nothing is withheld. When the detector
 cannot work, the peers get `503` and the hub's log says why.
 

@@ -156,6 +156,25 @@ def _send(url, data, timeout, opener):
         ) from None
 
 
+def in_plain_words(exc: BaseException) -> str:
+    """What went wrong with a request, in words of this machine alone: a server chooses the reason of
+    an ``HTTPError``, which is for the caller to leave out, and a line that is no HTTP."""
+    reason = exc.reason if isinstance(exc, URLError) else exc
+    if isinstance(reason, str):
+        return reason  # of this module and of urllib
+    import ssl
+
+    if through_proxy := re.match(r"Tunnel connection failed: (\d+)", str(reason)):
+        return f"the proxy answered {through_proxy[1]}"
+    said = type(reason).__name__
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        # After the comma is the name of the host.
+        return f"{said}: {reason.verify_message.partition(',')[0]}"
+    if isinstance(reason, OSError) and reason.errno and reason.strerror:
+        return f"{said}: {reason.strerror}"
+    return said
+
+
 # The Hugging Face Hub answers with one or two.
 _MOST_REDIRECTS = 5
 
@@ -292,12 +311,18 @@ def url_origin(url) -> str:
     return f"{parts.scheme}://{host}" + ("" if port is None else f":{port}")
 
 
-_ADDRESS = re.compile(r"\bhttps?://[^\s'\"<>]*[^\s'\"<>:;,.)\]]", re.IGNORECASE)
+# What stands in an address for a login or a key that was hidden before. It has a blank in it.
+_HIDDEN = r"\[redacted [^\[\]\n]{0,120}\]"
+_HIDDEN_PART = re.compile(_HIDDEN)
+_ADDRESS = re.compile(
+    rf"\bhttps?://(?:{_HIDDEN}|(?!{_HIDDEN})[^\s'\"<>])*(?:{_HIDDEN}|[^\s'\"<>:;,.)\]])",
+    re.IGNORECASE,
+)
 
 
 def url_origins(text: str) -> str:
     """``text`` with each web address in it cut to its :func:`url_origin`."""
-    return _ADDRESS.sub(lambda found: url_origin(found.group()), text)
+    return _ADDRESS.sub(lambda found: url_origin(_HIDDEN_PART.sub("x", found.group())), text)
 
 
 def bind_without_reverse_dns(server: socketserver.TCPServer) -> None:

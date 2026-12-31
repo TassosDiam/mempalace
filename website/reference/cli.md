@@ -426,7 +426,7 @@ mempalace logstream watch --agent mac:claude:myapp --type task.request --type ta
 | `wait` | Long-poll until a match or timeout (`--timeout-ms`, max 300000; exits `2` on timeout) |
 | `watch` | Background watcher: re-arms past the `wait` cap, carries the cursor, and exits `0` on a match / `2` on `--idle-exit-ms`. `--agent ID` is shorthand for `--to-agent ID --exclude-from-agent ID` so your own `*` broadcasts never wake you. Filters repeat to mean "or"; `--state-file` resumes exactly (defaults from `--agent`, with `_` doubled and `:` sanitized to `_`); `--follow` stays alive past the first match; a cursorless first run starts at the tip (`--from-start` to replay); exits `130` if interrupted; `--follow --json` emits NDJSON — one batch envelope per line (`{"events": [...], "count": N, "cursor": ...}`), not one event per line |
 | `ack` | Append an `event.ack` for an event (`--from-agent` required, `--status`, `--body`) |
-| `sync` | Pull missing events/artifacts from peer replicas (`--peer URL --token T`, or all peers in `peers.json`). An event that holds a secret is refused, see [Coordinating across machines](/guide/shared-brain#coordinating-across-machines); `--retry-refused` asks again only for those |
+| `sync` | Pull missing events/artifacts from peer replicas (`--peer URL --token T`, or all peers in `peers.json`). An event that holds a secret, that cannot be read or whose id is taken is refused, see [Coordinating across machines](/guide/shared-brain#coordinating-across-machines); `--retry-refused` asks again only for those |
 
 All subcommands accept `--json` for scriptable output.
 

@@ -18,6 +18,7 @@ from mempalace.transport import (
     Transport,
     TransportError,
     get_transport,
+    http_request,
     load_peers,
 )
 
@@ -140,3 +141,79 @@ class TestCompatSurface:
             assert sync_all(ls, palace_path, transport=_EmptyTransport()) == []
         finally:
             ls.close()
+
+
+class TestWhatAnErrorSays:
+    """A peer writes the reason of an HTTP error and the target of a redirect, and what it was
+    asked for can be a text of its own too. None of that is repeated."""
+
+    MARK = "Zq7-of-the-peer"
+
+    @pytest.fixture
+    def answers(self):
+        """A server whose answer is the text that a test puts in ``answers.raw``."""
+        import socketserver
+        import threading
+        from types import SimpleNamespace
+
+        how = SimpleNamespace(raw=b"", asked=[])
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                how.asked.append(self.rfile.readline())
+                while self.rfile.readline().strip():
+                    pass
+                self.wfile.write(how.raw)
+
+        with socketserver.TCPServer(("127.0.0.1", 0), Handler) as server:
+            how.url = f"http://127.0.0.1:{server.server_address[1]}"
+            thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+            thread.start()
+            yield how
+            server.shutdown()
+            thread.join(timeout=5)
+
+    @pytest.mark.parametrize(
+        "raw, said",
+        [
+            ("HTTP/1.1 500 {0}\r\n\r\n", "HTTP Error 500: Internal Server Error"),
+            ("HTTP/1.1 404 {0}\r\n\r\n", "HTTP Error 404: Not Found"),
+            ("HTTP/1.1 599 {0}\r\n\r\n", "HTTP Error 599"),
+            ("HTTP/1.1 302 {0}\r\nLocation: http://{0}/\r\n\r\n", "302: Found, not followed"),
+            ("{0}\r\n\r\n", "BadStatusLine"),
+            ("HTTP/1.1 200 OK\r\n\r\n{0}", "not JSON"),
+            ("HTTP/1.1 200 OK\r\n\r\n\udcff{0}", "not JSON"),
+            pytest.param(
+                "HTTP/1.1 200 OK\r\n\r\n" + "[" * 300_000 + "]" * 300_000,
+                "not JSON",
+                id="nested too deep",
+            ),
+            ("HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\n{0}", "IncompleteRead"),
+            ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{0}", "IncompleteRead"),
+        ],
+    )
+    def test_it_repeats_nothing_of_the_peer(self, answers, raw, said):
+        answers.raw = raw.format(self.MARK).encode("utf-8", "surrogateescape")
+        with pytest.raises(TransportError) as failed:
+            http_request(answers.url, "", "/sync/ops", {"origin": self.MARK, "after": 3})
+        text = str(failed.value)
+        assert text.startswith(f"{answers.url}/sync/ops: ") and said in text
+        assert self.MARK not in text and self.MARK.encode() in answers.asked[0]
+        assert failed.value.unanswered is False
+
+    def test_a_peer_that_gives_no_answer(self, answers, monkeypatch):
+        with pytest.raises(TransportError) as failed:
+            http_request(answers.url, "", "/sync/ops")
+        assert "RemoteDisconnected" in str(failed.value) and failed.value.unanswered
+        with pytest.raises(TransportError, match="Connection refused") as failed:
+            http_request("http://127.0.0.1:1", "", "/sync/ops")
+        assert failed.value.unanswered and "Errno" not in str(failed.value)
+
+    def test_a_peer_that_lets_us_wait(self, monkeypatch):
+        import socket
+
+        monkeypatch.setenv("MEMPALACE_SYNC_HTTP_TIMEOUT", "0.2")
+        with socket.create_server(("127.0.0.1", 0)) as silent:
+            with pytest.raises(TransportError, match="TimeoutError") as failed:
+                http_request(f"http://127.0.0.1:{silent.getsockname()[1]}", "", "/sync/ops")
+        assert failed.value.unanswered

@@ -15,11 +15,10 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import ssl
 from contextlib import contextmanager
 from http.client import HTTPException
 from typing import Dict, Iterable, Mapping, Optional, Tuple
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 
 from . import _net, egress
 from .fsio import open_new_temp_file, replace_with_retry, unlink_quietly
@@ -99,7 +98,7 @@ def download(
         raise
     except OSError as exc:  # of the disk: those of the network have become a DownloadFailed
         raise DownloadFailed(
-            _in_plain_words(exc), "Check that the folder can be written and has room, and retry"
+            _net.in_plain_words(exc), "Check that the folder can be written and has room, and retry"
         ) from exc
     return None
 
@@ -142,7 +141,7 @@ def _fetch(repo: str, revision: str, name: str, sha256: Optional[str]) -> Option
     except egress.EgressRefused:
         raise
     except (OSError, HTTPException) as exc:
-        raise DownloadFailed(_in_plain_words(exc)) from None
+        raise DownloadFailed(_net.in_plain_words(exc)) from None
 
     target = os.path.join(snapshot_folder(repo, revision), *name.split("/"))
     # The library takes a file of that name there for one of a download that was killed, and its
@@ -176,7 +175,7 @@ def _receive(answer, f, name: str) -> str:
             try:
                 block = answer.read(_BLOCK)
             except (OSError, HTTPException) as exc:
-                raise DownloadFailed(_in_plain_words(exc)) from None
+                raise DownloadFailed(_net.in_plain_words(exc)) from None
             if not block:
                 break
             size += len(block)
@@ -193,19 +192,3 @@ def _receive(answer, f, name: str) -> str:
         except OSError:
             pass  # not every file system has it
     return found.hexdigest()
-
-
-def _in_plain_words(exc: BaseException) -> str:
-    """What went wrong, in words of this machine alone."""
-    reason = exc.reason if isinstance(exc, URLError) else exc
-    if isinstance(reason, str):
-        return reason  # of _net and of urllib
-    if through_proxy := re.match(r"Tunnel connection failed: (\d+)", str(reason)):
-        return f"the proxy answered {through_proxy[1]}"
-    said = type(reason).__name__
-    if isinstance(reason, ssl.SSLCertVerificationError):
-        # After the comma is the name of the host.
-        return f"{said}: {reason.verify_message.partition(',')[0]}"
-    if isinstance(reason, OSError) and reason.errno and reason.strerror:
-        return f"{said}: {reason.strerror}"
-    return said
