@@ -141,6 +141,13 @@ def _select(name: str) -> None:
         _add_ons.check("backend", name, _registry.get(name))
 
 
+def selected_class(name: str) -> Optional[Type[BaseBackend]]:
+    """What is registered under ``name``, before the network gate is asked about it: for the
+    notices, which say what the gate answers. To use one, call :func:`get_backend_class`."""
+    _load_declared(name)
+    return _registry.get(name)
+
+
 def available_backends() -> list[str]:
     """Return sorted list of all backend names, registered or declared by a package."""
     _discover_entry_points()

@@ -920,6 +920,7 @@ def tool_mine(
     mining — use ``mempalace_sync`` for that.
     """
     global _metadata_cache
+    from .. import egress_notices
     from ..daemon import LOCK_REFUSAL_ERROR_CLASS
     from ..palace import MineAlreadyRunning, MineFileErrors, MineValidationError
     from ..paths import home_as_tilde
@@ -1105,8 +1106,10 @@ def tool_mine(
             payload["output_truncated"] = True
             # The header said this, and the header is what was cut.
             redaction = off_notice()
-            if redaction and redaction not in payload["output"]:
-                payload["output"] = f"  Note:    {redaction}\n{payload['output']}"
+            network = egress_notices.line(_config.palace_path, egress_notices.MINE)
+            for said in (network, redaction and f"Note:    {redaction}"):
+                if said and said not in payload["output"]:
+                    payload["output"] = f"  {said}\n{payload['output']}"
         return payload
     finally:
         if not dry_run:

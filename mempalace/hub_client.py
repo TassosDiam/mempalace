@@ -294,6 +294,8 @@ class HubClient:
         self.palace_path = palace_path
         self.info = info
         self.base_url = server_registry.client_base_url(info)
+        # What the hub said when it last proved itself.
+        self.policy: server_registry.ServerPolicy | None = None
 
     @classmethod
     def discover(cls, palace_path: str | None, *, include_self: bool = False) -> HubClient | None:
@@ -362,7 +364,7 @@ class HubClient:
         conn = _net.connection_to(self.base_url, "work for the palace hub", timeout)
         try:
             try:
-                level = server_registry.prove_listener(
+                said = server_registry.prove_listener(
                     conn, key, "/healthz", headers=hub_request_headers()
                 )
             except server_registry.ListenerIdentityError as exc:
@@ -370,7 +372,8 @@ class HubClient:
                     f"the process answering at {self.base_url} did not prove it is this "
                     f"palace's hub ({exc}); sending it nothing"
                 ) from exc
-            egress.check_server(level, "the palace hub")
+            self.policy = said
+            egress.check_server(said.level, "the palace hub")
             return conn
         except BaseException:
             conn.close()

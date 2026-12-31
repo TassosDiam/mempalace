@@ -18,10 +18,14 @@ LISTENER_KEY = "test-listener-key-0123456789abcdef"
 
 
 def answer_healthz(
-    handler: BaseHTTPRequestHandler, key: str | None = LISTENER_KEY, level: str | None = None
+    handler: BaseHTTPRequestHandler,
+    key: str | None = LISTENER_KEY,
+    level: str | None = None,
+    guard: bool = False,
 ) -> bool:
     """Serve ``/healthz`` with the listener proof, and with the ``egress_policy`` ``level`` unless
-    the hub is of a version that has none. False for any other path.
+    the hub is of a version that has none. ``guard`` is whether it says that it has the audit
+    hook. False for any other path.
 
     The handler must speak HTTP/1.1 (``protocol_version``) so the connection
     stays open for the request the client sends next.
@@ -41,6 +45,8 @@ def answer_healthz(
         )
         if level is not None:
             handler.send_header(server_registry.EGRESS_POLICY_HEADER, level)
+        if guard:
+            handler.send_header(server_registry.EGRESS_GUARD_HEADER, "1")
     handler.end_headers()
     handler.wfile.write(body)
     return True
@@ -68,9 +74,11 @@ class ProvingHub:
         key: str | None = LISTENER_KEY,
         host: str = "127.0.0.1",
         level: str | None = None,
+        guard: bool = False,
     ):
         self.key = key
         self.level = level
+        self.guard = guard
         self.tokens: list = []
         self.bodies: list = []
         self.healthz_hits = 0
@@ -85,7 +93,7 @@ class ProvingHub:
 
             def do_GET(self):
                 outer.healthz_hits += 1
-                if not answer_healthz(self, outer.key, outer.level):
+                if not answer_healthz(self, outer.key, outer.level, outer.guard):
                     self.send_error(404)
 
             def do_POST(self):

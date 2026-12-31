@@ -14,11 +14,19 @@ class DaemonListener:
     ``proof_key`` it answers the proof challenge with that key, under
     ``context``. ``post_status`` is the status every POST gets; with
     ``drop_post`` a POST is read and the connection closed without a reply. ``level`` is the
-    ``egress_policy`` it says it has; one of an older version says none.
+    ``egress_policy`` it says it has; one of an older version says none. ``guard`` is whether it
+    says that it has the audit hook.
     """
 
     def __init__(
-        self, *, proof_key=None, context=None, post_status=200, drop_post=False, level=None
+        self,
+        *,
+        proof_key=None,
+        context=None,
+        post_status=200,
+        drop_post=False,
+        level=None,
+        guard=False,
     ):
         caught = self.caught = []
 
@@ -44,6 +52,8 @@ class DaemonListener:
                     self.send_header(server_registry.LISTENER_PROOF_HEADER, proof)
                     if level is not None:
                         self.send_header(server_registry.EGRESS_POLICY_HEADER, level)
+                    if guard:
+                        self.send_header(server_registry.EGRESS_GUARD_HEADER, "1")
                 self.end_headers()
                 self.wfile.write(body)
 

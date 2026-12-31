@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -324,6 +325,156 @@ def test_embeddinggemma_comes_from_the_disk_or_not_at_all(
     assert embedding._embeddinggemma_from_cache() == found
 
 
+# ── What is said before a download ───────────────────────────────────────
+
+
+def _downloads(caplog):
+    return [r.getMessage() for r in caplog.records if "Downloading" in r.getMessage()]
+
+
+def test_minilm_is_named_before_it_is_downloaded(settings, minilm, monkeypatch, caplog):  # noqa: F811
+    """With its size, where it comes from, and that no text goes there; once, for one model."""
+    from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
+
+    settings(egress_policy="ask")
+    embed, folder = minilm
+    (folder / "model.onnx").unlink()
+    said_before = []
+    monkeypatch.setattr(
+        ONNXMiniLM_L6_V2,
+        "_download_model_if_not_exists",
+        lambda self: said_before.append(_downloads(caplog)),
+    )
+    embed(["x"])
+    embed(["x"])
+    (line,) = _downloads(caplog)
+    assert said_before[0] == [line]
+    assert "minilm" in line and "80 MB" in line and "No text is sent." in line
+    assert line.count("https://") == 1
+    assert "from https://chroma-onnx-models.s3.amazonaws.com." in line
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_an_archive_that_is_here_is_no_download(settings, minilm, monkeypatch, caplog, whole):  # noqa: F811
+    """One that broke off is downloaded again."""
+    import hashlib
+
+    settings(egress_policy="ask")
+    embed, folder = minilm
+    (folder / "model.onnx").unlink()
+    archive = folder.parent / "onnx.tar.gz"
+    archive.write_bytes(b"model")
+    if whole:
+        monkeypatch.setattr(embedding, "_MINILM_SHA256", hashlib.sha256(b"model").hexdigest())
+    needed = embedding._minilm_download(folder.parent, "https://x")
+    assert (needed is None) is whole
+
+
+def test_a_model_that_is_on_the_disk_is_not_said_to_be_downloaded(
+    settings,  # noqa: F811
+    minilm,
+    hub_cache,
+    monkeypatch,
+    caplog,
+):
+    import huggingface_hub
+
+    class Loaded(Exception):
+        pass
+
+    def from_the_cache(*_args, **_options):
+        raise Loaded
+
+    settings(egress_policy="ask")
+    minilm[0](["x"])
+    for name in embedding._EMBEDDINGGEMMA_SHA256:
+        hub_cache(embedding._EMBEDDINGGEMMA_REPO, embedding._EMBEDDINGGEMMA_REVISION, name)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", from_the_cache)
+    with caplog.at_level("INFO"), pytest.raises(Loaded):
+        embedding.EmbeddinggemmaONNX()(["x"])
+    assert _downloads(caplog) == []
+
+
+@pytest.mark.parametrize("missing", range(3))
+@pytest.mark.parametrize("mirror", [None, "https://mirror.example.com/hub?key=x"])
+def test_embeddinggemma_is_named_before_it_is_downloaded(
+    settings,  # noqa: F811
+    hub_cache,
+    monkeypatch,
+    caplog,
+    missing,
+    mirror,
+):
+    import huggingface_hub
+    from huggingface_hub import constants
+
+    class Asked(Exception):
+        pass
+
+    def download(*_args, **_options):
+        raise Asked
+
+    settings(egress_policy="ask")
+    if mirror:
+        monkeypatch.setattr(constants, "ENDPOINT", mirror)
+    for number, name in enumerate(embedding._EMBEDDINGGEMMA_SHA256):
+        if number != missing:
+            hub_cache(embedding._EMBEDDINGGEMMA_REPO, embedding._EMBEDDINGGEMMA_REVISION, name)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    with pytest.raises(Asked):
+        embedding.EmbeddinggemmaONNX()(["x"])
+    (line,) = _downloads(caplog)
+    host = "https://mirror.example.com" if mirror else "https://huggingface.co"
+    assert "embeddinggemma " in line and "300 MB" in line and f"from {host}. No text" in line
+
+
+def test_nothing_is_said_when_the_library_is_offline(settings, hub_cache, monkeypatch):  # noqa: F811
+    """It downloads nothing then, and gives its own error."""
+    from huggingface_hub import constants
+
+    settings(egress_policy="ask")
+    assert embedding.download_needed("embeddinggemma").url == "https://huggingface.co"
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    assert embedding.download_needed("embeddinggemma") is None
+    assert embedding.download_needed("embeddinggemma2") is None
+
+
+def test_the_folder_and_the_archive_are_those_of_chromadb(settings, monkeypatch, tmp_path):  # noqa: F811
+    """They are written out here, for the status not to load chromadb."""
+    from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2 as theirs
+
+    asked = []
+    monkeypatch.setattr(embedding, "_minilm_download", lambda *args: asked.append(args))
+    embedding.download_needed("minilm")
+    ((folder, url),) = asked
+    assert folder.relative_to(folder.home()) == Path(".cache/chroma/onnx_models/all-MiniLM-L6-v2")
+    assert Path(theirs.DOWNLOAD_PATH).parts[-4:] == folder.parts[-4:]
+    assert url == theirs.MODEL_DOWNLOAD_URL
+    assert embedding._MINILM_SHA256 == theirs._MODEL_SHA256
+    assert (embedding._MINILM_ARCHIVE, "onnx") == (
+        theirs.ARCHIVE_FILENAME,
+        theirs.EXTRACTED_FOLDER_NAME,
+    )
+
+
+def test_a_fault_in_the_notice_does_not_stop_the_model(settings, minilm, monkeypatch, caplog):  # noqa: F811
+    from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
+
+    def broken(*_args):
+        raise RuntimeError("no such folder")
+
+    settings(egress_policy="ask")
+    embed, folder = minilm
+    (folder / "model.onnx").unlink()
+    monkeypatch.setattr(ONNXMiniLM_L6_V2, "_download_model_if_not_exists", lambda self: None)
+    monkeypatch.setattr(embedding, "_minilm_download", broken)
+    assert len(embed(["x"])) == 1 and _downloads(caplog) == []
+
+
+def test_openai_compat_has_nothing_to_download(settings):  # noqa: F811
+    assert embedding.download_needed("openai-compat") is None
+
+
 @pytest.fixture
 def sentence_transformers(monkeypatch):
     """Stands in for the library; gives what it was called with."""
@@ -338,6 +489,29 @@ def sentence_transformers(monkeypatch):
         sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=load)
     )
     return calls
+
+
+def test_embeddinggemma2_is_named_before_it_is_downloaded(
+    settings,  # noqa: F811
+    hub_cache,
+    sentence_transformers,
+    caplog,
+):
+    """In the revision that is asked for, and with no size, which is not known here."""
+    from mempalace.embeddinggemma2 import MODEL_ID
+
+    settings(egress_policy="ask")
+    revision = "a" * 40
+    made = EmbeddingGemma2EmbeddingFunction(device="cpu", revision=revision)
+    hub_cache(MODEL_ID, revision, "config.json")
+    made._load_model_for("cpu")
+    assert _downloads(caplog) == []
+    made.revision = "b" * 40
+    made._load_model_for("cpu")
+    (line,) = _downloads(caplog)
+    assert "embeddinggemma2 " in line and "()" not in line
+    assert "Downloading it from https://huggingface.co. No text" in line
+    assert len(sentence_transformers) == 2
 
 
 @pytest.mark.parametrize("level", _STRICT)

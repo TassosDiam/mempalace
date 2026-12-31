@@ -19,6 +19,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Optional
 
+from . import egress_notices
 from ._source_state import source_fingerprint
 from .backends import PalaceNotFoundError
 from .capture import (
@@ -1498,6 +1499,7 @@ def _mine_convos_impl(
         print("  Transcripts of subagents are the output of a tool, so they are left out. To store")
         print('  them, set "convo": {"keep_tool_output": ["Agent"]} in config.json')
     print_off_notice()
+    egress_notices.print_line(palace_path)
     print(f"{'-' * 55}\n")
 
     collection = _open_convo_collection(

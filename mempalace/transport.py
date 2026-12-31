@@ -144,6 +144,13 @@ def peer_token(peer: dict) -> str:
     return peer.get("token", "")
 
 
+def admit_peer(url: str, has_token: bool) -> None:
+    """Raise ``EgressRefused`` when the network settings do not let a request go to a peer."""
+    egress.admit(url, "a request to a peer")
+    if has_token:
+        egress.admit_credential(url, "the token of a peer")
+
+
 def http_request(base_url: str, token: str, path: str, params: dict = None) -> dict:
     """The HTTPS wire primitive: one bearer-authenticated GET, JSON back."""
     url = base_url.rstrip("/") + path
@@ -153,9 +160,7 @@ def http_request(base_url: str, token: str, path: str, params: dict = None) -> d
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     try:
-        egress.admit(url, "a request to a peer")
-        if token:
-            egress.admit_credential(url, "the token of a peer")
+        admit_peer(url, bool(token))
         # Never follows a redirect: the bearer token would travel with it.
         with _net.urlopen(request, timeout=_http_timeout_s()) as response:
             return json.loads(response.read().decode("utf-8"))

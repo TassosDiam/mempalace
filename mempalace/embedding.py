@@ -65,7 +65,8 @@ import os
 import re
 import shutil
 import threading
-from typing import Optional
+from pathlib import Path
+from typing import NamedTuple, Optional
 
 from . import _model_files, egress
 from ._freed_memory import paused_for
@@ -425,6 +426,80 @@ _MINILM_FILES = (
 )
 
 
+# Its archive, and the SHA-256 that chromadb wants of it.
+_MINILM_ARCHIVE = "onnx.tar.gz"
+_MINILM_SHA256 = "913d7300ceae3b2dbc2c50d1de4baacab4be7b9380491c27fab7418616a16ec3"
+_MINILM_URL = "https://chroma-onnx-models.s3.amazonaws.com/all-MiniLM-L6-v2/onnx.tar.gz"
+
+
+class Download(NamedTuple):
+    """The files of a model that are not on this machine yet, and where they would come from."""
+
+    size: str  # empty when it is not known
+    url: str
+
+
+def download_needed(model: str, revision: Optional[str] = None) -> Optional[Download]:
+    """The download that the first use of ``model`` starts, or None. Read from the disk alone, and
+    without chromadb, which takes long to load. ``revision`` is for ``embeddinggemma2``, which has
+    a setting for it."""
+    if model == "minilm":
+        folder = Path.home() / ".cache" / "chroma" / "onnx_models" / "all-MiniLM-L6-v2"
+        return _minilm_download(folder, _MINILM_URL)
+    if model == "embeddinggemma":
+        repo, revision = _EMBEDDINGGEMMA_REPO, _EMBEDDINGGEMMA_REVISION
+        names, size = tuple(_EMBEDDINGGEMMA_SHA256), "about 300 MB"
+    elif model == "embeddinggemma2":
+        from .config import MempalaceConfig
+        from .embeddinggemma2 import MODEL_ID as repo
+
+        revision = revision or MempalaceConfig().embeddinggemma2_revision
+        names, size = ("config.json",), ""
+    else:
+        return None
+    from huggingface_hub import constants, try_to_load_from_cache
+
+    found = (try_to_load_from_cache(repo, name, revision=revision) for name in names)
+    if constants.HF_HUB_OFFLINE or all(isinstance(path, str) for path in found):
+        return None
+    return Download(size, constants.ENDPOINT)
+
+
+def _minilm_download(folder, url: str) -> Optional[Download]:
+    if _minilm_is_in(os.path.join(folder, "onnx")):
+        return None
+    archive = os.path.join(folder, _MINILM_ARCHIVE)
+    if os.path.exists(archive) and not _model_files.first_wrong({archive: _MINILM_SHA256}):
+        return None  # chromadb only unpacks it; one that broke off is downloaded again
+    return Download("about 80 MB", url)
+
+
+def _minilm_is_in(folder) -> bool:
+    return all(os.path.exists(os.path.join(folder, name)) for name in _MINILM_FILES)
+
+
+def say_download(model: str, needed=download_needed) -> None:
+    """Tell the user of the download that the use of ``model`` starts now, once in a process.
+    A fault in finding out about it does not stop the use."""
+    try:
+        download = needed(model)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("cannot tell whether %s is on this machine: %r", model, exc)
+        return
+    if download is None or not first_time("embedding", "download", model):
+        return
+    from ._net import url_origin
+
+    size = f" ({download.size})" if download.size else ""
+    logger.warning(
+        "The embedding model %s is not on this machine yet. Downloading it%s from %s. "
+        "No text is sent.",
+        model,
+        size,
+        url_origin(download.url),
+    )
+
+
 def refuse_download(model: str, folder) -> None:
     """Raise :class:`EmbeddingRefused` where ``egress_policy`` does not allow a download."""
     try:
@@ -462,11 +537,14 @@ def _build_ef_class():
             return "default"
 
         def __call__(self, input):  # noqa: A002 — ChromaDB EF protocol; embed_query routes here
-            # Before upstream, which downloads what is missing without asking.
-            if egress.policy().level != egress.ASK:
-                folder = os.path.join(self.DOWNLOAD_PATH, self.EXTRACTED_FOLDER_NAME)
-                if not all(os.path.exists(os.path.join(folder, f)) for f in _MINILM_FILES):
-                    refuse_download("minilm", folder)
+            # Before upstream, which downloads what is missing without a word.
+            folder = os.path.join(self.DOWNLOAD_PATH, self.EXTRACTED_FOLDER_NAME)
+            if not _minilm_is_in(folder):
+                refuse_download("minilm", folder)
+                say_download(
+                    "minilm",
+                    lambda _model: _minilm_download(self.DOWNLOAD_PATH, self.MODEL_DOWNLOAD_URL),
+                )
             return super().__call__(as_text_batch(input))
 
         if hasattr(ONNXMiniLM_L6_V2, "_download_model_if_not_exists"):
@@ -949,11 +1027,7 @@ class EmbeddinggemmaONNX:
                 ) from e
 
             if egress.policy().level == egress.ASK:
-                logger.info(
-                    "Downloading %s/%s (cached after first run)…",
-                    _EMBEDDINGGEMMA_REPO,
-                    _EMBEDDINGGEMMA_ONNX,
-                )
+                say_download("embeddinggemma")
                 # token=False: the repo is public, and without it the library sends
                 # the user's stored Hugging Face token with each request.
                 model_path = hf_hub_download(

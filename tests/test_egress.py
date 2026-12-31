@@ -24,7 +24,10 @@ def settings(tmp_path, monkeypatch):
     path = folder / "config.json"
 
     def write(content=None, **values):
-        path.write_text(json.dumps(values) if content is None else content, encoding="utf-8")
+        # At once, as a server that runs may read it meanwhile, and half a file is "deny".
+        new = folder / "new.json"
+        new.write_text(json.dumps(values) if content is None else content, encoding="utf-8")
+        os.replace(new, path)
         return path
 
     write.path = path

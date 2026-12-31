@@ -72,6 +72,7 @@ from typing import Optional, Union
 # Module-level imports from .miner so tests can patch them via
 # mempalace.format_miner.<name>. Lazy imports inside functions would not
 # expose these as attributes of this module, breaking the test seams.
+from . import egress_notices
 from .config import MempalaceConfig, normalize_wing_name
 from .fsio import decode_source
 from .ids import ID_RECIPE, make_drawer_id_from_chunk
@@ -913,6 +914,7 @@ def _mine_formats_impl(
         if dry_run:
             print("  DRY RUN -- nothing will be filed")
         print_off_notice()
+        egress_notices.print_line(palace_path)
         print(f"{'-' * 55}\n")
 
         collection = get_collection(palace_path) if not dry_run else None

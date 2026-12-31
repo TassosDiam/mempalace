@@ -17,7 +17,13 @@ from typing import Any, Optional
 
 from . import egress
 from ._freed_memory import paused_for
-from .embedding import EmbeddingRefused, as_text_batch, refuse_download
+from .embedding import (
+    EmbeddingRefused,
+    as_text_batch,
+    download_needed,
+    refuse_download,
+    say_download,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -368,6 +374,8 @@ class EmbeddingGemma2EmbeddingFunction:
         only_from_disk = egress.policy().level != egress.ASK
         if only_from_disk:
             self._refuse_unless_on_disk()
+        else:
+            say_download("embeddinggemma2", lambda model: download_needed(model, self.revision))
         model = SentenceTransformer(
             MODEL_ID,
             device=device,

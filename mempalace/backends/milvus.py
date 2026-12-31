@@ -18,7 +18,7 @@ import threading
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any, Optional
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from .. import egress
 from ..config import (
@@ -48,6 +48,7 @@ from .base import (
     PalaceNotFoundError,
     PalaceRef,
     QueryResult,
+    ServersInUse,
     UnsupportedFilterError,
     _IncludeSpec,
     admit,
@@ -93,6 +94,25 @@ def milvus_uri_is_server(uri: Optional[str]) -> bool:
 _NO_PROXY = {"grpc.enable_http_proxy": 0}
 
 
+def serves_a_file() -> bool:
+    """Whether the settings name a file, which Milvus Lite serves on a port of this machine."""
+    uri = _MilvusConfig.from_options().uri
+    return not milvus_uri_is_server(uri) and not (uri or "").startswith("unix:")
+
+
+def _server(uri: str) -> tuple[SplitResult, str, int, str]:
+    """The parts of ``uri``, its host and port, and the URL that the gate judges."""
+    parts = urlsplit(uri)
+    try:
+        # The ports of pymilvus; an address that cannot be read is left for the gate to refuse.
+        port = parts.port or (443 if parts.scheme == "https" else 19530)
+        host = parts.hostname or ""
+    except ValueError:
+        port, host = 0, ""
+    written = f"[{host}]" if ":" in host else host
+    return parts, host, port, f"{parts.scheme}://{written}:{port}" if host else uri
+
+
 def _admitted(
     uri: str, token: Optional[str] = None
 ) -> tuple[Optional[egress.Destination], list[dict]]:
@@ -111,15 +131,7 @@ def _admitted(
             egress.refuse_outside_ask(
                 "a Milvus global cluster", "pymilvus asks it for other servers to connect to."
             )
-    parts = urlsplit(uri)
-    try:
-        # The ports of pymilvus; an address that cannot be read is left for the gate to refuse.
-        port = parts.port or (443 if parts.scheme == "https" else 19530)
-        host = parts.hostname or ""
-    except ValueError:
-        port, host = 0, ""
-    written = f"[{host}]" if ":" in host else host
-    server = f"{parts.scheme}://{written}:{port}" if host else uri
+    parts, host, port, server = _server(uri)
     # pymilvus sends a login in the URI, or the token, as a header.
     to = admit(server, "milvus", key=bool(token) or "@" in parts.netloc)
     if global_cluster:
@@ -913,6 +925,17 @@ class MilvusBackend(RemoteMarkerMixin, BaseBackend):
             "server_mode",
         }
     )
+
+    @classmethod
+    def _servers_in_use(cls) -> ServersInUse:
+        from ..config import MempalaceConfig
+
+        config = _MilvusConfig.from_options()
+        if not milvus_uri_is_server(config.uri):
+            return ServersInUse()
+        setting = MempalaceConfig().where_set("MEMPALACE_MILVUS_URI", "milvus_uri")
+        servers = ((_server(config.uri)[3], setting),)
+        return ServersInUse(servers, lambda: _admitted(config.uri, config.token))
 
     def __init__(self):
         # Each with the network settings that it was allowed by.

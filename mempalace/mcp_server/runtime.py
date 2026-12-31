@@ -11,10 +11,18 @@ def _startup_preflight() -> None:
     re-check on demand, so an exception here only loses the early warning.
     """
     try:
+        _log_connections()
         _ensure_sqlite_integrity_status()
         _refresh_vector_disabled_flag()
     except Exception:
         logger.exception("startup preflight failed")
+
+
+def _log_connections() -> None:
+    """Say in the log which other machines this server connects to, if any."""
+    from ..egress_notices import log_line
+
+    log_line(_config.palace_path, logger)
 
 
 def _drop_broken_stdout() -> None:
@@ -328,6 +336,7 @@ def _run_http_loop() -> None:
         # filesystem-only probe before binding, but never make the listener wait on
         # optional embedder/HNSW warmup. Operators and tests should see /healthz as
         # soon as the process is alive.
+        _log_connections()
         _refresh_vector_disabled_flag()
         _start_idle_exit_watchdog()
         _start_write_stall_watchdog()

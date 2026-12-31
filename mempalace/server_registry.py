@@ -33,6 +33,7 @@ import os
 import re
 import secrets
 from pathlib import Path
+from typing import NamedTuple
 
 from mempalace import paths
 from mempalace._proc import pid_alive as _pid_alive
@@ -58,6 +59,8 @@ LISTENER_PROOF_HEADER = "X-MemPalace-Hub-Proof"
 # Beside the proof, the ``egress_policy`` that holds in the server now. It is asked for and not
 # read from the record, because the server reads config.json again when it changes.
 EGRESS_POLICY_HEADER = "X-MemPalace-Egress-Policy"
+# ``1`` when the server also has the audit hook of :func:`mempalace.egress.install_guard`.
+EGRESS_GUARD_HEADER = "X-MemPalace-Egress-Guard"
 _LISTENER_PROOF_CONTEXT = b"mempalace-hub-listener-proof-v1"
 # The palace daemon proves itself the same way under its own context, so a
 # proof from one service never stands in for the other.
@@ -146,6 +149,13 @@ def _socket_host(host) -> str:
     return str(mapped or address)
 
 
+class ServerPolicy(NamedTuple):
+    """What a server that proved itself says about its network settings."""
+
+    level: str | None  # its ``egress_policy``; None from a version that has none
+    guarded: bool
+
+
 class ListenerIdentityError(ConnectionError):
     """The listener did not prove it holds the key its record names.
 
@@ -175,7 +185,7 @@ def listener_proof(
 
 def prove_listener(
     conn, key: str, path: str, *, headers=None, context: bytes = _LISTENER_PROOF_CONTEXT
-) -> str | None:
+) -> ServerPolicy:
     """Make the listener on ``conn`` prove it holds ``key``, keeping the connection.
 
     Sends ``GET <path>?nonce=<fresh nonce>`` on the ``http.client`` connection
@@ -184,7 +194,7 @@ def prove_listener(
     caller's next request goes to the very listener that proved itself. Raises
     :class:`ListenerIdentityError` otherwise; closing ``conn`` is the caller's.
 
-    Returns the ``egress_policy`` of the server, None from a version that has none.
+    Returns what the server says about its ``egress_policy``.
     """
     nonce = secrets.token_urlsafe(24)
     conn.request("GET", f"{path}?nonce={nonce}", headers=dict(headers or {}))
@@ -208,14 +218,17 @@ def prove_listener(
     # Never reconnect behind the caller's back: a new connection would be an
     # unverified one.
     conn.auto_open = 0
-    return response.getheader(EGRESS_POLICY_HEADER)
+    return ServerPolicy(
+        response.getheader(EGRESS_POLICY_HEADER), response.getheader(EGRESS_GUARD_HEADER) == "1"
+    )
 
 
 def proof_headers(proof: str) -> dict:
     """What a server answers a client that asked for its proof."""
-    from .egress import policy
+    from .egress import guarded, policy
 
-    return {LISTENER_PROOF_HEADER: proof, EGRESS_POLICY_HEADER: policy().level}
+    headers = {LISTENER_PROOF_HEADER: proof, EGRESS_POLICY_HEADER: policy().level}
+    return {**headers, EGRESS_GUARD_HEADER: "1"} if guarded() else headers
 
 
 def write_serverinfo(

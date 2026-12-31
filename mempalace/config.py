@@ -23,7 +23,7 @@ from ._env import env_flag, env_float, env_int, env_str, parse_bool, parse_numbe
 from ._once import first_time
 from .capture import ALL, MESSAGES, Capture
 from .exclusion import ExcludedProjects, ExcludeProjectsInvalid
-from .secret_env import read_secret_env
+from .secret_env import read_secret_env, secret_file_env
 from .write_routing import (
     ResolvedWriteRoutingPolicy,
     RoutingPolicyCandidate,
@@ -992,6 +992,14 @@ class MempalaceConfig:
             return normalize_milvus_consistency_level(env_val)
         value = self._file_config.get("milvus_consistency_level")
         return normalize_milvus_consistency_level(value)
+
+    def where_set(self, variable: str, key: str) -> str:
+        """What sets ``key``, for a notice: its variable, the file that one names, or
+        ``config.json``."""
+        for name in (variable, secret_file_env(variable)):
+            if os.environ.get(name, "").strip():
+                return name
+        return f"{key} in config.json" if self._file_config.get(key) else "default"
 
     @property
     def pgvector_dsn(self):

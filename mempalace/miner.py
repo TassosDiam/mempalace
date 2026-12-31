@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from . import paths
+from . import egress_notices, paths
 from ._env import env_str, parse_number
 from .capture import (
     TRANSCRIPT_EXTENSIONS,
@@ -2605,6 +2605,7 @@ def _mine_impl(
     if include_ignored:
         print(f"  Include: {', '.join(sorted(normalize_include_paths(include_ignored)))}")
     print_off_notice()
+    egress_notices.print_line(palace_path)
     print(f"{'-' * 55}\n")
 
     if not dry_run:

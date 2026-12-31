@@ -74,6 +74,7 @@ from .base import (
     PalaceNotFoundError,
     PalaceRef,
     QueryResult,
+    ServersInUse,
     UnsupportedCapabilityError,
     UnsupportedFilterError,
     _IncludeSpec,
@@ -1522,6 +1523,19 @@ class PgVectorBackend(RemoteMarkerMixin, BaseBackend):
             "server_mode",
         }
     )
+
+    @classmethod
+    def _servers_in_use(cls) -> ServersInUse:
+        from ..config import MempalaceConfig
+
+        try:
+            import psycopg
+        except ImportError:
+            return ServersInUse()  # nothing can open a connection then
+        dsn = psycopg.conninfo.conninfo_to_dict(_PgVectorConfig.from_options().dsn)
+        setting = MempalaceConfig().where_set("MEMPALACE_PGVECTOR_DSN", "pgvector_dsn")
+        return ServersInUse(_libpq.servers(dsn, setting), lambda: _libpq.target(dsn))
+
     # "compact" is omitted: Postgres autovacuum reclaims space automatically,
     # so a manual VACUUM kind would be redundant. "reindex" builds the optional
     # HNSW index — an opt-in scale lever, NOT on by default, because it makes

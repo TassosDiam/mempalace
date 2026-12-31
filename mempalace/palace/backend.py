@@ -23,6 +23,18 @@ def _env_backend_value() -> Optional[str]:
     return value.strip().lower() if value else None
 
 
+def selected_backend_name(palace_path: str, explicit: Optional[str] = None) -> str:
+    """The first half of :func:`resolve_backend_name`: the name, whether it can be used or not."""
+    explicit = explicit or os.environ.get(_EXPLICIT_BACKEND_ENV)
+    return resolve_backend_for_palace(
+        explicit=explicit.strip().lower() if explicit else None,
+        config_value=_config_backend_value(palace_path),
+        env_value=_env_backend_value(),
+        palace_path=palace_path,
+        default="chroma",
+    )
+
+
 def resolve_backend_name(palace_path: str, explicit: Optional[str] = None) -> str:
     """Resolve and validate the selected backend for ``palace_path``.
 
@@ -38,14 +50,7 @@ def resolve_backend_name(palace_path: str, explicit: Optional[str] = None) -> st
     ``BackendMismatchError`` so normal write paths cannot silently mix storage
     formats in one palace directory.
     """
-    explicit = explicit or os.environ.get(_EXPLICIT_BACKEND_ENV)
-    selected = resolve_backend_for_palace(
-        explicit=explicit.strip().lower() if explicit else None,
-        config_value=_config_backend_value(palace_path),
-        env_value=_env_backend_value(),
-        palace_path=palace_path,
-        default="chroma",
-    )
+    selected = selected_backend_name(palace_path, explicit)
     get_backend_class(selected)
     detected_backends = detect_backends_for_path(palace_path)
     if len(detected_backends) > 1:

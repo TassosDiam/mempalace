@@ -18,6 +18,7 @@ from .version import __version__
 
 _POLICY_FILE = "updates.json"
 _CACHE_FILE = "updates-cache.json"
+_RELEASES_URL = "https://pypi.org/pypi/mempalace/json"
 _STABLE_VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 _CHECK_LOCK = threading.Lock()
 _INSTALL_ACTIONS = {
@@ -79,12 +80,21 @@ def configure_updates(
     return policy
 
 
+def checks_at() -> str | None:
+    """Where the check that the user turned on asks, for the notices; None while it is off."""
+    return _RELEASES_URL if _read_json(_POLICY_FILE).get("enabled") else None
+
+
+def admit_check() -> None:
+    """Raise ``EgressRefused`` when the network settings do not allow the check."""
+    egress.admit(_RELEASES_URL, "the check for a new version")
+
+
 def fetch_latest_stable() -> str:
     """Return the latest stable version advertised by the official PyPI project."""
-    url = "https://pypi.org/pypi/mempalace/json"
-    egress.admit(url, "the check for a new version")
+    admit_check()
     request = Request(
-        url,
+        _RELEASES_URL,
         headers={"Accept": "application/json", "User-Agent": "mempalace-update-check"},
     )
     with urlopen(request, timeout=2.0) as response:  # noqa: S310 -- fixed HTTPS origin

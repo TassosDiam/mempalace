@@ -692,12 +692,14 @@ def _decorate_mcp_tool_result(tool_name: str, result):
     """Attach MCP transport-only diagnostics outside handle_request complexity."""
 
     if tool_name == "mempalace_status" and isinstance(result, dict):
+        from ..egress_notices import for_an_agent
         from ..redact_gates import off_notice, output_off_notice
         from ..update_awareness import cached_update_status, schedule_update_check
 
         redaction = " ".join(filter(None, (off_notice(), output_off_notice())))
         if redaction:
             result["redaction"] = redaction
+        result.setdefault("network", for_an_agent(_config.palace_path))
         result.setdefault("sqlite_integrity", _sqlite_integrity_payload())
         result.setdefault("library_versions", _stale_library_payload())
         result.setdefault("updates", {"server": cached_update_status()})

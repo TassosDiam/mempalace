@@ -16,7 +16,17 @@ conformance suite land in follow-up PRs.
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import ClassVar, Iterable, Optional, Protocol, runtime_checkable
+from typing import (
+    Any,
+    Callable,
+    ClassVar,
+    Iterable,
+    NamedTuple,
+    Optional,
+    Protocol,
+    Tuple,
+    runtime_checkable,
+)
 
 from .. import egress
 from ..timeutil import recency_key
@@ -60,6 +70,13 @@ def admit(
         if key:
             egress.admit_credential(url, f"the key of backend {backend}")
         return to
+
+
+class ServersInUse(NamedTuple):
+    """Where a backend of this package connects, as it is configured now, for the notices."""
+
+    servers: Tuple[Tuple[str, str], ...] = ()  # the URL of each, and the setting that names it
+    gate: Callable[[], Any] = lambda: None  # what the backend itself asks before it connects
 
 
 class PalaceNotFoundError(BackendError, FileNotFoundError):
@@ -982,6 +999,12 @@ class BaseBackend(ABC):
         read the configuration.
         """
         return None
+
+    @classmethod
+    def _servers_in_use(cls) -> ServersInUse:
+        """Only asked of the backends of this package. Those of others have
+        :meth:`egress_targets`, which the network gate asks too."""
+        return ServersInUse()
 
     def require_namespace_support(self, palace: PalaceRef) -> None:
         """Raise if ``palace.namespace`` is set but this backend does not isolate by it.

@@ -267,13 +267,18 @@ def cmd_export(args):
 
 
 def cmd_status(args):
-    from .. import _freed_memory, egress
+    from .. import _freed_memory
+    from ..egress import Refused
     from ..knowledge_graph import knowledge_graph_notice
     from ..miner import status
     from ..redact_gates import off_notice, output_off_notice, problem_notice
 
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
-    status(palace_path=palace_path)
+    try:
+        status(palace_path=palace_path)
+    except Refused:
+        _print_network(palace_path)  # the user looks here for the reason
+        raise
     notice = knowledge_graph_notice(palace_path, explicit=bool(args.palace))
     if notice:
         print(f"\n  Note: {notice}")
@@ -284,9 +289,21 @@ def cmd_status(args):
         from ..privacy_check import last_scan
 
         print(f"\n  {last_scan.line(palace_path)}")
-    print(f"\n  {egress.status_line()}")
+    _print_network(palace_path)
     print(f"\n  {_freed_memory.status_line()}")
     _print_what_is_left_out(MempalaceConfig())
+
+
+def _print_network(palace_path: str) -> None:
+    """The network settings and where they lead, and which copy of MemPalace keeps them."""
+    from .. import _other_copies, egress_notices
+
+    print()
+    for line in egress_notices.status_lines(palace_path):
+        print(f"  {line}")
+    print()
+    for line in _other_copies.lines(agent=_run_by_an_agent()):
+        print(f"  {line}")
 
 
 def _print_what_is_left_out(config) -> None:

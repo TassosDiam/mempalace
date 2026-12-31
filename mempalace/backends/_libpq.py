@@ -32,27 +32,14 @@ def target(dsn: Dict[str, str]) -> Target:
     Raises ``BackendRefused`` when the network settings do not allow one of the addresses. They
     are written as lists, for libpq to try in turn, so ``target_session_attrs`` and the like
     work as before. An external name is left to it, which only "ask" allows."""
-    if "service" in dsn or "PGSERVICE" in os.environ:
-        raise BackendError(
-            "the pgvector connection names a Postgres service (PGSERVICE, or service= in the DSN), "
-            "and its file can lead to another server: write host and port in the DSN instead"
-        )
+    found = _servers(dsn)
+    urls = [server for *_, server in found if server]
+    destinations = egress.ask_about_each(urls, lambda server: _admitted(server, dsn))
     tried: List[Tuple[str, str, str]] = []
-    destinations = []
-    for host, address, port in _servers(dsn):
-        if not address and _is_socket(host):
-            tried.append((host, "", port))
-            continue
-        written = address or host
-        if re.search(r"[\s/?#@\\\[\]]", written):
-            raise BackendError("a host of the pgvector connection cannot be read")
-        written = f"[{written}]" if ":" in written else written
-        server = f"postgresql://{written}:{port}"
-        to = admit(server, "pgvector", tls=True)
-        if to.where != egress.THIS_MACHINE:
-            _password_is_for(server, dsn)
-        destinations.append(to)
-        tried += [(host, one, port) for one in to.addresses or (address,)]
+    judged = iter(destinations)
+    for host, address, port, server in found:
+        addresses = (next(judged).addresses or (address,)) if server else ("",)
+        tried += [(host, one, port) for one in addresses]
     hosts, addresses, ports = (",".join(column) for column in zip(*tried))
     params = {**dsn, "host": hosts, "hostaddr": addresses, "port": ports}
     if egress.policy().level != egress.ASK:
@@ -60,6 +47,28 @@ def target(dsn: Dict[str, str]) -> Target:
     if any(to.where != egress.THIS_MACHINE for to in destinations):
         params["sslmode"] = _encrypted(dsn)
     return Target(params, tuple(destinations))
+
+
+def _admitted(server: str, dsn: Dict[str, str]) -> egress.Destination:
+    to = admit(server, "pgvector", tls=True)
+    if to.where != egress.THIS_MACHINE:
+        _password_is_for(server, dsn)
+    return to
+
+
+def servers(dsn: Dict[str, str], setting: str) -> Tuple[Tuple[str, str], ...]:
+    """The URL of each server that ``dsn`` leads to, with what names it: ``setting``, where the
+    DSN itself comes from, or a variable of libpq. For the notices; :func:`target` judges them."""
+    return tuple(
+        (server, _named_by(dsn, bool(address), setting))
+        for _host, address, _port, server in _servers(dsn)
+        if server
+    )
+
+
+def _named_by(dsn: Dict[str, str], by_address: bool, setting: str) -> str:
+    name, variable = ("hostaddr", "PGHOSTADDR") if by_address else ("host", "PGHOST")
+    return setting if name in dsn else variable
 
 
 def _password_is_for(server: str, dsn: Dict[str, str]) -> None:
@@ -81,8 +90,14 @@ def _setting(dsn: Dict[str, str], name: str, variable: str) -> str:
     return dsn[name] if name in dsn else os.environ.get(variable, "")
 
 
-def _servers(dsn: Dict[str, str]) -> List[Tuple[str, str, str]]:
-    """Host, address and port of each server, matched as libpq does."""
+def _servers(dsn: Dict[str, str]) -> List[Tuple[str, str, str, str]]:
+    """Host, address and port of each server, matched as libpq does, and its URL; for a UNIX
+    socket that is empty."""
+    if "service" in dsn or "PGSERVICE" in os.environ:
+        raise BackendError(
+            "the pgvector connection names a Postgres service (PGSERVICE, or service= in the DSN), "
+            "and its file can lead to another server: write host and port in the DSN instead"
+        )
     hosts, addresses, ports = (
         value.split(",") if value else []
         for value in (
@@ -100,7 +115,18 @@ def _servers(dsn: Dict[str, str]) -> List[Tuple[str, str, str]]:
             "the pgvector connection cannot be read: it has another number of host, hostaddr "
             "and port values"
         )
-    return [(host, address, port or "5432") for host, address, port in zip(hosts, addresses, ports)]
+    matched = zip(hosts, addresses, (port or "5432" for port in ports))
+    return [(host, address, port, _url(host, address, port)) for host, address, port in matched]
+
+
+def _url(host: str, address: str, port: str) -> str:
+    if not address and _is_socket(host):
+        return ""
+    written = address or host
+    if re.search(r"[\s/?#@\\\[\]]", written):
+        raise BackendError("a host of the pgvector connection cannot be read")
+    written = f"[{written}]" if ":" in written else written
+    return f"postgresql://{written}:{port}"
 
 
 def _is_socket(host: str) -> bool:

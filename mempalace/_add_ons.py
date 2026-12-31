@@ -20,12 +20,17 @@ def is_own(entry_point) -> bool:
     return _of_this_package(entry_point.value.partition(":")[0])
 
 
+def is_own_class(cls: type) -> bool:
+    """Whether ``cls`` is of this package."""
+    return _of_this_package(cls.__module__)
+
+
 def check(kind: str, name: str, cls: Optional[type]) -> None:
     """Raise ``EgressRefused`` when the network settings do not allow the ``kind`` (``backend`` or
     ``source adapter``) that is called ``name``.
 
     ``cls`` is what is registered under the name; ``None``, for nothing, is for the caller."""
-    if cls is None or _of_this_package(cls.__module__):
+    if cls is None or is_own_class(cls):
         return
     entry = f"{kind.partition(' ')[0]}:{name}"
     if egress.policy().level == egress.ASK and egress.add_on_listed(entry):
@@ -37,9 +42,10 @@ def check(kind: str, name: str, cls: Optional[type]) -> None:
         raise egress.EgressRefused(
             f"{what} (only the user can allow it)", f"{silent} {egress.to_allow(entry)}"
         )
-    for url in targets:
-        # The package looks the name up itself.
-        egress.admit_content(url, f"{what}, connecting", pinned=False)
+    # The package looks a name up itself.
+    egress.ask_about_each(
+        targets, lambda url: egress.admit_content(url, f"{what}, connecting", pinned=False)
+    )
 
 
 def _of_this_package(module: str) -> bool:

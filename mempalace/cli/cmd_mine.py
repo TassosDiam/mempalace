@@ -370,6 +370,7 @@ def mine_source_adapter(
     """
     import logging
 
+    from .. import egress_notices
     from ..knowledge_graph import KnowledgeGraph
     from ..media import MediaAsset, MediaAssetError, MediaAssetSetupError, store_media_asset
     from ..palace import get_collection, mine_palace_lock
@@ -428,6 +429,7 @@ def mine_source_adapter(
                 adapter_version=adapter.adapter_version,
             )
             print_off_notice()
+            egress_notices.print_line(palace_path)
             drawers_written = 0
             media_failures = 0
             media_seen = 0

@@ -31,8 +31,8 @@ def hub(monkeypatch, tmp_path):
     """Starts a hub with a level and registers it for every palace."""
     started = []
 
-    def start(level, **info):
-        fake = ProvingHub(level=level)
+    def start(level, guard=False, **info):
+        fake = ProvingHub(level=level, guard=guard)
         started.append(fake)
         record = fake.info(pid=1, **info)
         monkeypatch.setattr(server_registry, "read_live_serverinfo", lambda _palace: record)
@@ -90,7 +90,7 @@ def test_a_running_hub_says_the_level_that_holds_now(settings, tokenless_http_hu
         for level in ("local-only", "ask", "deny"):
             settings(egress_policy=level)
             conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
-            assert server_registry.prove_listener(conn, LISTENER_KEY, "/healthz") == level
+            assert server_registry.prove_listener(conn, LISTENER_KEY, "/healthz").level == level
             conn.close()
     finally:
         httpd.shutdown()
@@ -226,8 +226,8 @@ def running(monkeypatch, tmp_path):
     palace = daemon.canonical_palace_path(str(tmp_path / "palace"))
     started = []
 
-    def start(level):
-        fake = DaemonListener(proof_key=LISTENER_KEY, level=level)
+    def start(level, guard=False):
+        fake = DaemonListener(proof_key=LISTENER_KEY, level=level, guard=guard)
         started.append(fake)
         daemon.ensure_token(palace)
         endpoint = {"host": "127.0.0.1", "port": fake.port, "listener_key": LISTENER_KEY}
@@ -279,7 +279,7 @@ def test_a_running_daemon_says_the_level_that_holds_now(settings, monkeypatch, t
             said = server_registry.prove_listener(
                 conn, client.listener_key, "/proof", context=context
             )
-            assert said == level
+            assert said.level == level
             conn.close()
     finally:
         _stop_server(client, thread, holders)

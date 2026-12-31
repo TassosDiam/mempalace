@@ -37,6 +37,8 @@ At every level a key or token goes to another machine only encrypted, unless an 
 names it (:func:`admit_credential`).
 
 Both are read again when the file changes. Keep this module light: hooks import it.
+
+What the user is told about this is in :mod:`mempalace.egress_notices`.
 """
 
 from __future__ import annotations
@@ -49,7 +51,8 @@ import socket
 import sys
 import threading
 import time
-from typing import Any, List, NamedTuple, Optional, Tuple
+from contextlib import contextmanager
+from typing import Any, Callable, Iterable, List, NamedTuple, Optional, Tuple
 from urllib.parse import urlsplit
 
 from ._env import env_str
@@ -156,6 +159,14 @@ def status_line() -> str:
     """The level and where it came from, for ``mempalace status``."""
     level, source = policy()
     return f'Network: egress_policy "{level}" ({source}).'
+
+
+def set_by() -> str:
+    """What set the level, without its path or value, for the answer of a tool."""
+    source = policy().source
+    if source.startswith((POLICY_ENV, f"unknown {POLICY_ENV}")):
+        return POLICY_ENV
+    return "default" if source.startswith("default, ") else "config.json"
 
 
 # ── egress_hosts ─────────────────────────────────────────────────────────
@@ -322,7 +333,8 @@ _WEB = ("http", "https")
 _PORTS = {"http": 80, "https": 443, "postgresql": 5432, "tcp": 19530}
 
 
-_this_thread = threading.local()  # ``looks_up`` while the gate itself asks the resolver
+# ``looks_up`` while the gate itself asks the resolver, ``asks_nobody`` while it may not.
+_this_thread = threading.local()
 _names: dict = {}  # the verdict on each name that was judged inside the network
 _moved: set = set()  # those of them that did not answer at their addresses
 _outside: dict = {}  # the verdict on each listed name that is external, and until when it holds
@@ -377,6 +389,36 @@ def judge(url: Optional[str]) -> Destination:
     return _judge_name(host, short)
 
 
+class NotLookedUp(Exception):
+    """Only the resolver could tell where a name leads, and :func:`without_lookups` holds."""
+
+
+@contextmanager
+def without_lookups():
+    """Within it the gate answers this thread as always, but asks no resolver: it raises
+    :class:`NotLookedUp` instead. For a notice, which must cost no request to the network."""
+    before = getattr(_this_thread, "asks_nobody", False)
+    _this_thread.asks_nobody = True
+    try:
+        yield
+    finally:
+        _this_thread.asks_nobody = before
+
+
+def ask_about_each(servers: Iterable[str], ask: Callable[[str], Any]) -> list:
+    """What ``ask`` answers about each of ``servers``, for something that uses them all. A name
+    that :func:`without_lookups` leaves open hides no refusal of another: it is raised last."""
+    answers, left_open = [], None
+    for server in servers:
+        try:
+            answers.append(ask(server))
+        except NotLookedUp as exc:
+            left_open = exc
+    if left_open is not None:
+        raise left_open
+    return answers
+
+
 def _judge_name(host: str, short: bool) -> Destination:
     with _lock:
         known = _names.get(host)
@@ -385,6 +427,8 @@ def _judge_name(host: str, short: bool) -> Destination:
         until, outside = _outside.get(host, (0.0, None))
         if known is None and time.monotonic() < until:
             return outside
+    if getattr(_this_thread, "asks_nobody", False):
+        raise NotLookedUp(host)
     found = _look_up(host)
     inside = tuple(address for address in found if _where(address) != EXTERNAL)
     if inside and (short or len(inside) == len(found)):
@@ -785,6 +829,11 @@ def install_guard() -> None:
     if not _guarded:
         _guarded = True
         sys.addaudithook(_guard)
+
+
+def guarded() -> bool:
+    """Whether this process has the audit hook. One that started in ``ask`` has none."""
+    return _guarded
 
 
 def environment_of_the_user() -> dict:

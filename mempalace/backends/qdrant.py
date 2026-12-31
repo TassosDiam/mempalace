@@ -48,6 +48,7 @@ from .base import (
     PalaceNotFoundError,
     PalaceRef,
     QueryResult,
+    ServersInUse,
     UnsupportedCapabilityError,
     _IncludeSpec,
     admit,
@@ -1289,6 +1290,14 @@ class QdrantBackend(RemoteMarkerMixin, BaseBackend):
             "server_mode",
         }
     )
+
+    @classmethod
+    def _servers_in_use(cls) -> ServersInUse:
+        from ..config import MempalaceConfig
+
+        config = _QdrantConfig.from_options()
+        setting = MempalaceConfig().where_set("MEMPALACE_QDRANT_URL", "qdrant_url")
+        return ServersInUse(((config.url, setting),), lambda: _admit(config))
 
     def __init__(self):
         self._clients: dict[_QdrantConfig, _QdrantRESTClient] = {}

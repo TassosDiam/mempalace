@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from . import egress, paths, server_registry
+from . import egress, egress_notices, paths, server_registry
 from ._env import env_float, env_int
 from ._net import bind_without_reverse_dns, connection_to
 from ._proc import (
@@ -1189,6 +1189,7 @@ def run_server(palace_path: str, *, backend: str | None = None, port: int = 0) -
                 os.getpid(),
                 palace_path,
             )
+            egress_notices.log_line(palace_path, _LIFECYCLE_LOGGER)
             runtime.start_worker()
             try:
                 httpd.serve_forever(poll_interval=0.5)
@@ -1262,6 +1263,8 @@ class DaemonClient:
         self.token = read_token(self.palace_path)
         self.host = endpoint.get("host") or HOST
         self.port = int(port)
+        # What the daemon said when it last proved itself.
+        self.policy: server_registry.ServerPolicy | None = None
 
     @property
     def base_url(self) -> str:
@@ -1329,11 +1332,11 @@ class DaemonClient:
         """An open connection to the daemon, after it proved it holds this run's key."""
         conn = connection_to(self.base_url, "work for the palace daemon", timeout)
         try:
-            level = server_registry.prove_listener(
+            said = self.policy = server_registry.prove_listener(
                 conn, self.listener_key, "/proof", context=server_registry.DAEMON_PROOF_CONTEXT
             )
             if is_work:
-                egress.check_server(level, "the palace daemon")
+                egress.check_server(said.level, "the palace daemon")
             return conn
         except server_registry.ListenerIdentityError as exc:
             conn.close()

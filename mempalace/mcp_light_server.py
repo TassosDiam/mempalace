@@ -1700,6 +1700,7 @@ def main():
 
     # Run stdio protocol loop with lightweight dispatcher
     logger.info("MemPalace Lightweight MCP Server starting (3 consolidated tools)...")
+    srv._log_connections()
     srv._maybe_eager_warmup_embedder()
     srv._start_idle_exit_watchdog()
     srv._start_write_stall_watchdog()
