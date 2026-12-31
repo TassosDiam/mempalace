@@ -1,4 +1,5 @@
-"""One ``urlopen`` for every request that carries a credential.
+"""One ``urlopen`` for every request that carries a credential, and ``open_download`` for a public
+file, which carries none.
 
 A credential goes to another machine only encrypted, unless ``egress_hosts`` has an ``http://``
 entry for it (:func:`mempalace.egress.admit_credential`).
@@ -28,13 +29,16 @@ Also the bind step the HTTP servers share, which skips the reverse DNS lookup
 
 from __future__ import annotations
 
+import base64
 import http.client
+import os
 import re
 import socket
 import socketserver
+import string
 import urllib.request
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 from . import egress
 
@@ -79,7 +83,8 @@ class _JudgedHTTPHandler(urllib.request.HTTPHandler):
 
 class _JudgedHTTPSHandler(urllib.request.HTTPSHandler):
     def https_open(self, req):
-        return self.do_open(_to_judged_address(http.client.HTTPSConnection, req), req)
+        connection = _to_judged_address(http.client.HTTPSConnection, req)
+        return self.do_open(connection, req, context=self._context)
 
 
 _opener = None
@@ -125,6 +130,10 @@ def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
 
     An address or a key that ``http.client`` cannot write into a request is a ``URLError`` too.
     """
+    return _send(url, data, timeout, _no_redirect_opener)
+
+
+def _send(url, data, timeout, opener):
     full_url = url.full_url if isinstance(url, urllib.request.Request) else url
     try:
         egress.check_address(full_url)
@@ -139,12 +148,113 @@ def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT):
         egress.admit_credential(full_url, "a key or token")
     direct = request.destination.where != egress.EXTERNAL
     try:
-        return _no_redirect_opener(direct=direct).open(request, data, timeout)
+        return opener(direct=direct).open(request, data, timeout)
     except (ValueError, http.client.InvalidURL) as exc:
         # Not repeated: for a header it holds the value, which can be a key.
         raise URLError(
             f"the address or a header cannot be written into a request ({type(exc).__name__})"
         ) from None
+
+
+# The Hugging Face Hub answers with one or two.
+_MOST_REDIRECTS = 5
+
+
+def open_download(url: str, timeout: float):
+    """The answer to a ``GET`` of a file that anybody may read.
+
+    Nothing goes along that is worth a host of its own, so here a redirect is followed: the Hugging
+    Face Hub keeps its large files elsewhere. Each address on the way is judged and reached as in
+    :func:`urlopen`, which says what is raised. A redirect leads neither from ``https`` to ``http``
+    nor from an external host to this machine or its network.
+
+    A login in ``url``, as that of a mirror, is a key: it goes to that one server alone. No error
+    repeats the address of a redirect, which is the choice of the server.
+    """
+    address, login = _without_login(url)
+    first = address
+    for _ in range(_MOST_REDIRECTS + 1):
+        # The name that urllib gives by itself is refused by some hosts.
+        request = urllib.request.Request(address, headers={"User-Agent": "mempalace"})
+        if login and egress.same_server(address, first):
+            request.add_header("Authorization", login)
+        try:
+            return _send(request, None, timeout, _download_opener)
+        except HTTPError as exc:
+            target = exc.headers.get("Location") if exc.code in _REDIRECTS else None
+            if target is None:
+                raise
+            exc.close()
+        address = _redirected(address, target)
+    raise URLError("too many redirects")
+
+
+_REDIRECTS = frozenset({301, 302, 303, 307, 308})
+
+
+def _without_login(url: str):
+    """``url`` without its login, and that as a value of ``Authorization``."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url, None  # it is refused when it is read
+    login, _at, host = parts.netloc.rpartition("@")
+    if not login:
+        return url, None
+    user, _colon, password = login.partition(":")
+    basic = base64.b64encode(f"{unquote(user)}:{unquote(password)}".encode()).decode()
+    return urlunsplit(parts._replace(netloc=host)), f"Basic {basic}"
+
+
+def _redirected(address: str, target: str) -> str:
+    # As urllib does: http.client reads a header as ISO-8859-1.
+    target = quote(target, encoding="iso-8859-1", safe=string.punctuation)
+    try:
+        target = urljoin(address, target)
+        egress.check_address(target)
+    except ValueError:
+        raise URLError("a redirect to an address that cannot be read") from None
+    if urlsplit(address).scheme == "https" and urlsplit(target).scheme != "https":
+        raise URLError("a redirect to an address that is not encrypted")
+    came_from, goes_to = egress.judge(address).where, egress.judge(target).where
+    if came_from == egress.EXTERNAL and goes_to != egress.EXTERNAL:
+        raise URLError("a redirect from an external host to one inside the network")
+    return target
+
+
+def _download_opener(direct: bool):
+    context = _tls_of_downloads()
+    if direct:
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            _JudgedHTTPHandler,
+            _JudgedHTTPSHandler(context=context),
+            NoRedirectHandler,
+        )
+    proxies = urllib.request.getproxies()
+    if "all" in proxies:  # urllib knows it only by name
+        proxies = {"http": proxies["all"], "https": proxies["all"], **proxies}
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler(proxies),
+        urllib.request.HTTPSHandler(context=context),
+        NoRedirectHandler,
+    )
+
+
+def _tls_of_downloads():
+    """The authorities of this machine, and those that come with ``huggingface_hub``: a Python for
+    macOS from python.org has none until its user runs a script. What the user names is alone."""
+    import ssl
+
+    context = ssl.create_default_context()
+    if not (os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR")):
+        try:
+            import certifi
+
+            context.load_verify_locations(certifi.where())
+        except (ImportError, OSError):
+            pass
+    return context
 
 
 def connection_to(url: str, what: str, timeout: float) -> http.client.HTTPConnection:

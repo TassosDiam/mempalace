@@ -128,12 +128,16 @@ A mine and a server write one line when they start, if they have such a connecti
 | Model | Download | Checked |
 |-------|----------|---------|
 | `minilm` | about 80 MB | By ChromaDB, when it is downloaded |
-| `embeddinggemma` | about 300 MB | Before the files are read |
-| `embeddinggemma2` | about 1.5 GB | Before the files are read |
+| `embeddinggemma` | about 300 MB | When they are downloaded, and before the files are read |
+| `embeddinggemma2` | about 1.5 GB | When they are downloaded, and before the files are read |
 
-A model is downloaded once, when it is first needed, and a line says so. After that no request is made for it. The files are compared with the published SHA-256. One that differs is refused by name, and nothing is deleted. No Hugging Face token is sent.
+A model is downloaded once, when it is first needed, and a line says so. After that no request is made for it. The files are compared with the published SHA-256. One that differs is refused by name, and nothing is deleted.
 
-`local-only` and `deny` do not download. Copy the folder that the message names from a machine that has the model, or use `ask` for the first run.
+MemPalace downloads the files of `embeddinggemma` and `embeddinggemma2` itself, into the cache of Hugging Face. A file of those that you already have there is used. A new one goes to its place only after the check, and the server does not choose where that is. If the connection breaks off, that file starts again from the beginning. No Hugging Face token is sent.
+
+They come from `huggingface.co`, or from the mirror in `HF_ENDPOINT`. A login in that address goes to that mirror alone, and like any key only with `https` unless an `http://` entry allows it.
+
+`local-only` and `deny` do not download, also not from a mirror on the private network. Copy the folder that the message names from a machine that has the model, or use `ask` for the first run.
 
 ## Serving Other Machines
 

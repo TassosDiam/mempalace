@@ -509,6 +509,7 @@ _OPENS = {
     "getfqdn",
     "hf_hub_download",
     "open_connection",
+    "open_download",
     "snapshot_download",
     "urlopen",
     "urlretrieve",
@@ -552,14 +553,13 @@ def test_no_connection_is_opened_outside_the_gate():
         # They judge the address first, and write it out for the library.
         "mempalace/backends/milvus.py": {"MilvusClient", "pymilvus"},
         "mempalace/backends/pgvector.py": {"psycopg"},
-        # A model that is not on the disk is refused outside "ask". httpx is imported for its
-        # error class, which chromadb raises.
-        "mempalace/embedding.py": {"hf_hub_download", "httpx"},
-        "mempalace/embeddinggemma2.py": {
-            "SentenceTransformer",
-            "sentence_transformers",
-            "snapshot_download",
-        },
+        # It calls ``_net.open_download``, for a model that ``embedding.model_files`` found neither
+        # on the disk nor refused by the level.
+        "mempalace/_model_download.py": {"open_download"},
+        # httpx is imported for its error class, which chromadb raises.
+        "mempalace/embedding.py": {"httpx"},
+        # It gets a folder on this machine, and may not look elsewhere.
+        "mempalace/embeddinggemma2.py": {"SentenceTransformer", "sentence_transformers"},
     }
     found = {}
     for folder in ("mempalace", "plugins"):

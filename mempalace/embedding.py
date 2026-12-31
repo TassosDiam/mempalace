@@ -68,8 +68,9 @@ import threading
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-from . import _model_files, egress
+from . import _model_download, _model_files, egress
 from ._freed_memory import paused_for
+from ._model_download import hub_cache_folder, in_hub_cache
 from ._once import first_time
 from .version import __version__
 
@@ -392,26 +393,31 @@ def _prepare_tokenizer(tokenizer, *, max_length: int, padding: dict | None = Non
 
 
 class EmbeddingModelDownloadError(RuntimeError):
-    """The MiniLM model files could not be fetched on first use.
+    """The files of a local model could not be fetched on first use.
 
     MiniLM embeds on this machine, but chromadb downloads its ONNX files
     once, on the first embed, into ``~/.cache/chroma``. On a machine with no
     route to that host the fetch dies inside httpx, and the caller got a
     transport traceback that names neither the model nor the directory.
-    Raised for transport failures only: a full disk or a checksum mismatch
+    For it, raised for transport failures only: a full disk or a checksum mismatch
     keeps its own error, since the network advice would be wrong for them.
+    The other models are downloaded by ``_model_download``, whose error says
+    what to do.
     """
 
     def __init__(self, model_name: str, url: str, download_path, cause: BaseException):
         self.download_path = str(download_path)
         self.cause = cause
+        if isinstance(cause, _model_download.DownloadFailed):
+            why, advice = str(cause), cause.advice
+        else:
+            why = f"{type(cause).__name__}: {cause}"
+            advice = "Check the network or proxy settings and retry"
         super().__init__(
-            f"Could not download the embedding model {model_name!r}: "
-            f"{type(cause).__name__}: {cause}\n"
+            f"Could not download the embedding model {model_name!r}: {why}\n"
             "MemPalace embeds on this machine, but the model files are fetched once, "
-            f"on first use, from {url} into {self.download_path}. Check the network "
-            "or proxy settings and retry, or copy that directory from a machine that "
-            "already has it."
+            f"on first use, from {url} into {self.download_path}. {advice}, or copy "
+            "that directory from a machine that already has it."
         )
 
 
@@ -465,21 +471,6 @@ def download_needed(model: str, revision: Optional[str] = None) -> Optional[Down
     return Download(size, constants.ENDPOINT)
 
 
-def in_hub_cache(repo: str, revision: str, names) -> dict[str, str]:
-    """The absolute path of each file of ``names`` that is on this machine. The library is asked
-    only where they are: ``hf_hub_download`` can make a request also for a file that it has."""
-    from huggingface_hub import try_to_load_from_cache
-
-    found = {name: try_to_load_from_cache(repo, name, revision=revision) for name in names}
-    return {name: os.path.abspath(path) for name, path in found.items() if isinstance(path, str)}
-
-
-def hub_cache_folder(repo: str) -> str:
-    from huggingface_hub import constants
-
-    return os.path.join(constants.HF_HUB_CACHE, "models--" + repo.replace("/", "--"))
-
-
 def _minilm_download(folder, url: str) -> Optional[Download]:
     if _minilm_is_in(os.path.join(folder, "onnx")):
         return None
@@ -524,6 +515,55 @@ def refuse_download(model: str, folder) -> None:
         )
     except egress.EgressRefused as exc:
         raise EmbeddingRefused(exc) from exc
+
+
+def model_files(
+    model: str, repo: str, revision: str, published, advice: str = ""
+) -> dict[str, str]:
+    """The path of each file of ``model``. Nobody is asked about one that is on this machine; one
+    that is missing is downloaded first, where the level allows it.
+
+    ``published`` is that of :func:`_model_download.download`. ``advice`` is what else the user can
+    do when the server does not give a file."""
+    found = in_hub_cache(repo, revision, published)
+    if len(found) < len(published):
+        refuse_download(model, hub_cache_folder(repo))
+        say_download(model, lambda model: download_needed(model, revision))
+        _download(model, repo, revision, published, found, advice)
+        found = in_hub_cache(repo, revision, published)
+    return {name: found[name] for name in published}
+
+
+# The first file of a model that a server did not give as published. A process that runs for weeks
+# would else download it again for each search.
+_not_given: dict = {}
+
+
+def _download(model: str, repo: str, revision: str, published, found, advice: str) -> None:
+    from huggingface_hub import constants
+
+    from ._net import url_origin
+
+    server = constants.ENDPOINT
+    wrong = _not_given.get((server, repo, revision))
+    if wrong is None or wrong[0] in found:  # the user has put it there
+        try:
+            wrong = _model_download.download(repo, revision, published)
+        except egress.EgressRefused as exc:
+            raise EmbeddingRefused(exc) from exc
+        except _model_download.DownloadFailed as exc:
+            raise EmbeddingModelDownloadError(
+                model, url_origin(server), hub_cache_folder(repo), exc
+            ) from exc
+    if wrong is None:
+        return
+    _not_given[server, repo, revision] = wrong
+    remedy = (
+        f"{url_origin(server)}, or a proxy in its place, does not give the published file. "
+        "Copy it from a machine that has the published model to "
+        f"{os.path.join(_model_download.snapshot_folder(repo, revision), *wrong[0].split('/'))}."
+    )
+    raise wrong_model_file(model, *wrong, advice or remedy)
 
 
 def _build_ef_class():
@@ -642,26 +682,17 @@ def _build_ef_class():
     return _MempalaceONNX
 
 
-def _embeddinggemma_from_cache() -> list[str]:
-    """The three files of the model from the disk, or the refusal."""
-    found = in_hub_cache(_EMBEDDINGGEMMA_REPO, _EMBEDDINGGEMMA_REVISION, _EMBEDDINGGEMMA_SHA256)
-    if len(found) < len(_EMBEDDINGGEMMA_SHA256):
-        refuse_download("embeddinggemma", hub_cache_folder(_EMBEDDINGGEMMA_REPO))
-    return list(found.values())
-
-
 # Embeddinggemma-300m ONNX (q8) — 100+ languages, MRL-truncated to 384 dims so
 # it drops into existing ChromaDB collections without a schema change. Lazy:
-# the model (~300 MB) downloads on first call and is cached by huggingface_hub.
+# the model (~300 MB) downloads on first call into the cache of huggingface_hub.
 _EMBEDDINGGEMMA_REPO = "onnx-community/embeddinggemma-300m-ONNX"
 _EMBEDDINGGEMMA_ONNX = "model_quantized.onnx"
 # Pinned commit of _EMBEDDINGGEMMA_REPO (its ``main`` since 2025-09-04).
 # The palace records only the model name, so the vectors it stores have to
 # come from the same weights every time. An unpinned ``main`` would pick up
-# whatever the repo publishes next. With a full commit hash, a cached file
-# also loads without asking the Hub where ``main`` points. Unpinned, every
-# cold load makes that request, and a proxy that refuses it (403) fails the
-# load even though the model is cached.
+# whatever the repo publishes next. It would also have to be asked for at every
+# cold load, and a proxy that refuses that (403) would fail the load even though
+# the model is cached.
 _EMBEDDINGGEMMA_REVISION = "5090578d9565bb06545b4552f76e6bc2c93e4a66"
 # The SHA-256 of its files at that commit, as huggingface.co publishes them: the
 # server, which can be a mirror, decides what it gives for a commit. A new
@@ -780,36 +811,65 @@ def _co_locate_external_data(model_path: str, data_path: str) -> str:
 
 def _check_embeddinggemma(opened, cached) -> None:
     """Raise :class:`EmbeddingModelFileError` unless each of the three files that are to be
-    ``opened`` is the published one. ``cached`` are the same files as the Hub library gave them."""
+    ``opened`` is the published one. ``cached`` are the same files in the cache of the Hub."""
     wrong = _model_files.first_wrong(dict(zip(opened, _EMBEDDINGGEMMA_SHA256.values())))
     if wrong is None:
         return
     path, why = wrong
     number = opened.index(path)
-    name = list(_EMBEDDINGGEMMA_SHA256)[number]
-    raise wrong_model_file("embeddinggemma", name, why, remove_and_download(path, cached[number]))
+    name, sha256 = list(_EMBEDDINGGEMMA_SHA256.items())[number]
+    kept = cached[number]
+    if kept != path and _model_files.first_wrong({kept: sha256}) is None:
+        remedy = (
+            f"Remove {path}, then run this again. It is made again from {kept}, which is right."
+        )
+    else:
+        remedy = replace_model_file(kept, path)
+    raise wrong_model_file("embeddinggemma", name, why, remedy)
 
 
-def remove_and_download(path: str, cached: Optional[str] = None) -> str:
-    """What the user can do about the file of a model at ``path``. ``cached`` is the same file as
-    the Hub library gave it, when that is another path."""
-    # In the cache it is the file at the end of the links that has to go. With only a link gone,
-    # the library links the same file again.
-    remove = dict.fromkeys([path, os.path.realpath(cached or path)])
+def replace_model_file(path: str, *copies: str) -> str:
+    """What the user can do about a wrong file of a model at ``path`` in the cache of the Hub, with
+    its ``copies``. Where the links in the cache lead was the choice of a server, so it is not
+    named: with the link at ``path`` gone, a download puts a file there."""
+    remove = " and ".join(dict.fromkeys([*copies, path]))
+    if why := _no_download():
+        return (
+            f"Remove {remove}, and copy the file from a machine that has the published model to "
+            f"{path}. {why}"
+        )
     return (
-        f"Remove {' and '.join(remove)}, then run this again to download what is missing, or copy "
-        "it from a machine that has the published model."
+        f"Remove {remove}, then run this again to download what is missing, or copy it from a "
+        "machine that has the published model."
     )
 
 
+def _no_download() -> str:
+    """Why a missing file of a model is not downloaded, for a person at a terminal, or nothing."""
+    now = egress.policy()
+    if now.level != egress.ASK:
+        return (
+            f'egress_policy "{now.level}" does not download it: only "ask" does. The level comes '
+            f"from {now.source}."
+        )
+    from huggingface_hub import constants
+
+    return "HF_HUB_OFFLINE is set, so it is not downloaded." if constants.HF_HUB_OFFLINE else ""
+
+
 def wrong_model_file(model: str, name: str, why: str, remedy: str) -> EmbeddingModelFileError:
-    """The refusal of a model for its file ``name``."""
-    if mirror := os.environ.get("HF_ENDPOINT"):
+    """The refusal of a model for its file ``name``. The text reaches an agent too, so ``name`` is
+    one that MemPalace knows."""
+    return refused_model(f"{name} of the embedding model {model} {why}", remedy)
+
+
+def refused_model(said: str, remedy: str) -> EmbeddingModelFileError:
+    mirror = os.environ.get("HF_ENDPOINT")
+    if mirror and not _no_download():
         from ._net import url_origin
 
         remedy += f" Downloads come from HF_ENDPOINT ({url_origin(mirror)})."
-    said = f"Refused: {name} of the embedding model {model} {why}. Nothing was embedded."
-    return EmbeddingModelFileError(said, remedy)
+    return EmbeddingModelFileError(f"Refused: {said}. Nothing was embedded.", remedy)
 
 
 def _embeddinggemma_gather_patch(model_path: str):
@@ -1031,9 +1091,9 @@ class EmbeddinggemmaONNX:
             if self._session is not None:
                 return
             try:
+                import huggingface_hub  # noqa: F401 - the cache of the model is where it says
                 import numpy as np
                 import onnxruntime as ort
-                from huggingface_hub import hf_hub_download
                 from tokenizers import Tokenizer
             except ImportError as e:
                 raise ImportError(
@@ -1043,35 +1103,17 @@ class EmbeddinggemmaONNX:
                     "Reinstall with: pip install --upgrade --force-reinstall mempalace"
                 ) from e
 
-            if egress.policy().level == egress.ASK:
-                say_download("embeddinggemma")
-                # token=False: the repo is public, and without it the library sends
-                # the user's stored Hugging Face token with each request.
-                model_path = hf_hub_download(
+            cached = tuple(
+                model_files(
+                    "embeddinggemma",
                     _EMBEDDINGGEMMA_REPO,
-                    subfolder="onnx",
-                    filename=_EMBEDDINGGEMMA_ONNX,
-                    revision=_EMBEDDINGGEMMA_REVISION,
-                    token=False,
-                )
-                data_path = hf_hub_download(
-                    _EMBEDDINGGEMMA_REPO,
-                    subfolder="onnx",
-                    filename=_EMBEDDINGGEMMA_ONNX + "_data",
-                    revision=_EMBEDDINGGEMMA_REVISION,
-                    token=False,
-                )
-                tok_path = hf_hub_download(
-                    _EMBEDDINGGEMMA_REPO,
-                    filename="tokenizer.json",
-                    revision=_EMBEDDINGGEMMA_REVISION,
-                    token=False,
-                )
-            else:
-                model_path, data_path, tok_path = _embeddinggemma_from_cache()
-            cached = (model_path, data_path, tok_path)
-            # Both downloads above are symlinks into the blob store; on a
-            # sharded store they resolve apart and ORT rejects the model.
+                    _EMBEDDINGGEMMA_REVISION,
+                    _EMBEDDINGGEMMA_SHA256,
+                ).values()
+            )
+            model_path, data_path, tok_path = cached
+            # What huggingface_hub downloaded are symlinks into its blob store; on
+            # a sharded store they resolve apart and ORT rejects the model.
             model_path = _co_locate_external_data(model_path, data_path)
             # Before anything reads them, and at the paths that are read below.
             data_path = os.path.join(os.path.dirname(model_path), os.path.basename(data_path))
@@ -1274,8 +1316,8 @@ class EmbeddingModelFileError(EmbeddingRefused):
     loaded from it and no file was deleted."""
 
     hint = (
-        "The user has to replace the file. `mempalace search` with any word, in a terminal, says "
-        "which one it is."
+        "The user has to put the files of the model right. `mempalace search` with any word, in a "
+        "terminal, says how."
     )
 
     def __init__(self, said: str, remedy: str):

@@ -264,6 +264,40 @@ def _no_dns_lookups(request, monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_model_downloads(monkeypatch):
+    """Keep the suite from downloading a model.
+
+    A test that loads a model stubs what gives its files. When the stub is not what the code asks
+    any more, the test would fetch hundreds of MB from the Hugging Face Hub, and could still pass.
+    The server of a test, or its proxy, is on this machine. A test that stubs the connection itself
+    puts back what this fixture gives.
+    """
+    import urllib.request
+    from urllib.parse import urlsplit
+
+    import mempalace._net as _net
+
+    real = _net._download_opener
+
+    def opener(direct):
+        made = real(direct)
+        send = made.open
+
+        def send_on_this_machine(request, *args, **options):
+            proxies = [] if direct else [p for p in urllib.request.getproxies().values() if p]
+            host = urlsplit((proxies or [request.full_url])[0]).hostname
+            if not direct and host not in ("127.0.0.1", "::1", "localhost"):
+                raise AssertionError(f"test asked {host!r} for a file; stub _net.open_download")
+            return send(request, *args, **options)
+
+        made.open = send_on_this_machine
+        return made
+
+    monkeypatch.setattr(_net, "_download_opener", opener)
+    yield real
+
+
 def _server_bind_without_reverse_dns(self):
     import socketserver
 

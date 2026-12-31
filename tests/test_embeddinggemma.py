@@ -1,7 +1,7 @@
 """Offline tests for EmbeddinggemmaONNX.
 
 The real ONNX model is ~300 MB and pulled from HuggingFace on first use, so
-these tests mock huggingface_hub.hf_hub_download, tokenizers.Tokenizer, and
+these tests mock embedding.model_files, tokenizers.Tokenizer, and
 onnxruntime.InferenceSession to keep CI fast and network-free.
 
 Skipped when the multilingual extra isn't installed (huggingface_hub/
@@ -93,15 +93,13 @@ def patched_lazy_load(monkeypatch):
     Returns a dict of recording counters so tests can assert how many times
     each was called (e.g. confirm lazy-load caches after first call).
     """
-    calls = {"hf_hub_download": 0, "InferenceSession": 0, "Tokenizer.from_file": 0}
-    calls["download_revisions"] = []
-    calls["download_tokens"] = []
+    calls = {"model_files": 0, "InferenceSession": 0, "Tokenizer.from_file": 0}
+    calls["revisions"] = []
 
-    def fake_download(repo, filename=None, subfolder=None, **kwargs):
-        calls["hf_hub_download"] += 1
-        calls["download_revisions"].append(kwargs.get("revision"))
-        calls["download_tokens"].append(kwargs.get("token"))
-        return f"/tmp/fake/{subfolder or ''}/{filename}"
+    def fake_model_files(model, repo, revision, published):
+        calls["model_files"] += 1
+        calls["revisions"].append(revision)
+        return {name: f"/tmp/fake/{name}" for name in published}
 
     fake_session_cls = _make_fake_session()
 
@@ -113,14 +111,12 @@ def patched_lazy_load(monkeypatch):
         calls["Tokenizer.from_file"] += 1
         return _FakeTokenizer()
 
-    # huggingface_hub and tokenizers are real packages (installed via the
-    # multilingual extra), so we patch the functions in place rather than
-    # injecting stub modules.
-    import huggingface_hub
+    # tokenizers is a real package (installed via the multilingual extra), so we
+    # patch the functions in place rather than injecting stub modules.
     import onnxruntime
     import tokenizers
 
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_download)
+    monkeypatch.setattr(embedding, "model_files", fake_model_files)
     # The files do not exist. That they are checked is tests/test_model_files.py.
     monkeypatch.setattr(embedding, "_check_embeddinggemma", lambda *_a: None)
     monkeypatch.setattr(onnxruntime, "InferenceSession", fake_session_ctor)
@@ -139,28 +135,21 @@ def test_lazy_load_runs_once(patched_lazy_load):
     ef(["one"])
     ef(["two"])
     ef(["three"])
-    assert patched_lazy_load["hf_hub_download"] == 3  # model + weights + tokenizer, once
+    assert patched_lazy_load["model_files"] == 1
     assert patched_lazy_load["InferenceSession"] == 1
     assert patched_lazy_load["Tokenizer.from_file"] == 1
 
 
-def test_every_download_is_pinned_to_one_commit(patched_lazy_load):
+def test_the_files_are_pinned_to_one_commit(patched_lazy_load):
     """Model, weights and tokenizer come from the same pinned commit.
 
-    A full 40-hex commit hash is what lets huggingface_hub serve a cached file
-    without resolving ``main`` on the Hub first; a branch or tag name would
-    still make that request on every cold load.
+    A full 40-hex commit hash names files that never change; what a branch or
+    tag names would have to be asked of the Hub on every cold load.
     """
     embedding.EmbeddinggemmaONNX()(["one"])
     revision = embedding._EMBEDDINGGEMMA_REVISION
     assert len(revision) == 40 and all(c in "0123456789abcdef" for c in revision)
-    assert patched_lazy_load["download_revisions"] == [revision] * 3
-
-
-def test_downloads_send_no_token(patched_lazy_load):
-    """The model is public. Without ``token=False`` the library attaches the stored one."""
-    embedding.EmbeddinggemmaONNX()(["one"])
-    assert patched_lazy_load["download_tokens"] == [False] * 3
+    assert patched_lazy_load["revisions"] == [revision]
 
 
 def test_output_shape_is_truncated_to_384(patched_lazy_load):
@@ -486,7 +475,7 @@ def test_call_empty_input_returns_empty(patched_lazy_load):
     ef = embedding.EmbeddinggemmaONNX()
     assert ef([]) == []
     assert ef(None) == []
-    assert patched_lazy_load["hf_hub_download"] == 0, "empty input must not trigger the download"
+    assert patched_lazy_load["model_files"] == 0, "empty input must not trigger the download"
 
 
 def test_call_bare_string_is_wrapped(patched_lazy_load):
@@ -502,15 +491,13 @@ def test_concurrent_first_calls_load_model_once(patched_lazy_load, monkeypatch):
     Instances are shared across threads via _EF_CACHE; without the load
     lock, two cold callers would transiently hold two full model sessions.
     """
-    import huggingface_hub
+    fixture_files = embedding.model_files
 
-    fixture_download = huggingface_hub.hf_hub_download
-
-    def slow_download(*args, **kwargs):
+    def slow_files(*args):
         time.sleep(0.05)  # widen the race window the lock must close
-        return fixture_download(*args, **kwargs)
+        return fixture_files(*args)
 
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", slow_download)
+    monkeypatch.setattr(embedding, "model_files", slow_files)
 
     ef = embedding.EmbeddinggemmaONNX()
     barrier = threading.Barrier(2)
@@ -929,4 +916,4 @@ def test_out_of_range_added_token_is_remapped_to_unknown(
     assert captured["input_ids"].tolist() == [[2, 3, 1]]
     assert np.asarray(result).shape == (1, 384)
     assert "remapping to <unk>" in caplog.text
-    assert patched_lazy_load["hf_hub_download"] == 3
+    assert patched_lazy_load["model_files"] == 1

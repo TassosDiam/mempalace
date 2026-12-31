@@ -21,12 +21,9 @@ from ._once import first_time
 from .embedding import (
     EmbeddingRefused,
     as_text_batch,
-    download_needed,
-    hub_cache_folder,
-    in_hub_cache,
-    refuse_download,
-    remove_and_download,
-    say_download,
+    model_files,
+    refused_model,
+    replace_model_file,
     wrong_model_file,
 )
 
@@ -370,34 +367,16 @@ class EmbeddingGemma2EmbeddingFunction:
 
     def _folder(self) -> str:
         """The folder of the model, after what is missing was downloaded and each file checked."""
-        found = in_hub_cache(MODEL_ID, self.revision, _SHA256)
-        if len(found) < len(_SHA256):
-            refuse_download("embeddinggemma2", hub_cache_folder(MODEL_ID))
-            found = self._download()
+        published, advice = _SHA256, ""
+        if self.revision != DEFAULT_REVISION:
+            published = dict.fromkeys(_SHA256)
+            advice = (
+                f"MemPalace knows the files of revision {DEFAULT_REVISION}, which it takes without "
+                "embeddinggemma2_revision."
+            )
+        found = model_files("embeddinggemma2", MODEL_ID, self.revision, published, advice)
         self._check(found)
         return os.path.dirname(found["config.json"])
-
-    def _download(self) -> dict[str, str]:
-        from huggingface_hub import snapshot_download
-
-        say_download("embeddinggemma2", lambda model: download_needed(model, self.revision))
-        # token=False: the repo is public, and without it the library sends the user's stored
-        # Hugging Face token with each request.
-        snapshot_download(
-            MODEL_ID, revision=self.revision, allow_patterns=list(_SHA256), token=False
-        )
-        found = in_hub_cache(MODEL_ID, self.revision, _SHA256)
-        for name in _SHA256:
-            if name not in found:
-                why = "was not among the files that were downloaded"
-                remedy = "Copy it from a machine that has the published model."
-                if self.revision != DEFAULT_REVISION:
-                    remedy = (
-                        f"MemPalace knows the files of revision {DEFAULT_REVISION}, which it takes "
-                        "without embeddinggemma2_revision."
-                    )
-                raise wrong_model_file("embeddinggemma2", name, why, remedy)
-        return found
 
     def _check(self, found: dict[str, str]) -> None:
         if self.revision != DEFAULT_REVISION:
@@ -411,7 +390,7 @@ class EmbeddingGemma2EmbeddingFunction:
         names = {found[name]: name for name in _SHA256}
         if wrong := _model_files.first_wrong({found[n]: sha256 for n, sha256 in _SHA256.items()}):
             path, why = wrong
-            raise wrong_model_file("embeddinggemma2", names[path], why, remove_and_download(path))
+            raise wrong_model_file("embeddinggemma2", names[path], why, replace_model_file(path))
         # The libraries take some files only by their name, such as an adapter with weights of its
         # own. Another program, or a version that did not check, may have downloaded one.
         folder = Path(os.path.dirname(found["config.json"]))
@@ -419,9 +398,13 @@ class EmbeddingGemma2EmbeddingFunction:
             name = path.relative_to(folder)
             hidden = any(part.startswith(".") for part in name.parts)
             if path.is_file() and str(path) not in names and not hidden:
-                why = "is not one of the published files"
-                remedy = f"Remove {path}, then run this again."
-                raise wrong_model_file("embeddinggemma2", name.as_posix(), why, remedy)
+                # Whoever put it there chose its name, so only the person at the terminal gets it.
+                shown = "".join(c if c.isprintable() else "?" for c in name.as_posix())
+                raise refused_model(
+                    "the folder of the embedding model embeddinggemma2 holds a file that is not one "
+                    "of the published ones",
+                    f'Remove the file "{shown}" from {folder}, then run this again.',
+                )
 
     def _load_model_for(self, device: str):
         try:

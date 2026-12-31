@@ -34,7 +34,7 @@ uv pip install --python .venv/embeddinggemma2/bin/python torch --index-url https
 python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 ```
 
-Model loading is lazy. First inference downloads the 14 files of the pinned model (about 1.5 GB) to the Hugging Face cache, with a line that says so. Each file is compared with its published SHA-256 before anything reads it. A file that differs, or one in that folder that was not published, is refused by name, and nothing is deleted. The model is then loaded from that folder alone, so once it is on the disk no request is made. With `egress_policy` at `local-only` or `deny` a missing model is refused and not downloaded.
+Model loading is lazy. First inference downloads the 14 files of the pinned model (about 1.5 GB) to the Hugging Face cache, with a line that says so. MemPalace downloads them itself, from `huggingface.co` or the mirror in `HF_ENDPOINT`, and puts a file in its place only when its SHA-256 is the published one. If the connection breaks off, that file starts again from the beginning. Each file is checked again before anything reads it. A file that differs, or one in that folder that was not published, is refused, and nothing is deleted. The model is then loaded from that folder alone, so once it is on the disk no request is made. With `egress_policy` at `local-only` or `deny` a missing model is refused and not downloaded.
 
 ## Configuration
 

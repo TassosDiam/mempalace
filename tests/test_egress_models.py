@@ -284,13 +284,10 @@ def test_minilm_that_is_on_the_disk_is_used(settings, minilm, level):  # noqa: F
 @pytest.fixture
 def hub_cache(monkeypatch, tmp_path):
     """An empty cache of ``huggingface_hub``, and a way to put a file of a model in it."""
-    import huggingface_hub
     from huggingface_hub import constants
 
     monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path / "hub"))
-    monkeypatch.setattr(
-        huggingface_hub, "hf_hub_download", lambda *_a, **_k: pytest.fail("asked for a download")
-    )
+    monkeypatch.setattr(_net, "open_download", lambda *_a: pytest.fail("asked for a download"))
 
     def put(repo, revision, name):
         repo = "models--" + repo.replace("/", "--")
@@ -320,7 +317,13 @@ def test_embeddinggemma_comes_from_the_disk_or_not_at_all(
         found.append(
             hub_cache(embedding._EMBEDDINGGEMMA_REPO, embedding._EMBEDDINGGEMMA_REVISION, name)
         )
-    assert embedding._embeddinggemma_from_cache() == found
+    files = embedding.model_files(
+        "embeddinggemma",
+        embedding._EMBEDDINGGEMMA_REPO,
+        embedding._EMBEDDINGGEMMA_REVISION,
+        embedding._EMBEDDINGGEMMA_SHA256,
+    )
+    assert files == dict(zip(names, found))
 
 
 # ── What is said before a download ───────────────────────────────────────
@@ -375,19 +378,17 @@ def test_a_model_that_is_on_the_disk_is_not_said_to_be_downloaded(
     monkeypatch,
     caplog,
 ):
-    import huggingface_hub
-
     class Loaded(Exception):
         pass
 
-    def from_the_cache(*_args, **_options):
+    def loaded(*_args):
         raise Loaded
 
     settings(egress_policy="ask")
     minilm[0](["x"])
     for name in embedding._EMBEDDINGGEMMA_SHA256:
         hub_cache(embedding._EMBEDDINGGEMMA_REPO, embedding._EMBEDDINGGEMMA_REVISION, name)
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", from_the_cache)
+    monkeypatch.setattr(embedding, "_check_embeddinggemma", loaded)
     with caplog.at_level("INFO"), pytest.raises(Loaded):
         embedding.EmbeddinggemmaONNX()(["x"])
     assert _downloads(caplog) == []
@@ -403,13 +404,12 @@ def test_embeddinggemma_is_named_before_it_is_downloaded(
     missing,
     mirror,
 ):
-    import huggingface_hub
     from huggingface_hub import constants
 
     class Asked(Exception):
         pass
 
-    def download(*_args, **_options):
+    def download(*_args):
         raise Asked
 
     settings(egress_policy="ask")
@@ -418,7 +418,7 @@ def test_embeddinggemma_is_named_before_it_is_downloaded(
     for number, name in enumerate(embedding._EMBEDDINGGEMMA_SHA256):
         if number != missing:
             hub_cache(embedding._EMBEDDINGGEMMA_REPO, embedding._EMBEDDINGGEMMA_REVISION, name)
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    monkeypatch.setattr(_net, "open_download", download)
     with pytest.raises(Asked):
         embedding.EmbeddinggemmaONNX()(["x"])
     (line,) = _downloads(caplog)

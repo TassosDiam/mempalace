@@ -244,10 +244,8 @@ def test_lazy_load_builds_the_session_from_the_colocated_path(tmp_path, monkeypa
         def add_session_config_entry(self, key, value):
             self.config_entries[key] = value
 
-    class _FakeHub:
-        @staticmethod
-        def hf_hub_download(repo, filename=None, subfolder=None, revision=None, **_kwargs):
-            return str(snapshot / filename)
+    def model_files(_model, _repo, _revision, published):
+        return {name: str(snapshot / os.path.basename(name)) for name in published}
 
     monkeypatch.setitem(
         sys.modules,
@@ -258,7 +256,7 @@ def test_lazy_load_builds_the_session_from_the_colocated_path(tmp_path, monkeypa
             {"InferenceSession": _FakeSession, "SessionOptions": _FakeSessionOptions},
         ),
     )
-    monkeypatch.setitem(sys.modules, "huggingface_hub", _FakeHub)
+    monkeypatch.setattr(embedding, "model_files", model_files)
     monkeypatch.setattr(embedding, "_check_embeddinggemma", lambda *_a: None)
     monkeypatch.setitem(sys.modules, "tokenizers", type("tok", (), {"Tokenizer": _FakeTokenizer}))
     monkeypatch.setitem(sys.modules, "numpy", pytest.importorskip("numpy"))

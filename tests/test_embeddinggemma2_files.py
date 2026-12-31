@@ -13,9 +13,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from _fake_model_hub import open_download_of
 from test_egress import settings  # noqa: F401
 
-from mempalace import egress, embedding, embeddinggemma2
+from mempalace import _net, egress, embedding, embeddinggemma2
 from mempalace.embeddinggemma2 import (
     DEFAULT_REVISION,
     MODEL_ID,
@@ -46,7 +47,6 @@ _OTHER = "b" * 40
 def hub(monkeypatch, tmp_path):
     """An empty cache of the Hub library, a server that has the published files, and the library
     that loads the model."""
-    import huggingface_hub
     from huggingface_hub import constants
 
     cache = tmp_path / "hub"
@@ -62,19 +62,13 @@ def hub(monkeypatch, tmp_path):
         path.write_bytes(name.encode() if content is None else content)
         return path
 
-    def snapshot_download(repo, *, revision, allow_patterns, token):
-        asked.append(SimpleNamespace(repo=repo, revision=revision, token=token))
-        for name, content in given.items():
-            if name in allow_patterns and not (folder(revision) / name).exists():
-                put(name, content, revision)
-        return str(folder(revision))
-
     def load(model, **options):
         loaded.append((model, options))
         return SimpleNamespace(max_seq_length=None)
 
     monkeypatch.setattr(constants, "HF_HUB_CACHE", str(cache))
-    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
+    monkeypatch.setattr(_net, "open_download", open_download_of(given, asked))
+    monkeypatch.setattr(embedding, "_not_given", {})
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
     monkeypatch.setattr(egress, "_own_process", True)
     monkeypatch.setenv("HF_HUB_OFFLINE", "0")
@@ -115,9 +109,8 @@ def test_the_published_files_are_all_listed():
 def test_a_missing_model_is_downloaded_first_and_loaded_from_the_disk(settings, hub, caplog):  # noqa: F811
     settings(egress_policy="ask")
     _load()
-    (asked,) = hub.asked
-    # The repo is public, and without this the library sends the stored token of the user.
-    assert (asked.repo, asked.revision, asked.token) == (MODEL_ID, DEFAULT_REVISION, False)
+    assert sorted(asked.name for asked in hub.asked) == _NAMES
+    assert {(asked.repo, asked.revision) for asked in hub.asked} == {(MODEL_ID, DEFAULT_REVISION)}
     ((folder, options),) = hub.loaded
     assert folder == str(hub.folder())
     assert options["local_files_only"] is True and "revision" not in options
@@ -138,14 +131,14 @@ def test_only_the_listed_files_are_downloaded(settings, hub):  # noqa: F811
 
 
 @pytest.mark.parametrize("name", _NAMES)
-def test_a_download_that_broke_off_goes_on(settings, hub, name):  # noqa: F811
+def test_only_what_is_missing_is_downloaded(settings, hub, name):  # noqa: F811
     settings(egress_policy="ask")
     for other in _NAMES:
         if other != name:
             hub.put(other)
     assert embedding.download_needed("embeddinggemma2").size == "about 1.5 GB"
     _load()
-    assert len(hub.asked) == len(hub.loaded) == 1
+    assert [asked.name for asked in hub.asked] == [name] and len(hub.loaded) == 1
 
 
 def test_a_file_that_the_library_recorded_as_missing_is_missing(settings, hub):  # noqa: F811
@@ -197,12 +190,23 @@ def test_a_file_that_the_server_does_not_have_is_named(settings, hub, monkeypatc
     del hub.given["1_Pooling/config.json"], hub.given["tokenizer.json"]
     said, remedy = _refusal()
     assert said.startswith("Refused: 1_Pooling/config.json of the embedding model embeddinggemma2 ")
-    assert "was not among the files that were downloaded" in said
-    assert remedy == "Copy it from a machine that has the published model."
+    assert "is not among the files that the server has" in said
+    assert "Copy it from a machine that has the published model" in remedy
+    assert str(hub.folder()) in remedy and "https://huggingface.co" in remedy
     monkeypatch.setenv("HF_ENDPOINT", "https://bob:letmein@mirror.example.com/hf")
     assert "HF_ENDPOINT (https://mirror.example.com)" in _refusal()[1]
-    assert "embeddinggemma2_revision" in _refusal(_OTHER)[1]
     assert hub.loaded == []
+
+
+def test_a_revision_without_one_of_the_files_is_told_which_one_has_them(settings, hub):  # noqa: F811
+    settings(egress_policy="ask")
+    del hub.given["1_Pooling/config.json"]
+    said, remedy = _refusal(_OTHER)
+    assert said.startswith("Refused: 1_Pooling/config.json of")
+    assert remedy == (
+        f"MemPalace knows the files of revision {DEFAULT_REVISION}, which it takes without "
+        "embeddinggemma2_revision."
+    )
 
 
 # ── The check ────────────────────────────────────────────────────────────
@@ -226,18 +230,20 @@ def test_another_file_is_refused_before_anything_reads_it(settings, hub, level, 
     assert hub.asked == hub.loaded == []
 
 
-def test_what_a_mirror_gave_is_checked_too(settings, hub, monkeypatch):  # noqa: F811
+def test_what_a_mirror_gave_is_checked_before_it_is_kept(settings, hub, monkeypatch):  # noqa: F811
     settings(egress_policy="ask")
     monkeypatch.setenv("HF_ENDPOINT", "https://bob:letmein@mirror.example.com/hf")
     hub.given["modules.json"] = b"[]"
     said, remedy = _refusal()
     assert "modules.json of" in said and "mirror" not in said
-    assert "HF_ENDPOINT (https://mirror.example.com)" in remedy
-    assert hub.loaded == []
+    assert "HF_ENDPOINT (https://mirror.example.com)" in remedy and "letmein" not in remedy
+    assert "Remove" not in remedy
+    assert hub.loaded == [] and not (hub.folder() / "modules.json").exists()
 
 
-def test_the_file_at_the_end_of_the_links_is_named(settings, hub):  # noqa: F811
-    """With only a link gone, the library links the same file again."""
+def test_the_file_at_the_end_of_a_link_is_not_named(settings, hub):  # noqa: F811
+    """A server chose where the link leads, and that can be a file of the user. Without the link,
+    the file is downloaded to its place."""
     settings(egress_policy="ask")
     for name in _NAMES:
         hub.put(name)
@@ -249,8 +255,13 @@ def test_the_file_at_the_end_of_the_links_is_named(settings, hub):  # noqa: F811
         link.symlink_to(blob)
     except (OSError, NotImplementedError) as exc:  # Windows without the privilege
         pytest.skip(f"no symlinks here: {exc}")
-    remedy = _refusal()[1]
-    assert str(link) in remedy and str(blob) in remedy
+    said, remedy = _refusal()
+    assert f"Remove {link}, then run this again to download" in remedy
+    assert str(blob) not in said + remedy
+    link.unlink()
+    _load()
+    assert [asked.name for asked in hub.asked] == ["config.json"]
+    assert blob.read_bytes() == b"other" and not link.is_symlink()
 
 
 @pytest.mark.parametrize("name", ["adapter_config.json", "3_Dense/config.json"])
@@ -263,12 +274,23 @@ def test_a_file_that_was_not_published_is_refused(settings, hub, name):  # noqa:
     hub.put("1_Pooling/.DS_Store")
     hub.put(".cache/huggingface/config.json")
     _load()
-    more = hub.put(name)
+    hub.put(name)
     said, remedy = _refusal()
-    assert said.startswith(f"Refused: {name} of the embedding model embeddinggemma2 ")
-    assert "is not one of the published files" in said
-    assert remedy == f"Remove {more}, then run this again."
+    assert "embeddinggemma2 holds a file that is not one of the published ones" in said
+    # Whoever put it there chose its name, and this text reaches an agent.
+    assert name not in said and str(hub.cache) not in said
+    assert remedy == f'Remove the file "{name}" from {hub.folder()}, then run this again.'
     assert len(hub.loaded) == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no file with such a name")
+def test_a_name_that_was_not_published_cannot_write_to_the_terminal(settings, hub):  # noqa: F811
+    settings(egress_policy="deny")
+    for published in _NAMES:
+        hub.put(published)
+    hub.put("a\x1b[2J\n\u202eb.json")
+    said, remedy = _refusal()
+    assert '"a?[2J??b.json"' in remedy and remedy.isprintable() and said.isprintable()
 
 
 def test_a_folder_with_the_name_of_the_model_is_not_taken_for_it(
@@ -329,8 +351,8 @@ def test_the_files_of_another_revision_are_not_checked_and_that_is_said(settings
     hub.given["config.json"] = b"of another revision"
     for _ in range(2):
         _load(_OTHER)
-    (asked,) = hub.asked
-    assert (asked.revision, asked.token) == (_OTHER, False)
+    assert sorted(asked.name for asked in hub.asked) == _NAMES
+    assert {asked.revision for asked in hub.asked} == {_OTHER}
     assert [folder for folder, _options in hub.loaded] == [str(hub.folder(_OTHER))] * 2
     download, unchecked = [r.getMessage() for r in caplog.records]
     assert "Downloading" in download

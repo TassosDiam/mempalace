@@ -1,8 +1,9 @@
 """Whether the files of a local model are the ones that were published.
 
 A model comes from the Hugging Face Hub, or from a mirror (``HF_ENDPOINT``) or a proxy in its place,
-which decides what it gives for a name and a revision. The library compares only the size. Another
-model gives other vectors, and nothing else would show it: a search just finds less.
+which decides what it gives for a name and a revision. ``huggingface_hub`` compares only the size of
+what it downloads. Another model gives other vectors, and nothing else would show it: a search just
+finds less.
 
 This is no protection from somebody who can write to the files of the user, and so to the record.
 """

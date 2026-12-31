@@ -87,11 +87,11 @@ os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 
 # huggingface_hub names the coding agent it runs under in its user agent, and
 # gets the list of agents from huggingface.co: a request about once a day, also
-# when the model is already in its cache. Both ``embeddinggemma`` embedders load
-# through it, so a palace that never leaves the machine would still contact the
-# Hub. The library reads the variable when it is imported, so the same limit
-# holds as for ONNX Runtime above. setdefault, as above. A model that is not in
-# the cache yet is still downloaded.
+# when the model is already in its cache. The libraries that load
+# ``embeddinggemma2`` use it, so a palace that never leaves the machine could
+# still contact the Hub. The library reads the variable when it is imported, so
+# the same limit holds as for ONNX Runtime above. setdefault, as above. A model
+# that is not in the cache yet is still downloaded.
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 
 # BLAS/OpenMP thread pools are capped by the long-lived server entry points

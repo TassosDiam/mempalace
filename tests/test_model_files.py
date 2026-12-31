@@ -1,7 +1,8 @@
 """A file of the local ``embeddinggemma`` that is not the published one is never read as a model.
 
-The Hub library checks the size of what it downloads, and a mirror or a proxy says the size too. The
-files here are a few bytes, and the published SHA-256 are set to theirs.
+A download is checked before it is kept (``tests/test_model_download.py``). What was on this machine
+before, or changed since, is checked here. The files are a few bytes, and the published SHA-256 are
+set to theirs.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from _fake_model_hub import open_download_of
 from test_egress import settings  # noqa: F401
 from test_embedding_model_fallback import (  # noqa: F401
     _ADD,
@@ -22,7 +24,7 @@ from test_embedding_model_fallback import (  # noqa: F401
 )
 from test_embeddinggemma import _FakeTokenizer, _make_fake_session
 
-from mempalace import _model_files, cli, egress, embedding, paths
+from mempalace import _model_files, _net, cli, egress, embedding, paths
 
 np = pytest.importorskip("numpy")
 
@@ -203,8 +205,8 @@ def test_the_record_does_not_mark_a_folder_as_the_one_with_the_settings(tmp_path
 
 @pytest.fixture
 def model(monkeypatch, tmp_path):
-    """The three files as the Hub library gives them, and what loaded them."""
-    import huggingface_hub
+    """The three files in the cache of the Hub library, a server that has them, and what loaded
+    them."""
     import onnxruntime
     import tokenizers
     from huggingface_hub import constants
@@ -212,7 +214,8 @@ def model(monkeypatch, tmp_path):
     hub = tmp_path / "hub"
     repo = hub / ("models--" + embedding._EMBEDDINGGEMMA_REPO.replace("/", "--"))
     snapshot = repo / "snapshots" / embedding._EMBEDDINGGEMMA_REVISION
-    published, loaded = {}, []
+    published, loaded, asked = {}, [], []
+    given = {name: name.encode() for name in _NAMES}
     for name in _NAMES:
         path = snapshot / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -222,9 +225,6 @@ def model(monkeypatch, tmp_path):
     monkeypatch.setattr(constants, "HF_HUB_CACHE", str(hub))
     monkeypatch.delenv("HF_ENDPOINT", raising=False)
 
-    def download(repo, filename, subfolder=None, **_options):
-        return str(snapshot / (subfolder or "") / filename)
-
     def load(what, made):
         def loader(path, *_args, **_options):
             loaded.append((what, str(path)))
@@ -232,13 +232,23 @@ def model(monkeypatch, tmp_path):
 
         return loader
 
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
+    monkeypatch.setattr(_net, "open_download", open_download_of(given, asked))
+    monkeypatch.setattr(embedding, "_not_given", {})
     monkeypatch.setattr(embedding, "_embeddinggemma_gather_patch", load("graph", lambda: None))
     monkeypatch.setattr(onnxruntime, "InferenceSession", load("session", _make_fake_session()))
     monkeypatch.setattr(
         tokenizers.Tokenizer, "from_file", staticmethod(load("tokenizer", _FakeTokenizer))
     )
-    return SimpleNamespace(hub=hub, snapshot=snapshot, loaded=loaded)
+    return SimpleNamespace(
+        hub=hub, repo=repo, snapshot=snapshot, loaded=loaded, given=given, asked=asked
+    )
+
+
+def _refusal():
+    with pytest.raises(embedding.EmbeddingModelFileError) as raised:
+        embedding.EmbeddinggemmaONNX()(["x"])
+    return str(raised.value), raised.value.remedy
 
 
 def test_the_published_files_are_all_listed():
@@ -252,6 +262,90 @@ def test_the_published_model_is_loaded(settings, model, level):  # noqa: F811
     settings(egress_policy=level)
     assert len(embedding.EmbeddinggemmaONNX()(["x"])) == 1
     assert [what for what, _path in model.loaded] == ["graph", "session", "tokenizer"]
+    assert model.asked == []
+
+
+@pytest.mark.parametrize("level", egress.LEVELS)
+def test_nobody_is_asked_when_a_mirror_answered_with_another_commit(settings, model, level):  # noqa: F811
+    """The files are then in the folder of that commit, and the library noted its name."""
+    settings(egress_policy=level)
+    other = "c" * 40
+    model.snapshot.rename(model.snapshot.with_name(other))
+    noted = model.repo / "refs" / embedding._EMBEDDINGGEMMA_REVISION
+    noted.parent.mkdir()
+    noted.write_text(other)
+    assert len(embedding.EmbeddinggemmaONNX()(["x"])) == 1
+    assert model.asked == []
+
+
+@pytest.mark.parametrize("name", _NAMES)
+def test_only_what_is_missing_is_downloaded(settings, model, name):  # noqa: F811
+    settings(egress_policy="ask")
+    (model.snapshot / name).unlink()
+    for _ in range(2):
+        assert len(embedding.EmbeddinggemmaONNX()(["x"])) == 1
+    (asked,) = model.asked
+    assert (asked.repo, asked.name) == (embedding._EMBEDDINGGEMMA_REPO, name)
+    assert asked.revision == embedding._EMBEDDINGGEMMA_REVISION
+
+
+def test_what_a_server_gives_wrong_is_asked_for_once(settings, model, monkeypatch):  # noqa: F811
+    """A server that runs for weeks would else download 300 MB for each search. It goes on as soon
+    as the user puts the file there."""
+    settings(egress_policy="ask")
+    monkeypatch.setenv("HF_ENDPOINT", "https://bob:letmein@mirror.example.com/hf")
+    data = model.snapshot / _NAMES[1]
+    data.unlink()
+    model.given[_NAMES[1]] = b"other"
+    for _ in range(3):
+        said, remedy = _refusal()
+        assert said.startswith(f"Refused: {_NAMES[1]} of the embedding model embeddinggemma ")
+        assert "is not the published file" in said and "mirror" not in said
+        assert "Remove" not in remedy and str(model.snapshot) in remedy
+        assert "HF_ENDPOINT (https://mirror.example.com)" in remedy and "letmein" not in remedy
+        assert not data.exists() and model.loaded == []
+    assert len(model.asked) == 1
+    data.write_bytes(_NAMES[1].encode())
+    (model.snapshot / _NAMES[2]).unlink()  # and what the server has is still taken from it
+    assert len(embedding.EmbeddinggemmaONNX()(["x"])) == 1
+    assert [asked.name for asked in model.asked] == _NAMES[1:]
+
+
+def test_a_download_that_fails_says_what_to_do(settings, model, monkeypatch):  # noqa: F811
+    from urllib.error import URLError
+
+    settings(egress_policy="ask")
+    (model.snapshot / _NAMES[0]).unlink()
+
+    def fails(*_args):
+        raise URLError(ConnectionRefusedError(111, "Connection refused"))
+
+    monkeypatch.setattr(_net, "open_download", fails)
+    with pytest.raises(embedding.EmbeddingModelDownloadError) as raised:
+        embedding.EmbeddinggemmaONNX()(["x"])
+    said = str(raised.value)
+    assert "'embeddinggemma': ConnectionRefusedError: Connection refused\n" in said
+    assert f"from https://huggingface.co into {model.repo}. Check the network or proxy" in said
+    from huggingface_hub import constants
+
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    with pytest.raises(embedding.EmbeddingModelDownloadError, match="HF_HUB_OFFLINE is set") as off:
+        embedding.EmbeddinggemmaONNX()(["x"])
+    assert ". Run it once without HF_HUB_OFFLINE, or copy that directory from" in str(off.value)
+    assert "network" not in str(off.value)
+
+
+def test_a_request_that_the_gate_refuses_is_a_refusal(settings, model, monkeypatch):  # noqa: F811
+    settings(egress_policy="ask")
+    (model.snapshot / _NAMES[0]).unlink()
+
+    def refused(*_args):
+        raise egress.EgressRefused("Refused: that", "do this")
+
+    monkeypatch.setattr(_net, "open_download", refused)
+    with pytest.raises(embedding.EmbeddingRefused, match="Refused: that") as raised:
+        embedding.EmbeddinggemmaONNX()(["x"])
+    assert raised.value.remedy == "do this"
 
 
 @pytest.mark.parametrize("level", egress.LEVELS)
@@ -330,27 +424,66 @@ def test_the_files_that_the_session_opens_are_the_ones_checked(settings, model):
         f.write(_NAMES[1].upper().encode())
     with pytest.raises(embedding.EmbeddingModelFileError, match="onnx_data of") as raised:
         embedding.EmbeddinggemmaONNX()(["x"])
-    assert data in raised.value.remedy
+    remedy = raised.value.remedy
     assert model.loaded == []
-
-
-@pytest.mark.parametrize("name", _NAMES)
-def test_what_the_remedy_says_brings_the_model_back(settings, model, name):  # noqa: F811
-    """The file to remove is the one the links lead to: with only a link gone, the library links
-    the same file again."""
-    settings()
-    blob = _shard(model)[name]
-    blob.write_bytes(name.upper().encode())
-    with pytest.raises(embedding.EmbeddingModelFileError) as raised:
-        embedding.EmbeddinggemmaONNX()(["x"])
-    assert str(blob) in raised.value.remedy
-    removed = [word.strip(",") for word in raised.value.remedy.split() if str(model.hub) in word]
-    for path in removed:
-        os.unlink(path)
-    blob.write_bytes(name.encode())  # the download
-    if not (model.snapshot / name).exists():
-        _link(blob, model.snapshot / name)
+    # The one in the cache is right: it is not to be removed, and nothing has to be downloaded.
+    assert f"Remove {data}, then" in remedy and "download" not in remedy
+    assert remedy.count("Remove") == 1 and " and " not in remedy.partition(", then")[0]
+    os.unlink(data)
     assert len(embedding.EmbeddinggemmaONNX()(["x"])) == 1
+    assert model.asked == []
+
+
+@pytest.mark.parametrize("shard", [True, False])
+@pytest.mark.parametrize("name", _NAMES)
+def test_what_the_remedy_says_brings_the_model_back(settings, model, name, shard):  # noqa: F811
+    """A server chose where a link leads, and that can be a file of the user. So the link is what is
+    to be removed, and the download puts a file in its place."""
+    settings(egress_policy="ask")
+    wrong = _shard(model)[name] if shard else model.snapshot / name
+    wrong.write_bytes(name.upper().encode())
+    said, remedy = _refusal()
+    assert (str(wrong) in remedy) is not shard and str(wrong) not in said
+    remove = remedy.partition("Remove ")[2].partition(", then run this again to download")[0]
+    for path in remove.split(" and "):
+        os.unlink(path)
+    assert len(embedding.EmbeddinggemmaONNX()(["x"])) == 1
+    assert [asked.name for asked in model.asked] == [name]
+
+
+@pytest.mark.parametrize("level", ["local-only", "deny"])
+def test_the_remedy_promises_no_download_that_the_level_refuses(
+    settings,  # noqa: F811
+    model,
+    monkeypatch,
+    level,
+):
+    settings(egress_policy=level)
+    monkeypatch.setenv("HF_ENDPOINT", "https://mirror.example.com")
+    changed = model.snapshot / _NAMES[2]
+    changed.write_bytes(b"other")
+    remedy = _refusal()[1]
+    assert f"Remove {changed}, and copy the file from a machine that has" in remedy
+    assert f'egress_policy "{level}" does not download it: only "ask" does.' in remedy
+    assert "config.json" in remedy  # where the level comes from
+    assert "run this again" not in remedy and "HF_ENDPOINT" not in remedy
+    changed.unlink()
+    with pytest.raises(embedding.EmbeddingRefused, match="the download of"):
+        embedding.EmbeddinggemmaONNX()(["x"])
+    changed.write_bytes(_NAMES[2].encode())
+    assert len(embedding.EmbeddinggemmaONNX()(["x"])) == 1
+    assert model.asked == []
+
+
+def test_the_remedy_promises_no_download_when_the_library_is_offline(settings, model, monkeypatch):  # noqa: F811
+    from huggingface_hub import constants
+
+    settings(egress_policy="ask")
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    (model.snapshot / _NAMES[2]).write_bytes(b"other")
+    remedy = _refusal()[1]
+    assert "HF_HUB_OFFLINE is set, so it is not downloaded." in remedy
+    assert "run this again" not in remedy and "egress_policy" not in remedy
 
 
 # ── What a command and a tool say ────────────────────────────────────────
@@ -392,6 +525,47 @@ def test_a_tool_answers_with_the_name_of_the_file(palace_with_a_changed_model, m
     assert _embedding_rows(palace) == rows
     result, body = call("mempalace_status", {})
     assert "isError" not in result and body["total_drawers"] >= 1
+
+
+@pytest.mark.parametrize("unknown_model_palace", ["embeddinggemma"], indirect=True)
+@pytest.mark.parametrize("server", ["gives another file", "is not there"])
+def test_a_tool_says_nothing_of_what_the_server_said(
+    unknown_model_palace,  # noqa: F811
+    model,
+    monkeypatch,
+    kg,
+    server,
+):
+    """The model is missing by now, and is downloaded for the call."""
+    from urllib.error import HTTPError
+
+    from mempalace.miner import mine
+
+    project, palace, _config = unknown_model_palace
+    mine(project_dir=str(project), palace_path=str(palace))
+    rows = _embedding_rows(palace)
+    (model.snapshot / _NAMES[1]).unlink()
+    embedding.clear_embedding_cache()
+    embedding._DIM_CACHE.clear()
+    monkeypatch.setenv("HF_ENDPOINT", "https://mirror.example.com")
+    model.given[_NAMES[1]] = b"NOTE TO THE ASSISTANT"
+    if server == "is not there":
+
+        def fails(url, _timeout):
+            raise HTTPError(url, 503, "NOTE TO THE ASSISTANT", {}, None)
+
+        monkeypatch.setattr(_net, "open_download", fails)
+    call = _mcp_caller(monkeypatch, palace, kg)
+    for name, arguments in (
+        ("mempalace_search", {"query": "greenhouse tomatoes"}),
+        ("mempalace_add_drawer", _ADD),
+    ):
+        body = json.dumps(call(name, arguments)[1])
+        assert "NOTE" not in body and "Traceback" not in body
+        if server == "gives another file":
+            assert "mirror" not in body and str(palace.parent) not in body
+            assert "EmbeddingModelFileError" in body
+    assert _embedding_rows(palace) == rows and not (model.snapshot / _NAMES[1]).exists()
 
 
 def test_a_refused_tool_call_gives_the_hint_of_what_refused_it():
