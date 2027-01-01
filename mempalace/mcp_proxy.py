@@ -42,6 +42,7 @@ from .hub_client import (
 from .mcp_session import refusal, scoped
 from .output_filter import answer
 from .paths import home_as_tilde
+from .personal.logs import hide as hide_in_the_log
 from .stored_text import dumps_client
 from .update_awareness import cached_update_status, schedule_update_check
 
@@ -452,6 +453,7 @@ def main() -> None:
     # A long-lived server: cap BLAS/OpenMP pools before mcp_server loads numpy.
     cap_server_blas_threads()
     overwrite_freed_memory()
+    hide_in_the_log("stderr")
     argv = sys.argv[1:]
     if not _is_plain_stdio_invocation(argv):
         from . import mcp_server

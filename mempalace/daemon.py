@@ -907,7 +907,9 @@ def _ensure_lifecycle_logging() -> None:
     if _lifecycle_logging_ready:
         return
 
-    formatter = logging.Formatter(_LIFECYCLE_FORMAT)
+    from .personal.logs import Formatter
+
+    formatter = Formatter(_LIFECYCLE_FORMAT)
 
     stdout_handler = logging.StreamHandler(sys.stdout)
     stdout_handler.setLevel(logging.INFO)
@@ -1896,9 +1898,11 @@ def _cmd_serve(args) -> None:
 def main(argv: list[str] | None = None) -> None:
     from ._freed_memory import overwrite_freed_memory
     from .egress import install_guard
+    from .personal.logs import hide as hide_in_the_log
 
     install_guard()
     overwrite_freed_memory()
+    hide_in_the_log("stdout", "stderr")  # both end in daemon.log
     parser = argparse.ArgumentParser(description="MemPalace daemon internals")
     sub = parser.add_subparsers(dest="command", required=True)
     serve = sub.add_parser("serve")

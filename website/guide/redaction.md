@@ -59,15 +59,16 @@ Names have no form that a rule could know, so you list them: [`mempalace persona
 The number tells the entries apart, and the digit after the dot says which form of the name was there. What is stored keeps the real words, so your own search finds them, and a backup or an export with the filter off has them. It covers all that is shown to an agent, and what a command prints of files and folders too.
 
 - **An agent can use a stand-in as the name.** In a question, in the name of a wing or an agent, and in a text to store, MemPalace puts the real words back. What is stored holds the name, and the answer shows the stand-in again.
-- **Some stay as they are written.** In `x[PERSON_1]y` the name would be shown, so the stand-in is stored, and the answer lists it under `kept_as_text`. Where that would change what a call means, as in an id or in a new text for a drawer that exists, the call is refused and the message says why.
+- **Some stay as they are written.** In `x[PERSON_1]y` the name would be shown, so the stand-in is stored, and the answer lists it under `kept_as_text`. The same goes for one that stands for nothing in your list. Where that would change what a call means, as in an id, a path or the name of a wing, the call is refused and the message says why.
 - **The same holds in the terminal and in Hermes.** `mempalace search "where is [PERSON_1]" --wing "[PERSON_1]"` looks for the name, and `mempalace logstream append` stores it. A folder of yours that is really called `[PERSON_1]` stays that folder.
 - **A model that helps with your palace reads stand-ins too.** What it says of them is kept with the real words: in a closet, in the plan of `mempalace kg normalize`, and in what `mempalace rooms propose` says of a room. A room that it names after a stand-in is refused.
 - **Names come back only from your own list.** What a hook stores from a conversation stays word for word.
 - **A patch is refused too** when names in it are hidden, since it would not apply. `mempalace artifact get ID --out FILE` writes it to a file as it was stored.
 - **Another machine of yours gets the real words** when it asks for the agent logstream.
+- **The log of a server has no names either**, so you can copy lines of it into a report. That holds for its stderr and for `MEMPALACE_LOG_FILE`. An application that loads the server itself keeps its own log as it is, and so does `hook.log`.
 - **Without the list nothing is shown.** When `personal.json` is missing, damaged or has fewer entries than the palace was used with, no stored text is shown and the message says what to do. Your sessions are still stored.
 
-At the end of a drawer a name can be cut in two. Three letters or more of it are hidden there, and with them a whole word that ends or begins like one of your names.
+At the end of a drawer a name can be cut in two. Three letters or more of it are hidden there, and with them a whole word that ends or begins like one of your names. When an agent adds text on that side of the drawer, a word that was cut is stored as the whole name, and a whole word as it was. From then on it is shown there, as anywhere else: with only `Maria Lanari` in your list, `Maria` alone is not hidden. Add the first name as a form of its own if it should be.
 
 With embeddings from [an API](/guide/configuration), the vectors are made of what is shown. Those from before you turned this on were made of the names, so the two match a little less well.
 

@@ -415,9 +415,11 @@ def main():
 
     from .._freed_memory import overwrite_freed_memory
     from ..egress import install_guard
+    from ..personal.logs import hide as hide_in_the_log
 
     install_guard()
     overwrite_freed_memory()
+    hide_in_the_log("stderr")
     _args = _parse_args()
     _apply_server_flags(palace=_args.palace, backend=_args.backend, read_only=_args.read_only)
 

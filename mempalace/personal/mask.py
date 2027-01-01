@@ -229,6 +229,12 @@ def _homes(homes: Iterable[str], reads: Iterable[Reading]) -> List[Hit]:
 
 # ── Of this installation ─────────────────────────────────────────────────
 
+
+def without_a_list() -> Mask:
+    """A mask for what is said while the list cannot be used: it knows the home folder alone."""
+    return Mask(Known({}, Listed({}), paths.home_folders()))
+
+
 _lock = threading.Lock()
 _cached: Optional[Known] = None
 

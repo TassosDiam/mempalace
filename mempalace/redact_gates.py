@@ -947,6 +947,13 @@ def _mask():
     return mask.current(call.opened if call is not None else None)
 
 
+def personal_line(text: str) -> str:
+    """``text``, which this package said of what it does, without personal data. A secret in it stays:
+    that is for who wrote it."""
+    mask = _mask()
+    return text if mask is None else mask.text(text, said=True)
+
+
 def _count_personal(mask) -> None:
     hidden = _HIDDEN.get()
     if hidden is not None:

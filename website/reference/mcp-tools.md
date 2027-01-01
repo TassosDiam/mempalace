@@ -289,7 +289,7 @@ Fetch a single drawer by ID — returns full content and metadata.
 
 **Returns:** `{ drawer_id, content, wing, room, metadata }` where `metadata.source_file`, when present, is the basename only — the absolute path written by the miners is reduced before the dict is returned to MCP clients.
 
-A drawer mined from a file with bytes that are not valid UTF-8 carries `metadata.source_encoding`. Responses show such a byte as U+FFFD, because some clients' JSON parsers reject the escape that would carry it; the palace keeps the byte. With `include_source_bytes: true` the response adds `source_bytes_base64`, the drawer text's exact source bytes. When a secret in the text is hidden, they are the bytes of the text as shown, and `source_bytes_note` says so.
+A drawer mined from a file with bytes that are not valid UTF-8 carries `metadata.source_encoding`. Responses show such a byte as U+FFFD, because some clients' JSON parsers reject the escape that would carry it; the palace keeps the byte. With `include_source_bytes: true` the response adds `source_bytes_base64`, the drawer text's exact source bytes. When a secret or [personal data](/guide/redaction#personal-data) in the text is hidden, they are the bytes of the text as shown, and `source_bytes_note` says so.
 
 ---
 

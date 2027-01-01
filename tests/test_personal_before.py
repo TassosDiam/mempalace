@@ -3,6 +3,7 @@ left as it was shown is byte for byte what it was."""
 
 from __future__ import annotations
 
+import base64
 import json
 import random
 import time
@@ -248,6 +249,77 @@ def test_a_name_that_was_cut_is_whole_where_more_comes_behind_it():
     assert _over(was, "[PERSON_1] has the lamp") == "ren has the lamp"
     assert _over(was, "[PERSON_1], has the keys") == "ren, has the keys"
     assert _over(was, "Now [PERSON_1] has the keys") == "Now Kostas Vren has the keys"
+
+
+WHOLE = {
+    "PERSON_1": ("Kostas Vren",),
+    "PERSON_2": ("Μαρία Λανάρη",),
+    "PERSON_3": ("Κώστας Βρεν",),
+    "HOST_1": ("harbour-box", "85.72.14.9"),
+}
+
+
+@pytest.mark.parametrize(
+    "was, shown",
+    [
+        ("We walked down to the harbour", "We walked down to the [HOST_1]"),
+        ("The keys are with Kostas", "The keys are with [PERSON_1]"),
+        ("The keys are with KOSTAS", "The keys are with [PERSON_1]"),
+        ("Το είπε η Μαρία", "Το είπε η [PERSON_2]"),
+        ("Το είπε η Μαρίας", "Το είπε η [PERSON_2]"),  # in another case
+        ("Μίλησα με τον Κώστα", "Μίλησα με τον [PERSON_3]"),  # and one that is shorter
+    ],
+)  # fmt: skip
+def test_a_word_that_is_also_the_start_of_a_name_stays_where_more_comes_behind_it(cfg, was, shown):
+    """It was not cut, so nothing says that it was the name."""
+    entries.save(WHOLE)
+    assert _shown(was) == shown
+    way = _way(was)
+    text = way.of({"drawer_id": "d", "content": shown + ". Then we went home."})["content"]
+    assert text == was + ". Then we went home." and not way.kept
+    assert _over(was, "Late. " + shown) == "Late. " + was
+
+
+@pytest.mark.parametrize(
+    "was, shown",
+    [
+        ("box of nails on the shelf", "[HOST_1] of nails on the shelf"),
+        ("Vren is also the name of a street", "[PERSON_1] is also the name of a street"),
+        ("Λανάρη λέγεται", "[PERSON_2] λέγεται"),
+    ],
+)  # fmt: skip
+def test_and_one_that_is_the_end_of_a_name_where_more_comes_before_it(cfg, was, shown):
+    entries.save(WHOLE)
+    assert _shown(was) == shown
+    way = _way(was)
+    text = way.of({"drawer_id": "d", "content": "For later. " + shown})["content"]
+    assert text == "For later. " + was and not way.kept
+
+
+@pytest.mark.parametrize(
+    "was, text, stored",
+    [
+        # Cut inside a word, or inside an address, where every number looks whole.
+        ("it is Kostas Vr", "it is [PERSON_1] now", "it is Kostas Vren now"),
+        ("it is Kost", "it is [PERSON_1] now", "it is Kostas Vren now"),
+        ("ren has it", "So [PERSON_1] has it", "So Kostas Vren has it"),
+        ("the box is 85.72.14", "the box is [HOST_1.2] now", "the box is 85.72.14.9 now"),
+        # A word that stays where it was, and one that comes beside the rest of the name.
+        ("it is with Kostas", "it was with [PERSON_1]", "it was with Kostas"),
+        ("it is with Kostas", "it is with [PERSON_1] Vren", "it is with Kostas Vren"),
+    ],
+)
+def test_what_was_cut_is_still_the_whole_name(cfg, was, text, stored):
+    entries.save(WHOLE)
+    assert _over(was, text) == stored
+
+
+def test_such_a_word_is_not_put_back_where_it_would_be_a_part_of_another(cfg):
+    entries.save(WHOLE)
+    way = _way("it is with Kostas")
+    text = "it is with [PERSON_1]s"
+    assert way.of({"drawer_id": "d", "content": text})["content"] == text
+    assert list(way.kept) == ["[PERSON_1]"]
 
 
 def test_a_new_name_that_ends_as_another_begins_is_opened(cfg):
@@ -544,3 +616,25 @@ def test_a_drawer_that_is_not_in_the_palace_is_said_to_be_missing(served):
     given = {"drawer_id": "drawer_shop_general_none", "content": "[PERSON_1.2] has the lamp"}
     answer = _said(_call("mempalace_update_drawer", given))
     assert answer["success"] is False and "not found" in answer["error"]
+
+
+@pytest.mark.parametrize(
+    "text, shown, hidden",
+    [
+        ("caf\u00e9, and the last is Kostas Vr", "caf\u00e9, and the last is [PERSON_1]", True),
+        ("ren took the caf\u00e9 lamp", "[PERSON_1] took the caf\u00e9 lamp", True),
+        ("the caf\u00e9 of Kostas Vren is shut", "the caf\u00e9 of [PERSON_1] is shut", True),
+        ("the caf\u00e9 is shut", "the caf\u00e9 is shut", False),
+    ],
+)
+def test_the_bytes_of_a_piece_are_those_of_what_is_shown(served, text, shown, hidden):
+    """Nobody can read a name in base64 but the one who asked for it."""
+    _fill(text, source_encoding="windows-1252")
+    (drawer_id,) = _rows()
+    asked = {"drawer_id": drawer_id, "include_source_bytes": True}
+    drawer = _said(_call("mempalace_get_drawer", asked))
+    assert drawer["content"] == shown
+    assert base64.b64decode(drawer["source_bytes_base64"]).decode("windows-1252") == shown
+    assert ("source_bytes_note" in drawer) is hidden
+    if hidden:
+        assert drawer["source_bytes_note"].startswith("personal data in the content is hidden")

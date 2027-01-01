@@ -9,6 +9,7 @@ import subprocess
 
 import pytest
 
+from mempalace import _agents
 from mempalace.cli import main
 from mempalace.personal import entries, palace_record
 
@@ -27,7 +28,8 @@ def home(tmp_path, monkeypatch):
     for name in ("LOGNAME", "USER", "LNAME", "USERNAME"):
         monkeypatch.setenv(name, "ubuntu")
     monkeypatch.setattr("socket.gethostname", lambda: "localhost")
-    monkeypatch.delenv("CLAUDECODE", raising=False)
+    for name in _agents.VARIABLES:
+        monkeypatch.delenv(name, raising=False)
     return folder
 
 
@@ -250,13 +252,28 @@ def test_a_palace_that_cannot_be_told_does_not_stop_the_command(run, tmp_path):
 
 
 @pytest.mark.parametrize("argv", [("init",), ("list", "--show")])
-def test_an_agent_is_not_shown_the_names(run, monkeypatch, argv):
+@pytest.mark.parametrize("variable", _agents.VARIABLES)
+def test_an_agent_is_not_shown_the_names(run, monkeypatch, argv, variable):
     """What an agent reads goes to its provider."""
     run("personal", "add", "person", "Kostas Vren")
-    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv(variable, "1")
     code, out, err = run("personal", *argv, answers={})
     assert code == 1 and "your own terminal" in err and "Vren" not in out + err
+    assert variable in err  # for a user whose own terminal has it
     assert run.asked == []
+
+
+def test_an_empty_variable_is_no_agent(run, monkeypatch):
+    run("personal", "add", "person", "Kostas Vren")
+    monkeypatch.setenv("CODEX_THREAD_ID", "")
+    assert "Kostas Vren" in run("personal", "list", "--show")[1]
+
+
+def test_what_shows_no_name_runs_for_an_agent(run, monkeypatch):
+    monkeypatch.setenv("CODEX_THREAD_ID", "1")
+    assert run("personal", "add", "person", "Kostas Vren")[0] == 0
+    code, out, err = run("personal", "list")
+    assert code == 0 and "PERSON_1" in out and "Vren" not in out + err
 
 
 # ── init ─────────────────────────────────────────────────────────────────

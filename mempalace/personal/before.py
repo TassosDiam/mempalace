@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Container, Dict, List, NamedTuple, Optional, S
 from .. import redact as _redact
 from ..redact_gates import redact_value
 from . import entries as _entries
+from .edges import OF_WORDS
 from .spans import HOME
 
 if TYPE_CHECKING:
@@ -41,11 +42,13 @@ _BEFORE = 4  # what the same word before it is worth: in many languages that one
 
 class Mark(NamedTuple):
     """Where a stand-in or a ``~`` was shown, and what was stored there. A stand-in that is a part of
-    the stored text stands for itself."""
+    the stored text stands for itself. ``at_the_edge`` are whole words that were hidden only because
+    the text begins or ends with them."""
 
     start: int
     shown: str
     words: str
+    at_the_edge: bool = False
 
     @property
     def is_hidden(self) -> bool:
@@ -115,14 +118,14 @@ class Before:
                 stand_in = HOME if hit.name == HOME else f"[{hit.name}]"
                 shown += text[at : hit.start], stand_in
                 length += hit.start - at
-                hidden[length] = text[hit.start : hit.end]
+                hidden[length] = text[hit.start : hit.end], hit.rank == OF_WORDS
                 at, length = hit.end, length + len(stand_in)
             shown += text[at:], BETWEEN
             length += len(text) - at + len(BETWEEN)
         self.shown = "".join(shown[:-1])
         self._seen = _seen(self.shown)
         self.marks = [
-            Mark(start, token, hidden.get(start, token)) for start, token, _, _ in self._seen
+            Mark(start, token, *hidden.get(start, (token,))) for start, token, _, _ in self._seen
         ]
         self._alike: Dict[str, _Alike] = {}
 

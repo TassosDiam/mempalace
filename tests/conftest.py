@@ -369,6 +369,18 @@ def _fresh_one_shot_warnings():
 
 
 @pytest.fixture(autouse=True)
+def _no_palace_of_another_test():
+    """Forget the palaces that a command of an earlier test was given with ``--palace``.
+
+    The process keeps them as long as it runs, and a palace that was used with a longer list of names
+    stops every answer. So whether a test passed hung on which others ran before it in its process.
+    """
+    from mempalace.personal import palace_record
+
+    palace_record._given.clear()
+
+
+@pytest.fixture(autouse=True)
 def _utc_local_zone(monkeypatch):
     """Read naive legacy timestamps as UTC so results don't depend on the host zone.
 

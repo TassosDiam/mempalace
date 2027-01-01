@@ -78,6 +78,14 @@ def test_a_part_of_a_name_at_the_end_of_a_drawer_is_no_part_of_an_answer():
     assert "Kos;" not in (opened("The lantern of [PERSON_1]; and more") or "")
 
 
+def test_a_word_there_that_was_not_cut_is_what_it_was(cfg):
+    """It can be of somebody else, and a fact about that one is none about the name."""
+    entries.save({"PERSON_1": ("Kostas Vren",)})
+    opened = gates.model_answers("The keys are with Kostas", "Vren is a street")
+    assert opened("the keys: with [PERSON_1], they say") == "the keys: with Kostas, they say"
+    assert opened("[PERSON_1] is a street, they say") == "Vren is a street, they say"
+
+
 def test_every_text_that_it_read_counts():
     opened = gates.model_answers("the first drawer", "η λάμπα της Μαρίας εδώ")
     assert opened("η λάμπα της [PERSON_2] εδώ") == "η λάμπα της Μαρίας εδώ"

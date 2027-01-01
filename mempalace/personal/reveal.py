@@ -47,7 +47,7 @@ from .. import paths, redact as _redact
 from ..redact import PersonalListUnavailable
 from . import entries as _entries, mask as _mask, names as _names
 from .before import Before
-from .edges import OF_A_PART
+from .edges import OF_WORDS
 from .fields import ID as OF_AN_ID, WING, kind_of
 from .lookup import Lookup, NotFound, Place
 from .reading import readings
@@ -84,6 +84,7 @@ class _StandIn(NamedTuple):
     words: Optional[str]  # what it stands for; None where that is not known
     there: bool = False  # whether that is what is stored in the text that this one is put over
     beside: bool = False  # and the letters right beside it are the same too
+    at_the_edge: bool = False  # whole words that are no name, and are shown anywhere else
 
 
 class Arguments:
@@ -275,6 +276,7 @@ class Arguments:
                 *(start, start + len(mark.shown), mark.shown, mark.words),
                 there=True,
                 beside=before.is_beside_the_same(mark, text, start),
+                at_the_edge=mark.at_the_edge,
             )
             for start, mark in there.items()
         ]
@@ -315,7 +317,7 @@ class Arguments:
             if not lost:
                 break
             found = [
-                one._replace(words=self._mask.form(one.shown[1:-1]), there=False, beside=False)
+                _StandIn(one.start, one.end, one.shown, self._mask.form(one.shown[1:-1]))
                 if number in lost
                 else one
                 for number, one in enumerate(found)
@@ -417,8 +419,9 @@ class Arguments:
         quote: str,
         piece: bool = False,
     ) -> Tuple[Set[_StandIn], Set[_StandIn]]:
-        """Which of ``left`` are hidden in ``text`` when all of them are opened, and which of these
-        were a part of a name at the edge of the text, which is hidden in a ``piece`` alone."""
+        """Which of ``left`` are hidden in ``text`` when all of them are opened, or need not be, and
+        which of these were a part of a name at the edge of the text, which is hidden in a ``piece``
+        alone."""
         pieces = _pieces(text, left, write)
         pieces[0], pieces[-1] = quote + pieces[0], pieces[-1] + quote
         whole = "".join(pieces)
@@ -428,12 +431,11 @@ class Arguments:
         hidden, parts = set(), set()
         for one, begins, end in zip(left, ends[::2], ends[1::2]):
             i = bisect.bisect_right(starts, begins) - 1
-            if i < 0 or hits[i].end < end:
-                continue
-            if hits[i].rank == OF_A_PART:
-                if one.there:
-                    parts.add(one)
-            hidden.add(one)
+            is_hidden = i >= 0 and hits[i].end >= end
+            if is_hidden or one.at_the_edge:
+                hidden.add(one)
+            if is_hidden and hits[i].rank >= OF_WORDS and one.there:
+                parts.add(one)
         # The secrets are taken out before it is stored, and one can be a part of a value: in
         # "http://a:name@host" the name is a password.
         with _redact.reading():

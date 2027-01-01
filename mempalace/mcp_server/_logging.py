@@ -2,6 +2,8 @@
 if __name__ != "mempalace.mcp_server":
     raise ImportError(f"{__name__} is an implementation fragment; import mempalace.mcp_server")
 
+from ..personal.logs import Formatter as _LogFormatter
+
 
 class _MempalaceLogFilter(logging.Filter):
     """Pass only records emitted by mempalace's own loggers.
@@ -54,6 +56,10 @@ def _init_logging() -> None:
     still subject to the host's root level — a host wanting INFO diagnostics in
     the file should not raise root above INFO. The standalone path pins INFO.
 
+    Both handlers hide the names of the personal list and the home folder while
+    ``redact_personal`` is on (:mod:`mempalace.personal.logs`). A host's own handlers
+    get the records as they are.
+
     Failure modes:
 
     * Invalid path (missing directory, no perms, Windows NUL byte) → the file
@@ -92,7 +98,7 @@ def _init_logging() -> None:
             # both paths set it here instead of relying on logging's default.
             # The file stream adds a timestamp + level so an appended line can
             # be correlated across restarts; stderr stays bare (host-formatted).
-            file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+            file_handler.setFormatter(_LogFormatter("%(asctime)s %(levelname)s %(message)s"))
             # File is a mempalace-only diagnostic stream; keep host / library
             # records out so it stays useful when the handler rides on a
             # host-owned root logger.
@@ -111,10 +117,12 @@ def _init_logging() -> None:
             root.addHandler(file_handler)
     else:
         # Standalone server: own the unconfigured root logger as before.
-        handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)]
+        stderr_handler = logging.StreamHandler(sys.stderr)
+        stderr_handler.setFormatter(_LogFormatter("%(message)s"))
+        handlers: list[logging.Handler] = [stderr_handler]
         if file_handler is not None:
             handlers.append(file_handler)
-        logging.basicConfig(level=logging.INFO, format="%(message)s", handlers=handlers)
+        logging.basicConfig(level=logging.INFO, handlers=handlers)
 
     if file_handler_error is not None:
         logging.getLogger(__name__).warning(

@@ -82,14 +82,12 @@ def hide(command: str) -> None:
     ``sys.stdout``, and is read by :func:`of_a_hook`."""
     if command in commands.NEVER:
         return
-    from .. import paths
     from ..redact import PersonalListUnavailable, why_unavailable
     from ..redact_gates import personal_enabled
 
     if not personal_enabled():
         return
-    from .listed import Listed
-    from .mask import Known, Mask, current
+    from .mask import current, without_a_list
 
     mask: Optional[Mask]
     try:
@@ -100,7 +98,7 @@ def hide(command: str) -> None:
             print(f"mempalace: {why}", file=sys.stderr)
             mask = None
         elif command in _RUN_WITH_NO_LIST:
-            mask = Mask(Known({}, Listed({}), paths.home_folders()))
+            mask = without_a_list()
         else:
             raise
     sys.stdout, sys.stderr = Screen(sys.stdout, mask), Screen(sys.stderr, mask)

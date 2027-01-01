@@ -49,6 +49,7 @@ from .hub_client import (  # noqa: E402
 from .mcp_instructions import LIGHT_MCP_SERVER_INSTRUCTIONS, with_stand_ins  # noqa: E402
 from .mcp_session import of_this_session, refuse_tool, scoped  # noqa: E402
 from .output_filter import answer  # noqa: E402
+from .personal.logs import hide as hide_in_the_log  # noqa: E402
 from .query_parser import (  # noqa: E402
     QueryParseError,
     parse_coordinate_input,
@@ -1704,6 +1705,7 @@ def main():
     # fallback can import mcp_server (and with it numpy).
     cap_server_blas_threads()
     overwrite_freed_memory()
+    hide_in_the_log("stderr")
     parser = argparse.ArgumentParser(description="MemPalace Lightweight MCP Server")
     parser.add_argument("--palace", help="Path to palace directory")
     parser.add_argument("--collection", help="Chroma collection name")

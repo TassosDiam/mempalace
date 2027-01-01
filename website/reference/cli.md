@@ -271,7 +271,7 @@ How a form is found in a text:
 - Anything else is a form of its own, such as a nickname or the name in Latin letters.
 - An `account` stays visible in `owner/repository`, where an agent needs it.
 
-`init` and `list --show` print names, so they do not run for an agent. The other commands never repeat a name.
+`init` and `list --show` print names, so they do not run for an agent. They know one by a variable that it leaves in the shells it opens: Claude Code, Codex, Cursor, Antigravity, Gemini CLI, OpenCode, and any that sets `AI_AGENT`. An agent that leaves none of these is not told from you. The other commands never repeat a name.
 
 ## `mempalace export`
 

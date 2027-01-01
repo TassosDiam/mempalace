@@ -1406,22 +1406,25 @@ def _with_source_bytes(payload: dict) -> dict:
 
     A client shows a stray source byte as U+FFFD; these bytes are what the
     source held for this drawer's text (newlines as read, in text mode). With
-    a secret in the text they are the bytes of the text that is shown.
+    something in the text that is hidden they are the bytes of the text that is
+    shown.
     """
     import base64
 
     from ..fsio import encode_source
-    from ..redact_gates import output_value
+    from ..redact_gates import counting_hidden, output_piece, output_value
 
     encoding = payload.get("metadata", {}).get("source_encoding")
     if not encoding:
         return payload
-    # The filter of the answer cannot see into base64, so what it would hide goes first.
-    content = output_value(payload["content"])
+    # The filter of the answer cannot see into base64, so what it would hide goes first. It reads a
+    # drawer as a piece of a longer text.
+    with counting_hidden(outside_too=True) as hidden:
+        content = output_value(output_piece(payload["content"]))
     if content != payload["content"]:
         payload["content"] = content
         payload["source_bytes_note"] = (
-            "secrets in the text are hidden, so these are not the exact bytes of the source"
+            f"{hidden.what()} hidden, so these are not the exact bytes of the source"
         )
     try:
         raw = encode_source(content, encoding)

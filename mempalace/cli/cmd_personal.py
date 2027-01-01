@@ -31,8 +31,14 @@ def _personal_error(why: str) -> None:
 
 def _not_for_an_agent() -> None:
     """What an agent reads goes to its provider, so the names are shown to the user alone."""
-    if _run_by_an_agent():
-        _personal_error("this shows names that are hidden from agents; run it in your own terminal")
+    from .. import _agents
+
+    left = _agents.variable()
+    if left:
+        _personal_error(
+            "this shows names that are hidden from agents; run it in your own terminal "
+            f"({left} is set, as in the shell of an agent)"
+        )
 
 
 def _save_personal(args, before, after) -> None:
