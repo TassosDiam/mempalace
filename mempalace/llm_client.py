@@ -293,7 +293,7 @@ def post_json(url: str, body: dict, headers: dict, timeout: float) -> dict:
         detail = ""
         if e.code not in (401, 403):  # auth errors often echo the key back
             try:
-                detail = e.read().decode("utf-8", errors="replace")[:ECHO_LIMIT]
+                detail = echoed(e.read().decode("utf-8", errors="replace"))
             except Exception:
                 pass
         raise LLMError(f"HTTP {e.code} from {url}: {detail or e.reason}", status=e.code) from e
@@ -307,14 +307,18 @@ def post_json(url: str, body: dict, headers: dict, timeout: float) -> dict:
         raise LLMError(f"Cannot reach {url}: {e}") from e
 
 
+# What the shared detector does not know: how a message writes an address, and short keys. A
+# placeholder of its own counts as a part of the value it stands in.
+_GONE = r"\[redacted [^\]]{1,100}\]"
 _SECRETS = (
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{6,}"), "sk-***"),
     (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=\-]+"), "Bearer ***"),
     # user:password@ in a URL's authority
-    (re.compile(r"(//)[^/@\s]*@"), r"\1***@"),
+    (re.compile(rf"(//)(?:{_GONE}|[^/@\s])*@"), r"\1***@"),
     (
         re.compile(
-            r"(?i)([?&](?:(?:api[_-]?)?key|(?:access[_-]?)?token|secret|password|auth)=)[^&\s]+"
+            r"(?i)([?&](?:(?:api[_-]?)?key|(?:access[_-]?)?token|secret|password|auth)=)"
+            rf"(?:{_GONE}|[^&\s])+"
         ),
         r"\1***",
     ),
@@ -326,10 +330,32 @@ ECHO_LIMIT = 500
 
 
 def redact_secrets(text: str) -> str:
-    """Mask API keys an endpoint, URL or echoed reply may carry into a message."""
+    """Mask API keys an endpoint, URL or echoed reply may carry into a message.
+
+    The detector that reads all other text before it is shown goes first, since a rule above can
+    take the start of a value and leave the rest, as of a password with an "@" in it. When it does
+    not work the message is withheld, with the cause in its place."""
+    from .redact import SecretPatternsUnavailable, why_unavailable
+    from .redact_gates import counting_hidden, output_value
+
+    try:
+        with counting_hidden():  # a key in a message is not one that the palace holds
+            text = output_value(text)
+    except SecretPatternsUnavailable as exc:
+        return f"[not shown: {why_unavailable(exc)}]"
     for pattern, replacement in _SECRETS:
         text = pattern.sub(replacement, text)
     return text
+
+
+def echoed(reply: str) -> str:
+    """What an error message repeats of an endpoint's own ``reply``: its first ``ECHO_LIMIT``
+    characters, read for keys before they are cut off, since half a key matches no rule. Raises
+    ``SecretPatternsUnavailable`` when the detector does not work."""
+    from .redact_gates import counting_hidden, output_preview
+
+    with counting_hidden():
+        return output_preview(reply, ECHO_LIMIT)
 
 
 _FENCED = re.compile(r"```[a-zA-Z]*\s*([\s\S]*?)\s*```")

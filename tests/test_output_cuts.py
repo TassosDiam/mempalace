@@ -168,7 +168,6 @@ CUTS = {
     "embedding.py": {
         _PART: ["order[start:start + self._batch_size]", "texts[start:start + _EF_API_BATCH]"],
         _LIST: ["parts[:i]"],
-        _REPLY: ["str(data)[:ECHO_LIMIT]", "str(data.get('error', data))[:ECHO_LIMIT]"],
     },
     "entities.py": {
         _LIST: ["ranked[:max_entities]"],
@@ -222,7 +221,7 @@ CUTS = {
         ],
     },
     "llm_client.py": {
-        _REPLY: ["e.read().decode('utf-8', errors='replace')[:ECHO_LIMIT]", "text[start:covered]"],
+        _REPLY: ["text[start:covered]"],
     },
     "logstream.py": {
         _LIST: ["…[:limit]"],

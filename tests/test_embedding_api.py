@@ -530,6 +530,24 @@ def test_echoed_response_body_is_masked(monkeypatch, body):
     assert "Incorrect API key" in str(raised.value)
 
 
+# Invented, and joined here so that no scanner takes this file for a leak.
+GITHUB_KEY = "ghp_" + "aB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1gH3jK5"
+
+
+@pytest.mark.parametrize("lead", [0, 470], ids=["whole", "where the reply is cut"])
+@pytest.mark.parametrize(
+    "envelope", [list, lambda parts: {"error": "".join(parts)}], ids=["no object", "no data"]
+)
+def test_echoed_response_body_hides_the_key_of_any_provider(monkeypatch, envelope, lead):
+    body = envelope(["." * lead + f" refused {GITHUB_KEY} here"])
+    monkeypatch.setattr("mempalace.llm_client.urlopen", _responding(body))
+    ef = embedding.OpenAICompatEmbeddingFunction("http://127.0.0.1", "m")
+    with pytest.raises(embedding.EmbeddingAPIError) as raised:
+        ef(["a"])
+    assert GITHUB_KEY[:12] not in str(raised.value)
+    assert " refused " in str(raised.value)
+
+
 def test_echoed_response_body_is_truncated(monkeypatch):
     monkeypatch.setattr("mempalace.llm_client.urlopen", _responding({"error": "x" * 5000}))
     ef = embedding.OpenAICompatEmbeddingFunction("http://127.0.0.1", "m")

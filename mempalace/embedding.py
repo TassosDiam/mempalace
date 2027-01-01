@@ -1420,18 +1420,17 @@ class OpenAICompatEmbeddingFunction:
         """
         import numpy as np
 
-        from mempalace.llm_client import ECHO_LIMIT
+        from mempalace.llm_client import echoed
 
         if not isinstance(data, dict):
             raise EmbeddingAPIError(
-                f"Embedding API at {self._url} returned a non-object response: "
-                f"{str(data)[:ECHO_LIMIT]}"
+                f"Embedding API at {self._url} returned a non-object response: {echoed(str(data))}"
             )
         rows = data.get("data")
         if not isinstance(rows, list):
             raise EmbeddingAPIError(
                 f"Embedding API at {self._url} returned no 'data' array: "
-                f"{str(data.get('error', data))[:ECHO_LIMIT]}"
+                f"{echoed(str(data.get('error', data)))}"
             )
         if len(rows) != n:
             raise EmbeddingAPIError(

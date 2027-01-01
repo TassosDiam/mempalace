@@ -318,6 +318,117 @@ def test_external_refusal_masks_endpoint_credentials():
     _assert_masked(str(raised.value))
 
 
+# ── the shared detector reads the messages too ──────────────────────────
+
+# Invented, and joined here so that no scanner takes this file for a leak.
+PROVIDER_KEYS = {
+    "github": "ghp_" + "aB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1gH3jK5",
+    "huggingface": "hf_" + "QwErTyUiOpAsDfGhJkLzXcVbNmQwErTyUi",
+    "google": "AIza" + "SyB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1gH3j",
+    "aws": "AKIA" + "QZ3XW5CV7BN2MK4L",
+}
+
+
+def _error_from(body, code=500, url="http://127.0.0.1"):
+    """The ``LLMError`` of a request that the endpoint answers with ``body``."""
+    from urllib.error import HTTPError
+
+    err = HTTPError(url, code, "Server Error", {}, io.BytesIO(body.encode()))
+    with patch("mempalace.llm_client.urlopen", side_effect=err):
+        with pytest.raises(LLMError) as raised:
+            post_json(url, {}, {}, timeout=5)
+    return raised.value
+
+
+@pytest.mark.parametrize("kind", sorted(PROVIDER_KEYS))
+def test_an_error_hides_the_key_of_any_provider(kind):
+    message = str(_error_from(f"upstream refused {PROVIDER_KEYS[kind]} for this model"))
+    assert PROVIDER_KEYS[kind][6:] not in message
+    assert message.startswith("HTTP 500 from http://127.0.0.1: upstream refused ")
+    assert message.endswith(" for this model")
+
+
+def test_an_error_hides_a_key_that_its_cut_falls_in():
+    from mempalace.llm_client import ECHO_LIMIT
+
+    key = PROVIDER_KEYS["github"]
+    message = str(_error_from("." * (ECHO_LIMIT - 21) + " " + key + " was refused"))
+    assert key[:12] not in message
+
+
+def test_an_error_hides_all_of_a_value_that_no_short_rule_reads_to_its_end():
+    message = str(_error_from('{"api_key": "abcdEFGH1234+restOFtheVALUE/56"}'))
+    assert "restOFtheVALUE" not in message
+
+
+def test_an_error_keeps_the_address_readable_where_it_hid_a_login():
+    url = "http://bob:Xk7pQ2vR9z@127.0.0.1/v1?key=" + PROVIDER_KEYS["google"]
+    message = str(_error_from("no such model", url=url))
+    assert message == "HTTP 500 from http://***@127.0.0.1/v1?key=*** no such model"
+    assert str(LLMError(message)) == message
+
+
+@pytest.mark.parametrize("password", ["Xk7pQ@2vR9zWm4", "Xk7pQ/2vR9zWm4"])
+def test_an_error_hides_all_of_a_password_that_holds_a_mark_of_the_address(password):
+    assert str(LLMError(f"Cannot reach http://bob:{password}@127.0.0.1/v1")) == (
+        "Cannot reach http://***@127.0.0.1/v1"
+    )
+
+
+def test_an_error_repeats_only_the_start_of_a_long_reply():
+    message = str(_error_from("model not found " + "." * 5000))
+    assert "model not found" in message
+    assert len(message) < 1000
+
+
+@pytest.mark.parametrize(
+    "reply, kept",
+    [
+        (
+            "Unsupported parameter: 'max_tokens' is not supported with this model. "
+            "Use 'max_completion_tokens' instead.",
+            "max_completion_tokens",
+        ),
+        (
+            "Unsupported value: 'temperature' does not support 0.1 with this model. "
+            "Only the default (1) value is supported.",
+            "temperature",
+        ),
+        ("'response_format.type' must be 'json_schema' or 'text'", "response_format"),
+    ],
+)
+def test_an_error_keeps_the_words_that_a_retry_looks_for(reply, kept):
+    body = json.dumps({"error": {"message": reply, "param": "max_tokens", "code": None}})
+    message = str(_error_from(body, code=400))
+    assert message == f"HTTP 400 from http://127.0.0.1: {body}"
+    assert kept in message
+
+
+def test_an_error_shows_no_reply_when_the_detector_does_not_work(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "config.json").write_text('{"secret_patterns": ["("]}')
+    error = _error_from(f"upstream refused {PROVIDER_KEYS['github']}", code=503)
+    assert str(error) == (
+        "[not shown: secret redaction is unavailable (fix secret_patterns in config.json)]"
+    )
+    assert error.status == 503
+
+
+def test_an_error_masks_keys_also_with_the_filter_of_what_is_shown_off(monkeypatch):
+    monkeypatch.setenv("MEMPALACE_REDACT_OUTPUT", "0")
+    assert "SECRET1234567" not in str(LLMError("token sk-SECRET1234567 rejected"))
+
+
+@pytest.mark.parametrize("rest", ["", "." * 600], ids=["whole", "cut"])
+def test_a_key_in_an_error_is_not_counted_as_one_that_is_stored(rest):
+    from mempalace.redact_gates import counting_hidden
+
+    with counting_hidden() as hidden:
+        message = str(_error_from(f"refused {PROVIDER_KEYS['github']} {rest}"))
+    assert PROVIDER_KEYS["github"] not in message
+    assert hidden.count == 0
+
+
 # ── OllamaProvider ──────────────────────────────────────────────────────
 
 
