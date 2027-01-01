@@ -328,6 +328,7 @@ LEADS = (
     "\\n", "\\t", "\\r", "\\b", "\\x1b[01;32m", "\x1b[32m", "\\u001b[1m", "\\033[1m", "\\e[32m", "%2F", "%5Cn", "%5cb", "%2F%5Cn",
     "%20", "\\u0020", "\\x20", "&nbsp;", "&#160;", "&quot;", '{"a":"\\n', "\\\\n", "_", "-", "(",
 )  # fmt: skip
+OCTAL = "octal, as git writes the name of a file"
 SPELLINGS = {
     "as it is": str,
     "decomposed": lambda s: unicodedata.normalize("NFD", s),
@@ -335,8 +336,13 @@ SPELLINGS = {
     "json": lambda s: json.dumps(s)[1:-1],
     "html": lambda s: "".join(c if c.isascii() else f"&#{ord(c)};" for c in s),
     "html, hex": lambda s: "".join(c if c.isascii() else f"&#x{ord(c):x};" for c in s),
-    "octal, as git writes the name of a file": lambda s: "".join(
+    OCTAL: lambda s: "".join(
         c if c.isascii() else "".join(f"\\{b:03o}" for b in c.encode()) for c in s
+    ),
+    "JSON in JSON": lambda s: json.dumps(json.dumps(s)[1:-1])[1:-1],
+    "octal in JSON": lambda s: json.dumps(SPELLINGS[OCTAL](s))[1:-1],
+    "bytes, twice": lambda s: "".join(
+        c if c.isascii() else "".join(f"\\\\\\\\x{b:02x}" for b in c.encode()) for c in s
     ),
     "capitals": str.upper,
 }
@@ -358,8 +364,35 @@ def test_an_escape_can_be_escaped_again(times):
     assert found(f"x {spelled} end") == [(spelled, "PERSON_1.2")]
 
 
+@pytest.mark.parametrize("folders", ["Users\\", "a\\b\\\\", "C:\\", "\\\\box\\"])
+@pytest.mark.parametrize("name", ["Μαρία Λανάρη", "Kostas Vren"])
+def test_a_backslash_before_an_escape_stays_out_of_it(folders, name):
+    """The one of a folder of Windows, in JSON and in JSON in JSON."""
+    before, spelled = f"in {folders}", name
+    for _ in range(4):
+        before, spelled = json.dumps(before)[1:-1], json.dumps(spelled)[1:-1]
+        ((where, _),) = found(f"{before}{spelled} end")
+        assert where == spelled, before
+
+
 def test_a_backslash_before_another_letter_is_no_escape():
     assert found("C:\\Kostas", {"PERSON_1": ("ostas",)}) == []
+
+
+@pytest.mark.parametrize("before", ["\\" * n for n in (1, 2, 3, 7, 15)])
+def test_a_quote_in_a_name_is_found_behind_its_backslash(before):
+    """``repr`` writes one so where the text holds the other quote too."""
+    listed = {"PERSON_1": ("Sean O'Brien",), "CLIENT_1": ('The "Lantern" Ltd',)}
+    for real, name in (("Sean O'Brien", "PERSON_1"), ('The "Lantern" Ltd', "CLIENT_1")):
+        spelled = real.replace("'", before + "'").replace('"', before + '"')
+        assert found(f"x {spelled} end", listed) == [(spelled, name)]
+        assert found(f"x {before}'{spelled}{before}\" end", listed) == [(spelled, name)]
+
+
+def test_a_long_row_of_backslashes_is_read_once():
+    started = time.perf_counter()
+    assert found("\\" * 200_000 + " Sean", {"PERSON_1": ("Sean",)}) == [("Sean", "PERSON_1")]
+    assert time.perf_counter() - started < 2
 
 
 def test_an_entity_in_the_middle_of_a_name_is_read():

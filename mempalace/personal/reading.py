@@ -46,14 +46,16 @@ _LAYERS = 4  # an address in a JSON string in a JSON string
 _ODD = re.compile(r"[\\%&\x1b\u0300-\u036f]")
 _ESCAPE = re.compile(
     r"(?P<colour>(?:\x1b|\\e)\[[0-9;]*[A-Za-z])"  # a written \x1b is undone to this first
-    r"|(?P<unit>(?:\\u[0-9a-fA-F]{4})+)"
+    r"|(?P<unit>(?<!\\)(?:\\+u[0-9a-fA-F]{4})+)"
     r"|(?P<percent>(?:%[0-9a-fA-F]{2})+)"
-    r"|(?P<hex>(?:\\x[0-9a-fA-F]{2})+)"
-    r"|(?P<octal>(?:\\[0-3][0-7]{2})+)"  # git writes the name of a file so
+    r"|(?P<hex>(?<!\\)(?:\\+x[0-9a-fA-F]{2})+)"
+    r"|(?P<octal>(?<!\\)(?:\\+[0-3][0-7]{2})+)"  # git writes the name of a file so
     r"|(?P<control>\\[abefnrtv])"
+    r"|(?P<quote>(?<!\\)\\+['\"])"  # repr and JSON
     r"|(?P<entity>&(?:\#[0-9]{1,7}|\#[xX][0-9a-fA-F]{1,6}|[A-Za-z]{2,8});)"
     r"|(?P<accented>[^\W\d_][\u0300-\u036f]+)"
 )
+_ONE = re.compile(r"(\\+)([ux]?)([0-9a-fA-F]+)")
 _Chars = List[Tuple[str, int]]  # characters, each with how much of the text it takes
 
 
@@ -68,6 +70,27 @@ def _of_bytes(raw: bytes, width: int) -> _Chars:
     return chars
 
 
+def _of_rows(piece: str, base: int) -> _Chars:
+    """The characters of escapes that each have a row of backslashes before them. JSON in JSON writes
+    two, and four in the next one. They are undone together: one by one, some would stay between two
+    letters of a word. What is more than such a number is of the text, as in the name of a folder."""
+    chars: _Chars = []
+    raw, width = bytearray(), 0
+    for row, letter, digits in _ONE.findall(piece):
+        own = len(row) & -len(row)
+        more, taken = len(row) - own, own + len(letter) + len(digits)
+        if more or taken != width:
+            chars += _of_bytes(bytes(raw), width)
+            raw.clear()
+        chars += [("\\", 1)] * more
+        width = taken
+        if letter == "u":
+            chars.append((chr(int(digits, base)), width))
+        else:
+            raw.append(int(digits, base))
+    return chars + _of_bytes(bytes(raw), width)
+
+
 def _of_entity(name: str) -> Optional[str]:
     """What ``&name`` is, with the semicolon in ``name``; ``None`` when it is nothing."""
     if name[0] != "#":
@@ -78,19 +101,17 @@ def _of_entity(name: str) -> Optional[str]:
 
 
 def _meant(kind: Optional[str], piece: str) -> Optional[_Chars]:
-    if kind == "unit":
-        return [(chr(int(piece[i + 2 : i + 6], 16)), 6) for i in range(0, len(piece), 6)]
     if kind == "percent":
         return _of_bytes(bytes.fromhex(piece.replace("%", "")), 3)
-    if kind == "hex":
-        return _of_bytes(bytes.fromhex(piece.replace("\\x", "")), 4)
-    if kind == "octal":
-        return _of_bytes(bytes(int(n, 8) for n in piece.split("\\")[1:]), 4)
+    if kind in ("unit", "hex", "octal"):
+        return _of_rows(piece, 8 if kind == "octal" else 16)
     if kind == "entity":
         char = _of_entity(piece[1:])
         return None if char is None else [(char, len(piece))]
     if kind == "accented":
         return [(unicodedata.normalize("NFC", piece)[0], len(piece))]
+    if kind == "quote":
+        return [(piece[-1], len(piece))]
     return [(" ", len(piece))]
 
 

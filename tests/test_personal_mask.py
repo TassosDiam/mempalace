@@ -224,6 +224,38 @@ def test_the_edge_of_a_piece(text, out):
     assert shown(text, piece=True) == out
 
 
+MAIL = {"EMAIL_1": ("pluvnik@zyrqof.example",), "PERSON_1": ("Kostas Vren",)}
+
+
+@pytest.mark.parametrize(
+    "text, out",
+    [
+        ("http://a:[redacted assignment]@zyrqof.example/", "http://a:[redacted assignment][EMAIL_1]/"),
+        ("C:[redacted assignment]@zyrqof.example_x", "C:[redacted assignment][EMAIL_1]_x"),
+        ("to pluvnik@[redacted custom] now", "to [EMAIL_1][redacted custom] now"),
+        ("by Kostas.Vr[redacted custom]", "by [PERSON_1][redacted custom]"),
+        ("[redacted code]vnik@zyrqof.example", "[redacted code][EMAIL_1]"),
+        ("[redacted custom]ren, [redacted code]", "[redacted custom][PERSON_1], [redacted code]"),
+        ("KEY=[redacted assignment] example, Kostas", None),
+        ("Kostas [redacted assignment]; Kostas: [redacted custom]", None),
+        ('"[redacted assignment]", "example"', None),
+        ("[redacted assignment]/vren [redacted custom]:example", None),
+        ("[redacted custom]en [redacted custom]", None),
+        ("[redacted custom]\\nren", None),
+    ],
+)  # fmt: skip
+def test_what_a_secret_took_a_part_of_is_hidden_whole(text, out):
+    """A value of the list can be a password too, or end in one."""
+    assert shown(text, MAIL) == (out or text)
+
+
+def test_a_text_of_secrets_alone_is_read_in_little_time():
+    text = "http://a:[redacted assignment]@zyrqof.example/" * 10_000
+    started = time.perf_counter()
+    assert "zyrqof" not in shown(text, MAIL)
+    assert time.perf_counter() - started < 5
+
+
 @pytest.mark.parametrize("text", ["she met Kos", "ren said so", "in /home/zo", "14.9 answers"])
 def test_the_end_of_a_whole_text_is_no_edge(text):
     assert shown(text) is text

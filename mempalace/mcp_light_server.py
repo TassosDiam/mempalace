@@ -1531,7 +1531,7 @@ class _LightHubProxy:
         underlying = _classify_underlying_tool(tool_name, arguments)
         if not underlying:
             return _unknown_target_error(request.get("id"))
-        refused = refuse_tool(request.get("id"), underlying, parsed)
+        refused = refuse_tool(request.get("id"), underlying)
         if refused is not None:
             return refused
 

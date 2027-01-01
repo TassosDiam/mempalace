@@ -166,7 +166,9 @@ def test_no_tool_of_hermes_shows_a_listed_name(start, server, hidden_names, monk
     for tool, said in shown.items():
         assert '"error"' not in said, (tool, said[:200])
         assert (tool, names_in(said)) == (tool, [])
-        assert names_in(_ask(provider, server, tool)), tool
+    named = {tool for tool in shown if names_in(_ask(provider, server, tool))}
+    # What is like a text is looked for among random ones, so that answer can be without a name.
+    assert set(shown) - named <= {"mempalace_check_duplicate"}
 
 
 def test_nor_does_what_it_puts_in_the_prompt(start, server, hidden_names, monkeypatch):

@@ -657,6 +657,10 @@ def tool_search(
     }
     # Mitigate system prompt contamination.
     sanitized = sanitize_query(query)
+    # Only now: what cuts a question, or says how long it is, reads it as it was given.
+    from ..redact_gates import reveal_query
+
+    asked = reveal_query(sanitized["clean_query"])
     if cli_compatible:
         import contextlib
         import io
@@ -704,7 +708,7 @@ def tool_search(
                         return _model_mismatch_error(exc)
                 _, output = _capture_fd_stdout(
                     lambda: cli_search(
-                        query=query,
+                        query=asked,
                         palace_path=_config.palace_path,
                         wing=wing,
                         room=room,
@@ -746,7 +750,7 @@ def tool_search(
     # which can segfault on segment load when the HNSW index has diverged.
     _refresh_vector_disabled_flag()
     result = search_memories(
-        sanitized["clean_query"],
+        asked,
         palace_path=_config.palace_path,
         wing=wing,
         room=room,
@@ -768,7 +772,7 @@ def tool_search(
         time.sleep(2)
         _refresh_vector_disabled_flag()
         result = search_memories(
-            sanitized["clean_query"],
+            asked,
             palace_path=_config.palace_path,
             wing=wing,
             room=room,
@@ -784,6 +788,8 @@ def tool_search(
         )
         if not _is_transient_index_error(result):
             result["index_recovered"] = True
+    if asked != sanitized["clean_query"] and "query" in result:
+        result["query"] = sanitized["clean_query"]
     if source_of_drawer and isinstance(result.get("filters"), dict):
         # As it was asked: the path that it stands for is not shown.
         result["filters"].pop("source_file", None)

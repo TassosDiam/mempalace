@@ -61,6 +61,8 @@ LISTENER_PROOF_HEADER = "X-MemPalace-Hub-Proof"
 EGRESS_POLICY_HEADER = "X-MemPalace-Egress-Policy"
 # ``1`` when the server also has the audit hook of :func:`mempalace.egress.install_guard`.
 EGRESS_GUARD_HEADER = "X-MemPalace-Egress-Guard"
+# Which names it hides from agents (:mod:`mempalace.personal.agreement`).
+HIDDEN_NAMES_HEADER = "X-MemPalace-Hidden-Names"
 _LISTENER_PROOF_CONTEXT = b"mempalace-hub-listener-proof-v1"
 # The palace daemon proves itself the same way under its own context, so a
 # proof from one service never stands in for the other.
@@ -150,10 +152,13 @@ def _socket_host(host) -> str:
 
 
 class ServerPolicy(NamedTuple):
-    """What a server that proved itself says about its network settings."""
+    """What a server that proved itself says about its settings."""
 
     level: str | None  # its ``egress_policy``; None from a version that has none
     guarded: bool
+    names: str | None = (
+        None  # whether it hides the same names as this process, where both hide some
+    )
 
 
 class ListenerIdentityError(ConnectionError):
@@ -194,7 +199,7 @@ def prove_listener(
     caller's next request goes to the very listener that proved itself. Raises
     :class:`ListenerIdentityError` otherwise; closing ``conn`` is the caller's.
 
-    Returns what the server says about its ``egress_policy``.
+    Returns what the server says about its ``egress_policy`` and the names it hides.
     """
     nonce = secrets.token_urlsafe(24)
     conn.request("GET", f"{path}?nonce={nonce}", headers=dict(headers or {}))
@@ -218,17 +223,24 @@ def prove_listener(
     # Never reconnect behind the caller's back: a new connection would be an
     # unverified one.
     conn.auto_open = 0
+    from .personal import agreement
+
     return ServerPolicy(
-        response.getheader(EGRESS_POLICY_HEADER), response.getheader(EGRESS_GUARD_HEADER) == "1"
+        response.getheader(EGRESS_POLICY_HEADER),
+        response.getheader(EGRESS_GUARD_HEADER) == "1",
+        agreement.compared(key, nonce, response.getheader(HIDDEN_NAMES_HEADER)),
     )
 
 
-def proof_headers(proof: str) -> dict:
-    """What a server answers a client that asked for its proof."""
+def proof_headers(proof: str, names: str | None = None) -> dict:
+    """What a server answers a client that asked for its proof. ``names`` is what it says of those it
+    hides (:func:`mempalace.personal.agreement.said`)."""
     from .egress import guarded, policy
 
     headers = {LISTENER_PROOF_HEADER: proof, EGRESS_POLICY_HEADER: policy().level}
-    return {**headers, EGRESS_GUARD_HEADER: "1"} if guarded() else headers
+    if guarded():
+        headers[EGRESS_GUARD_HEADER] = "1"
+    return {**headers, HIDDEN_NAMES_HEADER: names} if names else headers
 
 
 def write_serverinfo(

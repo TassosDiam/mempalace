@@ -22,10 +22,11 @@ def answer_healthz(
     key: str | None = LISTENER_KEY,
     level: str | None = None,
     guard: bool = False,
+    names=None,
 ) -> bool:
     """Serve ``/healthz`` with the listener proof, and with the ``egress_policy`` ``level`` unless
     the hub is of a version that has none. ``guard`` is whether it says that it has the audit
-    hook. False for any other path.
+    hook, and ``names(key, nonce)`` what it says of the names it hides. False for any other path.
 
     The handler must speak HTTP/1.1 (``protocol_version``) so the connection
     stays open for the request the client sends next.
@@ -47,6 +48,9 @@ def answer_healthz(
             handler.send_header(server_registry.EGRESS_POLICY_HEADER, level)
         if guard:
             handler.send_header(server_registry.EGRESS_GUARD_HEADER, "1")
+        said = names(key, nonce) if names else None
+        if said is not None:
+            handler.send_header(server_registry.HIDDEN_NAMES_HEADER, said)
     handler.end_headers()
     handler.wfile.write(body)
     return True
@@ -75,7 +79,9 @@ class ProvingHub:
         host: str = "127.0.0.1",
         level: str | None = None,
         guard: bool = False,
+        names=None,
     ):
+        self.names = names
         self.key = key
         self.level = level
         self.guard = guard
@@ -93,7 +99,7 @@ class ProvingHub:
 
             def do_GET(self):
                 outer.healthz_hits += 1
-                if not answer_healthz(self, outer.key, outer.level, outer.guard):
+                if not answer_healthz(self, outer.key, outer.level, outer.guard, outer.names):
                     self.send_error(404)
 
             def do_POST(self):

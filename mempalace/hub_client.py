@@ -227,13 +227,34 @@ class HubIdentityError(ConnectionError):
 
 
 class HubRedactionUnavailable(HubIdentityError):
-    """The secret detector could not load, or the request holds the stand-in of a hidden name that
-    the hub would store, so it was not sent.
+    """The secret detector could not load, so the request was not sent.
 
     Raised before any byte leaves this process, like a hub that failed to prove its identity,
     so every caller treats it the same way: nothing was sent, and the call is still its own. Run
     here, the same detector refuses it with a message that says why.
     """
+
+
+class HubHidesOtherNames(egress.EgressRefused):
+    """The names that are hidden from agents here are not those that the hub hides, so it gets
+    nothing that would be taken for somebody else.
+
+    Handled as the refusal of ``egress_policy`` is: the hub holds the writer lease, so the call is
+    not run here instead."""
+
+    hint = "The user has to restart the palace hub, with the same settings folder as here."
+
+    def __init__(self, said: str):
+        super().__init__(
+            f"{said}. Nothing was sent",
+            "Restart the palace hub (`mempalace serve`) from this version, with the same "
+            "MEMPALACE_CONFIG_DIR and redact_personal as here.",
+        )
+
+
+# In the ``_meta`` of a call: its arguments are what was said in a conversation or typed by the user.
+# A stand-in in them is a part of that, so nobody puts a name in its place.
+AS_WRITTEN = "mempalace/as_written"
 
 
 def _redact_request(request: Mapping):
@@ -244,19 +265,49 @@ def _redact_request(request: Mapping):
     if not isinstance(params, Mapping) or not isinstance(params.get("arguments"), Mapping):
         return request
     from .redact import SecretPatternsUnavailable, why_unavailable
-    from .redact_gates import redact_tool_arguments, why_call_refused
+    from .redact_gates import redact_tool_arguments
 
-    name = str(params.get("name"))
     try:
-        refused = why_call_refused(name, params["arguments"])
-        arguments = redact_tool_arguments(name, params["arguments"])
+        arguments = redact_tool_arguments(str(params.get("name")), params["arguments"])
     except SecretPatternsUnavailable as exc:
         raise HubRedactionUnavailable(f"{why_unavailable(exc)}; nothing was sent") from exc
-    if refused is not None:
-        raise HubRedactionUnavailable(refused)
     if arguments is params["arguments"]:
         return request
     return {**request, "params": {**params, "arguments": arguments}}
+
+
+def written_as_is(params) -> bool:
+    """Whether the ``params`` of a call say :data:`AS_WRITTEN`."""
+    meta = params.get("_meta") if isinstance(params, Mapping) else None
+    return isinstance(meta, Mapping) and meta.get(AS_WRITTEN) is True
+
+
+def _check_of_names(request: Mapping):
+    """What judges the names that the hub says it hides (:mod:`mempalace.personal.agreement`) before
+    ``request`` is sent to it; None where there is nothing to judge."""
+    from . import redact_gates
+    from .personal import agreement
+
+    if not isinstance(request, Mapping) or request.get("method") != "tools/call":
+        return None
+    params = request.get("params")
+    if written_as_is(params):
+        return None
+    arguments = params.get("arguments") if isinstance(params, Mapping) else None
+
+    def check(names):
+        if names == agreement.OTHER:
+            raise HubHidesOtherNames(
+                "the palace hub hides other names from agents than this process"
+            )
+        found = None if names == agreement.SAME else redact_gates.stand_in_in(arguments)
+        if found is not None:
+            raise HubHidesOtherNames(
+                f"{found} stands for a value that is hidden from agents, and the palace hub would "
+                "take it as it is written: it is older than this version or has other settings"
+            )
+
+    return check
 
 
 class _Reply:
@@ -388,27 +439,32 @@ class HubClient:
         """POST one JSON-RPC request to ``/mcp``; None for an empty body (a notification).
 
         A tool call's arguments have their secrets redacted first, so nothing this process
-        would not store reaches another one (mempalace.redact_gates)."""
+        would not store reaches another one (mempalace.redact_gates). Stand-ins are sent as they
+        are: the hub runs the tool, and puts the names back."""
         body = dumps_internal(_redact_request(request)).encode("utf-8")
-        with self._open(f"{self.base_url}/mcp", body, timeout) as response:
+        check = _check_of_names(request)
+        with self._open(f"{self.base_url}/mcp", body, timeout, check) as response:
             raw = response.read()
         if not raw:
             return None
         return json.loads(raw.decode("utf-8"))
 
-    def call_tool(self, name: str, arguments: Mapping, *, timeout: float = HUB_PROXY_TIMEOUT_S):
-        """Run one MCP tool in the hub; the raw JSON-RPC response."""
-        return self.post(
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": {"name": name, "arguments": dict(arguments)},
-            },
-            timeout=timeout,
-        )
+    def call_tool(
+        self,
+        name: str,
+        arguments: Mapping,
+        *,
+        timeout: float = HUB_PROXY_TIMEOUT_S,
+        as_written: bool = False,
+    ):
+        """Run one MCP tool in the hub; the raw JSON-RPC response. See :data:`AS_WRITTEN`."""
+        params: dict = {"name": name, "arguments": dict(arguments)}
+        if as_written:
+            params["_meta"] = {AS_WRITTEN: True}
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+        return self.post(request, timeout=timeout)
 
-    def _open(self, url: str, body: bytes, timeout: float):
+    def _open(self, url: str, body: bytes, timeout: float, check=None):
         """Send one request to the verified hub, retrying only a pre-acceptance HTTP 401.
 
         At most two distinct local credentials exist. A 401 means the hub's
@@ -425,6 +481,8 @@ class HubClient:
         for index, token in enumerate(tokens):
             conn = self._verified_connection(min(timeout, HUB_VERIFY_TIMEOUT_S))
             try:
+                if check is not None:
+                    check(self.policy.names if self.policy else None)
                 if token and not egress.stays_here(conn.sock):
                     egress.admit_credential(self.base_url, "the token of the palace hub")
                 conn.sock.settimeout(timeout)
@@ -464,8 +522,9 @@ def forward_tool_call(
     arguments: Mapping[str, object],
     *,
     timeout: float = HUB_TOOL_TIMEOUT_S,
+    as_written: bool = False,
 ) -> tuple[bool, dict | None]:
-    """Run one MCP tool in the palace's live, writable hub.
+    """Run one MCP tool in the palace's live, writable hub. See :data:`AS_WRITTEN`.
 
     Returns ``(handled, result)``, and the first element is the whole contract:
 
@@ -492,7 +551,9 @@ def forward_tool_call(
     except egress.EgressRefused as exc:
         return True, {"success": False, "error": str(exc)}
     try:
-        payload = hub.call_tool(tool_name, arguments, timeout=timeout)
+        payload = hub.call_tool(tool_name, arguments, timeout=timeout, as_written=as_written)
+    except egress.EgressRefused as exc:
+        return True, {"success": False, "error": str(exc)}
     except urllib.error.HTTPError as exc:
         exc.close()
         if exc.code == 401:

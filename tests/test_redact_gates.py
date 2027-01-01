@@ -1922,8 +1922,8 @@ def test_a_config_broken_during_a_call_is_named_by_its_file_only(
     # The config is whole at the argument gate and broken from there on.
     gate = mcp_server.validate_tool_arguments
 
-    def gate_then_break(name, args):
-        checked = gate(name, args)
+    def gate_then_break(name, args, *more):
+        checked = gate(name, args, *more)
         (_config / "config.json").write_text('{"secret_patterns": ["MARKzQ7(unclosed"]}')
         return checked
 
@@ -1967,7 +1967,7 @@ def _hub_capturing(monkeypatch):
     sent = []
 
     @contextlib.contextmanager
-    def fake_open(self, url, body, timeout):
+    def fake_open(self, url, body, timeout, check=None):
         sent.append(body.decode("utf-8"))
         yield io.BytesIO(b'{"jsonrpc": "2.0", "id": 1, "result": {}}')
 

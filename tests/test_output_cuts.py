@@ -101,7 +101,7 @@ NOT_SHOWN = {
         (
             *("capture.py", "privacy.py", "redact.py", "query_parser.py", "query_sanitizer.py"),
             *("personal/edges.py", "personal/listed.py", "personal/reading.py"),
-            "personal/spans.py",
+            *("personal/opened.py", "personal/reveal.py", "personal/spans.py"),
         ),
         "they look for what is to be hidden, or for what is asked",
     ),
@@ -269,6 +269,9 @@ CUTS = {
         ],
         _LIST: ["sorted(matched)[:_ENTITY_METADATA_LIMIT]", "too_short[:_TOO_SHORT_NAMES_SHOWN]"],
     },
+    "output_filter.py": {
+        _LIST: ["kept[:_KEPT_SHOWN]"],
+    },
     "palace_audit.py": {
         _LIST: [
             "names[:keep]",
@@ -294,7 +297,7 @@ CUTS = {
     },
     "personal/mask.py": {
         "what stands between two places that were found": [
-            "joined[m.start():m.end()]",
+            "is_name[m.start():m.end()]",
             "taken[hit.start:hit.end]",
             "text[at:ends]",
             "text[at:hit.start]",
@@ -390,7 +393,7 @@ CUTS = {
         ],
     },
     "tasks.py": {
-        "part of an id": ["slug[:40]"],
+        "part of an id": ["_slug(value)[:_SLUG]"],
     },
     "wing_split.py": {
         _NAME: ["key[:marker]"],

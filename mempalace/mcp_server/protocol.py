@@ -911,7 +911,7 @@ def _coerce_argument(value, schema: dict, where: str, strict: bool = False):
     return value
 
 
-def validate_tool_arguments(tool_name: str, arguments: dict) -> dict:
+def validate_tool_arguments(tool_name: str, arguments: dict, as_written: bool = False) -> dict:
     """Coerce and check ``arguments`` against the tool's input schema.
 
     Shared by every entry point that runs a tool handler (stdio, HTTP, the
@@ -919,7 +919,8 @@ def validate_tool_arguments(tool_name: str, arguments: dict) -> dict:
     door it came through. A JSON null means "not supplied", so the handler's
     default applies, except on a strict property, where it is refused. Keys
     the schema does not declare pass through untouched; filtering them is the
-    caller's job.
+    caller's job. With ``as_written`` a stand-in for a hidden name is a part of
+    the text (:data:`mempalace.hub_client.AS_WRITTEN`).
     """
     props = TOOLS[tool_name]["input_schema"].get("properties", {})
     checked = {}
@@ -928,13 +929,16 @@ def validate_tool_arguments(tool_name: str, arguments: dict) -> dict:
         if value is None and not (schema or {}).get(STRICT_SCHEMA_KEY):
             continue
         checked[key] = value if schema is None else _coerce_argument(value, schema, key)
-    # Secrets are redacted here, before the WAL, the tool, the daemon's queue or a hub sees
-    # them (mempalace.redact_gates).
+    # Stand-ins are opened and secrets are redacted here, before the WAL, the tool or the daemon's
+    # queue sees them (mempalace.redact_gates).
     from ..redact import SecretPatternsUnavailable, why_unavailable
-    from ..redact_gates import redact_tool_arguments, why_call_refused
+    from ..redact_gates import redact_tool_arguments, reveal_arguments
 
     try:
-        refused = why_call_refused(tool_name, checked)
+        refused = None
+        if not as_written:
+            holds = TOOLS[tool_name].get("holds", {})
+            checked, refused = reveal_arguments(tool_name, checked, holds)
         if refused is None:
             return redact_tool_arguments(tool_name, checked)
     except SecretPatternsUnavailable as exc:
@@ -942,7 +946,13 @@ def validate_tool_arguments(tool_name: str, arguments: dict) -> dict:
     raise StandInRefused(refused)
 
 
-def call_tool(req_id, params: dict, internal: bool = False, forward_refused_writes: bool = False):
+def call_tool(
+    req_id,
+    params: dict,
+    internal: bool = False,
+    forward_refused_writes: bool = False,
+    as_written: bool = False,
+):
     """Validate, gate, and run one tools/call.
 
     Returns ``(error_response, None)`` when the call is refused or fails, and
@@ -957,6 +967,9 @@ def call_tool(req_id, params: dict, internal: bool = False, forward_refused_writ
     ``forward_refused_writes`` lets a write refused because the palace daemon
     holds the writer lease run in that daemon instead. Only client transports
     pass it; the daemon itself never does, so it cannot queue work for itself.
+
+    ``as_written``, which the ``_meta`` of a call can say too, is that of
+    ``validate_tool_arguments``.
     """
     if not isinstance(params, dict) or "name" not in params:
         return _json_rpc_error(
@@ -978,6 +991,7 @@ def call_tool(req_id, params: dict, internal: bool = False, forward_refused_writ
     # Default to filtering on inspect failure (safe fallback).
     import inspect
 
+    from ..hub_client import written_as_is
     from ..output_filter import Clean
     from ..redact import SecretPatternsUnavailable
 
@@ -1008,7 +1022,8 @@ def call_tool(req_id, params: dict, internal: bool = False, forward_refused_writ
             ), None
         tool_args = {k: v for k, v in tool_args.items() if k in schema_props}
     try:
-        tool_args = validate_tool_arguments(tool_name, tool_args)
+        as_written = as_written or written_as_is(params)
+        tool_args = validate_tool_arguments(tool_name, tool_args, as_written)
     except ToolArgumentError as e:
         message = f"Invalid params for tool {tool_name}: {e}"
         if isinstance(e, StandInRefused) or isinstance(e.__cause__, SecretPatternsUnavailable):

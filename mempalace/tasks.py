@@ -41,12 +41,33 @@ def validate_task_request(task, *, source: str = "task request") -> dict:
     return task
 
 
+_SLUG = 40  # characters of a slug in an id
+
+
 def task_slug(value: str, fallback: str = "work") -> str:
     """Return a short routing-safe label for task ids and project streams."""
     if not isinstance(value, str):
         raise ValueError("task labels must be strings")
-    slug = re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
-    return slug[:40].rstrip("_") or fallback
+    return _slug(value)[:_SLUG].rstrip("_") or fallback
+
+
+def _slug(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
+
+
+def _shown_slug(value: str, fallback: str = "work") -> str:
+    """:func:`task_slug` of ``value`` as an agent is shown it. The cut can leave half of a hidden
+    name, which no rule finds, and an agent cannot give an id back that has a stand-in in it."""
+    from .redact import SecretPatternsUnavailable
+    from .redact_gates import output_value, personal_enabled, without_names
+
+    if not personal_enabled():
+        return task_slug(value, fallback)
+    try:
+        # Read twice: in a text a name can be spelled as a word, which in an id is a name.
+        return task_slug(output_value({"id": _slug(without_names(value))})["id"], fallback)
+    except SecretPatternsUnavailable:
+        return fallback
 
 
 def task_handoff(correlation_id: str, agent: str) -> str:
@@ -78,7 +99,9 @@ def create_task(
         raise ValueError("task goal must not be empty")
     if not isinstance(done, str) or not done.strip():
         raise ValueError("task definition of done must not be empty")
-    correlation_id = f"task_{task_slug(goal)}_{secrets.token_hex(4)}"
+    correlation_id = f"task_{_shown_slug(goal)}_{secrets.token_hex(4)}"
+    # A stream is where others wait, so its name changes only where it is cut.
+    slug = task_slug if len(_slug(project)) <= _SLUG else _shown_slug
     body = (
         f"Goal:\n{goal}\n\n"
         f"Definition of done:\n{done}\n\n"
@@ -88,7 +111,7 @@ def create_task(
     )
     event = logstream.append_event(
         type="task.request",
-        stream=f"project/{task_slug(project, fallback='project')}",
+        stream=f"project/{slug(project, 'project')}",
         room="delegation",
         from_agent=from_agent,
         to_agent=to_agent,

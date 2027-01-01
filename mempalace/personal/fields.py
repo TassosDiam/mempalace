@@ -78,7 +78,7 @@ FIELDS = (
         filed_at files_failed filtered_by_max_distance filters follow future_facts gitignored
         graph_stats hallways handoff historical_facts hlc hnsw_capacity hnsw_count holder holder_pid
         hop host id_conflicts id_recipe in_process index_current index_recovered installed
-        instructions is_duplicate is_latest_record item items jsonrpc kept kg kind label
+        instructions is_duplicate is_latest_record item items jsonrpc kept kept_as_text kg kind label
         last_activated last_error_at last_method last_modified last_path last_pulled_artifacts
         last_pulled_events last_seen last_status last_success_at library_versions limit match_count
         match_type matched matched_via matches max_distance max_hops mempalace metadata method

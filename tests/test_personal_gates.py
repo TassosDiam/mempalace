@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from mempalace import mcp_session, output_filter, paths, redact, redact_gates as gates
+from mempalace import output_filter, paths, redact, redact_gates as gates
 from mempalace.personal import entries, palace_record
 from mempalace.tool_capabilities import READ_TOOLS, TOOL_CAPABILITIES
 
@@ -343,7 +343,7 @@ def test_with_the_switch_off_a_stand_in_is_a_text(off):
     assert gates.stand_in_in("ask [PERSON_1]") is None
 
 
-# ── A write that holds one is refused ────────────────────────────────────
+# ── A write, where nothing can put the name back ─────────────────────────
 
 
 def _call(name, arguments, door=None):
@@ -357,37 +357,16 @@ def _call(name, arguments, door=None):
 ARGUMENTS = {"wing": "shop", "room": "general", "content": "ask [PERSON_1] first"}
 
 
-def test_a_tool_that_writes_refuses_a_stand_in():
-    answer = _call("mempalace_add_drawer", ARGUMENTS)
-    assert "[PERSON_1] stands for a value" in answer["error"]["message"]
-    assert "nothing was stored" in answer["error"]["message"]
-
-
 @pytest.mark.parametrize("tool", OTHER_TOOLS)
-def test_every_tool_that_does_not_only_read_refuses_it(tool):
-    from mempalace.mcp_server import ToolArgumentError, validate_tool_arguments
-
-    with pytest.raises(ToolArgumentError, match="stands for a value"):
-        validate_tool_arguments(tool, {"a name of no argument": {"deep": ["by [HOST_1]"]}})
+def test_who_cannot_put_it_back_refuses_it_for_every_tool_that_writes(tool):
+    """As Hermes, which runs the tools itself."""
+    why = gates.why_call_refused(tool, {"a name of no argument": {"deep": ["by [HOST_1]"]}})
+    assert "[HOST_1] stands for a value" in why and "nothing was stored" in why
 
 
 @pytest.mark.parametrize("tool", sorted(READ_TOOLS))
-def test_a_tool_that_reads_takes_it(tool):
-    from mempalace.mcp_server import validate_tool_arguments
-
-    given = {"a name of no argument": "by [HOST_1]"}
-    assert validate_tool_arguments(tool, given) == given
-
-
-def test_the_refusal_is_read_also_when_the_list_cannot_be_used(cfg):
-    """All that an answer says is held back then, and the agent would not know what to change."""
-    _damaged(cfg)
-    answer = _call("mempalace_add_drawer", ARGUMENTS)
-    assert "[PERSON_1] stands for a value" in answer["error"]["message"]
-    request = {"id": 1, "method": "tools/call"}
-    request["params"] = {"name": "mempalace_add_drawer", "arguments": ARGUMENTS}
-    answer = output_filter.answer(request, mcp_session.refusal)  # of a session with a hub
-    assert "[PERSON_1] stands for a value" in answer["error"]["message"]
+def test_and_takes_it_for_one_that_reads(tool):
+    assert gates.why_call_refused(tool, {"query": "by [HOST_1]"}) is None
 
 
 @pytest.mark.parametrize(
@@ -423,36 +402,3 @@ def test_with_the_switch_off_it_is_stored(off):
     from mempalace.mcp_server import validate_tool_arguments
 
     assert validate_tool_arguments("mempalace_add_drawer", ARGUMENTS) == ARGUMENTS
-
-
-def test_it_is_not_sent_to_a_hub_either():
-    """A hub can have its switch off, or be older."""
-    from mempalace.hub_client import HubIdentityError, _redact_request
-
-    def request(name):
-        return {"id": 1, "method": "tools/call", "params": {"name": name, "arguments": ARGUMENTS}}
-
-    with pytest.raises(HubIdentityError, match="stands for a value"):
-        _redact_request(request("mempalace_add_drawer"))
-    assert _redact_request(request("mempalace_search")) == request("mempalace_search")
-    refused = mcp_session.refusal(request("mempalace_add_drawer"))
-    assert "stands for a value" in refused["error"]["message"] and refused["id"] == 1
-    assert mcp_session.refusal(request("mempalace_search")) is None
-
-
-def test_the_light_server_refuses_it():
-    from mempalace import mcp_light_server as light
-
-    call = {"action": "add_drawer", **ARGUMENTS}
-    answer = _call("palace_exec", call, light.dispatch_light_stdio_request)
-    assert "stands for a value" in json.dumps(answer), answer
-
-
-def test_nor_does_it_look_for_a_hub_first():
-    from mempalace import mcp_light_server as light
-
-    hub = SimpleNamespace(base_url="http://127.0.0.1:1", info={})
-    proxy = light._LightHubProxy(hub, "/p")
-    proxy._dispatch_to_hub = lambda *_: pytest.fail("the hub was asked")
-    answer = _call("palace_exec", {"action": "add_drawer", **ARGUMENTS}, proxy.handle)
-    assert "stands for a value" in answer["error"]["message"]

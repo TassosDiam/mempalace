@@ -11,7 +11,8 @@ decided here, before a hub hears of the call:
   (:mod:`mempalace.session_scope`).
 * a mine reads the folder of the session and nothing beside it (:mod:`mempalace.mine_scope`), and
   the path in a call is made a full one here: a hub was started in some other folder. With no wing
-  it is filed in that of the project, since a mine takes any folder it is given for a project.
+  it is filed in that of the project, since a mine takes any folder it is given for a project. A
+  stand-in in the path is opened here too, and by the hub in every other argument.
 * a sync with ``apply`` deletes the drawers of that folder and no other. Without it, a sync says
   which drawers have lost their file, and can be about any folder.
 
@@ -125,13 +126,12 @@ def _why_not_stored() -> Optional[str]:
     return None
 
 
-def refuse_tool(req_id, name: str, arguments=None) -> Optional[dict]:
+def refuse_tool(req_id, name: str) -> Optional[dict]:
     """The answer to a call of the tool ``name`` when it writes and nothing of this session is
-    stored, or its ``arguments`` hold the stand-in of a hidden name; else None. A hub can have that
-    switch off, or be older."""
+    stored; else None."""
     why = None if name in _STORES_NOTHING else _why_not_stored()
     if why is None:
-        return _refuse_stand_in(req_id, name, arguments)
+        return None
     return {
         "jsonrpc": "2.0",
         "id": req_id,
@@ -143,17 +143,6 @@ def refuse_tool(req_id, name: str, arguments=None) -> Optional[dict]:
     }
 
 
-def _refuse_stand_in(req_id, name: str, arguments) -> Optional[dict]:
-    from .output_filter import Clean
-    from .redact_gates import why_call_refused
-
-    why = why_call_refused(name, arguments)
-    if why is None:
-        return None
-    # With a list that cannot be used all else that is answered is held back.
-    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": Clean(why)}}
-
-
 def refusal(request) -> Optional[dict]:
     """:func:`refuse_tool` for a JSON-RPC request; None for one that calls no tool."""
     if not isinstance(request, dict) or request.get("method") != "tools/call":
@@ -162,7 +151,7 @@ def refusal(request) -> Optional[dict]:
     name = params.get("name") if isinstance(params, dict) else None
     if not isinstance(name, str):
         return None
-    return refuse_tool(request.get("id"), name, params.get("arguments"))
+    return refuse_tool(request.get("id"), name)
 
 
 def _with_full_path(request) -> tuple:
@@ -180,7 +169,14 @@ def _with_full_path(request) -> tuple:
         return request, None  # it has none, or one that the tool refuses
 
     from . import mine_scope
+    from .redact_gates import reveal_arguments
 
+    # The path is judged here, so a stand-in in it is opened here too and not by a hub.
+    opened, why = reveal_arguments(name, {key: given}, {"path": key})
+    if why is not None:
+        refused = {"success": False, "error": why, "error_class": "ValueError"}
+        return None, _result(request, [_block(refused)], True)
+    given = opened[key]
     folders = _FOLDERS[0] if _FOLDERS else ()
     try:
         given = given or mine_scope.session_folder(folders)

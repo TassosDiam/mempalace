@@ -44,8 +44,10 @@ below, and works also while the gates are off. It changes what is shown, never w
 The user's own data, the names in their list and their home folder, is stored as it is and hidden
 in the same functions when it is shown, where ``redact_personal`` or ``MEMPALACE_REDACT_PERSONAL``
 says so and the filter is on (:func:`personal_enabled`, :mod:`mempalace.personal.mask`). A stand-in
-that a model was shown is not what the user said, so a write that holds one is refused
-(:func:`why_not_stored`). An embedding endpoint and a model get stand-ins (:func:`without_names`).
+that an agent was shown is not what the user said, so in the arguments of a tool the real words are
+put back in its place (:func:`reveal_arguments`, :mod:`mempalace.personal.reveal`). Where nothing
+does that, a write that holds one is refused (:func:`why_not_stored`). An embedding endpoint and a
+model get stand-ins (:func:`without_names`).
 
 ``redact_secrets`` in ``config.json`` turns every gate off when it is the JSON value ``false``; any
 other value leaves them on, with a warning. ``MEMPALACE_REDACT_SECRETS`` in the environment wins
@@ -72,7 +74,7 @@ import json
 import re
 import threading
 from pathlib import Path
-from typing import Any, Callable, FrozenSet, Iterator, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterator, NamedTuple, Optional, Tuple
 
 from . import redact as _redact
 from ._env import env_flag, env_str
@@ -908,13 +910,41 @@ def _count_hidden(before, after) -> None:
         hidden.count += max(1, has - had)
 
 
+class Call:
+    """What one call of a tool did with the stand-ins in its arguments: ``opened`` is what its answer
+    must not say, and ``kept`` the stand-ins that were taken as they are written."""
+
+    def __init__(self) -> None:
+        self.opened: Any = None  # mempalace.personal.opened.Opened
+        self.kept: Dict[str, None] = {}
+
+
+_CALL: contextvars.ContextVar[Optional[Call]] = contextvars.ContextVar("call", default=None)
+
+
+@contextlib.contextmanager
+def one_call() -> Iterator[Call]:
+    """What happens in this block is one call of a tool, with every block like it inside."""
+    call = _CALL.get()
+    if call is not None:
+        yield call
+        return
+    call = Call()
+    token = _CALL.set(call)
+    try:
+        yield call
+    finally:
+        _CALL.reset(token)
+
+
 def _mask():
     """What hides personal data in what is shown, and ``None`` where nobody asked for that."""
     if not personal_enabled():
         return None
     from .personal import mask
 
-    return mask.current()
+    call = _CALL.get()
+    return mask.current(call.opened if call is not None else None)
 
 
 def _count_personal(mask) -> None:
@@ -1065,6 +1095,55 @@ def output_tail(text: str, shown: int) -> str:
 
 
 @_fail_closed
+def reveal_arguments(tool_name: str, arguments, holds: Dict[str, str]) -> Tuple[Any, Optional[str]]:
+    """The arguments of an MCP tool with the real words in the place of stand-ins, and why the call
+    is not to be run, else ``None`` (:mod:`mempalace.personal.reveal`). ``holds`` is what the tool
+    says of its arguments.
+
+    Comes before :func:`redact_tool_arguments`, so that the detector reads what will be stored."""
+    if not arguments or not personal_enabled():
+        return arguments, None
+    from .personal import reveal
+
+    way = reveal.Arguments(holds, writes=tool_name not in READ_TOOLS)
+    try:
+        opened = way.of(arguments)
+    except reveal.NotOpened as exc:
+        return arguments, f"{exc}. The call was not run"
+    _remember(way)
+    return opened, None
+
+
+@_fail_closed
+def reveal_query(query: str) -> str:
+    """What is looked for when an agent asks ``query``. For the search itself, after everything that
+    cuts a question or says how long it is."""
+    if not query or not personal_enabled():
+        return query
+    from .personal import reveal
+
+    way = reveal.Arguments({}, writes=False)
+    opened = way.question(query)
+    _remember(way)
+    if opened == query:
+        return query
+    return redact_tool_arguments("mempalace_search", {"query": opened})["query"]
+
+
+def _remember(way) -> None:
+    call = _CALL.get()
+    if call is None:
+        return
+    if way.opened and call.opened is None:
+        from .personal.opened import Opened
+
+        call.opened = Opened()
+    for shown, words in way.opened.items():
+        call.opened.add(shown, words, shown in way.names)
+    call.kept.update(way.kept)
+
+
+@_fail_closed
 def stand_in_in(value) -> Optional[str]:
     """A stand-in for personal data in ``value``, at any depth, which an agent took from an answer;
     ``None`` when there is none, or names are not hidden.
@@ -1107,7 +1186,8 @@ def why_not_stored(value) -> Optional[str]:
 
 
 def why_call_refused(tool_name: str, arguments) -> Optional[str]:
-    """:func:`why_not_stored` for a call of an MCP tool. One that only reads takes a stand-in."""
+    """:func:`why_not_stored` for a caller that runs a tool without
+    :func:`reveal_arguments`. A tool that only reads takes a stand-in."""
     return None if tool_name in READ_TOOLS else why_not_stored(arguments)
 
 

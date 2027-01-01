@@ -633,8 +633,13 @@ def run_mcp_tool(payload: dict[str, Any]) -> dict[str, Any]:
 
     if name not in mcp_server.TOOLS:
         return {"success": False, "error": f"unknown MCP tool: {name}", "exit_code": 2}
+    # Whoever handed this over showed the names, and put them back. What is still written as a
+    # stand-in is a text.
     refusal, result = mcp_server.call_tool(
-        "daemon-mcp-tool", {"name": name, "arguments": arguments}, internal=not reply_as_mcp
+        "daemon-mcp-tool",
+        {"name": name, "arguments": arguments},
+        internal=not reply_as_mcp,
+        as_written=True,
     )
     if refusal is not None:
         out = _daemon_result_from_mcp_refusal(refusal["error"])

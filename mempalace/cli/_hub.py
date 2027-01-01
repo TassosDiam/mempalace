@@ -312,7 +312,9 @@ def _forward_mine_to_hub(args, palace_path: str, *, include_ignored=None) -> boo
 
     print(f"mempalace: forwarding mine to palace hub {hub.base_url} (pid {hub.pid})")
     try:
-        payload = hub.call_tool("mempalace_mine", arguments, timeout=_HUB_MINE_TIMEOUT_S)
+        payload = hub.call_tool(
+            "mempalace_mine", arguments, timeout=_HUB_MINE_TIMEOUT_S, as_written=True
+        )
     except urllib.error.HTTPError as exc:
         # The hub answered — the request reached it, so no direct fallback.
         print(f"mempalace: hub rejected mine ({exc.code} {exc.reason})", file=sys.stderr)
@@ -465,7 +467,9 @@ def _forward_sync_to_hub(args, palace_path: str) -> bool:
 
     print(f"mempalace: forwarding sync to palace hub {hub.base_url} (pid {hub.pid})")
     try:
-        payload = hub.call_tool("mempalace_sync", arguments, timeout=_HUB_SYNC_TIMEOUT_S)
+        payload = hub.call_tool(
+            "mempalace_sync", arguments, timeout=_HUB_SYNC_TIMEOUT_S, as_written=True
+        )
     except urllib.error.HTTPError as exc:
         # The hub answered - the request reached it, so no direct fallback.
         print(f"mempalace: hub rejected sync ({exc.code} {exc.reason})", file=sys.stderr)

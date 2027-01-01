@@ -14,6 +14,8 @@ JSON-RPC response, so a tool that is added later is behind it too.
   which can be a list. A proxy adds its own to the hub's.
 * The names of the user's list and their home folder are hidden in the same pass where
   ``redact_personal`` is on. They are not in that count: each leaves a stand-in that says what it is.
+* What an agent gave with a stand-in in it was opened on its way in, and a stand-in that could not be
+  was taken as it is written. Then one more block says which: ``{"kept_as_text": ["[PERSON_9]"]}``.
 * Text that passed is marked (:class:`Clean`), so a second way out in the same process does not
   read it again. A mark does not outlive a hop to another process, or any change to the text.
 * When the detector does not work nothing is shown unread. The client gets an error that names the
@@ -31,6 +33,9 @@ from typing import Any, Callable, Optional
 
 COUNT_KEY = "redacted_on_read"
 _HINT = "hidden here but still stored; `mempalace privacy scan` counts what the palace holds"
+KEPT_KEY = "kept_as_text"
+_KEPT_HINT = "nothing was put in the place of these, so each was taken as it is written"
+_KEPT_SHOWN = 20
 _LONGEST_COUNT = 300  # of a hub, whose version can say something else
 
 # What these answer is constant text of this package. A client that connects gets it also when the
@@ -59,7 +64,7 @@ def _filtered(request, run, tool) -> Optional[dict]:
     from . import redact_gates
     from .redact import SecretPatternsUnavailable, why_unavailable
 
-    with redact_gates.counting_hidden() as hidden:
+    with redact_gates.counting_hidden() as hidden, redact_gates.one_call() as call:
         response = run(request)
         if not isinstance(response, dict):
             return response
@@ -69,7 +74,7 @@ def _filtered(request, run, tool) -> Optional[dict]:
             if "error" in out:
                 out["error"] = _error(out["error"], read)
             if "result" in out:
-                out["result"] = _result(out["result"], read, hidden)
+                out["result"] = _with_kept(_result(out["result"], read, hidden), call)
             return out
         except SecretPatternsUnavailable as exc:
             why = why_unavailable(exc)
@@ -98,6 +103,22 @@ def _result(result, read, hidden):
             {"type": "text", "text": Clean(json.dumps({COUNT_KEY: total, "hint": _HINT}))}
         )
     return {"content": blocks, **rest}
+
+
+def _with_kept(result, call):
+    """``result`` and what :class:`~mempalace.redact_gates.Call` says was taken as it is written, once,
+    where the tool took anything."""
+    if not call.kept or not isinstance(result, dict) or "content" not in result:
+        return result
+    said = _first_object(result)
+    if said.get("error") or said.get("success") is False:
+        return result
+    kept, call.kept = list(call.kept), {}
+    told = {KEPT_KEY: kept[:_KEPT_SHOWN], "hint": _KEPT_HINT}
+    if len(kept) > _KEPT_SHOWN:
+        told["more"] = len(kept) - _KEPT_SHOWN
+    block = {"type": "text", "text": Clean(json.dumps(told))}
+    return {**result, "content": [*result["content"], block]}
 
 
 def _count_in(block) -> Optional[int]:

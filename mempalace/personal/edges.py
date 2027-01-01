@@ -21,6 +21,7 @@ _LEAST = 3
 _RANK = 3  # a whole form of the same width says more
 # How much of a text can hold a part of a form, every letter of which is written as six.
 _REACH = 1_300
+_NEAR = 200  # and how much beside a placeholder, of which a text can hold thousands
 _GAP = re.compile(r"\s+|[\W_]{1,3}")
 _IN_ADDRESS = re.compile(r"[._-]")
 _JOINED = re.compile(r"[_-]{1,3}")
@@ -70,9 +71,9 @@ class Edges:
         self._homes = [home for home in homes if re.search(r"[/\\].*[/\\]", home)]
         for entry, forms in entries.items():
             for number, form in enumerate(forms, 1):
-                self._add(stand_in(entry, number), form)
+                self.add(stand_in(entry, number), form)
 
-    def _add(self, name: str, form: str) -> None:
+    def add(self, name: str, form: str) -> None:
         exact = form.startswith(EXACT)
         text = unicodedata.normalize("NFC", spelled(form))
         words, marks, _ = _of(text if exact else fold(text))
@@ -93,6 +94,20 @@ class Edges:
         for read, back in readings(text[shift:]):
             for start, end, name in self._at_the_end(read):
                 yield Hit(shift + back(start), shift + back(end), name, _RANK)
+
+    def beside(self, text: str, start: int, end: int) -> Iterator[Hit]:
+        """What touches the placeholder at ``start`` to ``end`` and is the rest of a value: the secret
+        that was there took a part of it, as in "http://a:name@host" where "name@host" is listed."""
+        for read, back in readings(text[end : end + _NEAR]):
+            for begins, ends, name in self._at_the_start(read):
+                if begins == 0:
+                    yield Hit(end, end + back(ends), name, _RANK)
+        at = max(0, start - _NEAR)
+        before = text[at:start]
+        if before and not before[-1].isspace():
+            for read, back in readings(before):
+                for begins, _, name in self._at_the_end(read):
+                    yield Hit(at + back(begins), start, name, _RANK)
 
     def _at_the_end(self, read: str) -> Iterator[Tuple[int, int, str]]:
         for home in self._homes:

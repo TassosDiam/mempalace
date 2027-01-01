@@ -27,6 +27,7 @@ TOOLS = {
                 },
             },
         },
+        "holds": {"name": "wing"},
         "handler": tool_list_rooms,
     },
     "mempalace_get_taxonomy": {
@@ -59,6 +60,7 @@ TOOLS = {
             },
             "required": ["entity"],
         },
+        "holds": {"name": "entity", "plain": "as_of direction"},
         "handler": tool_kg_query,
     },
     "mempalace_kg_add": {
@@ -95,6 +97,12 @@ TOOLS = {
             },
             "required": ["subject", "predicate", "object"],
         },
+        "holds": {
+            "name": "subject object",
+            "id": "source_closet source_drawer_id",
+            "path": "source_file",
+            "plain": "predicate valid_from valid_to",
+        },
         "handler": tool_kg_add,
     },
     "mempalace_kg_invalidate": {
@@ -112,6 +120,7 @@ TOOLS = {
             },
             "required": ["subject", "predicate", "object"],
         },
+        "holds": {"name": "subject object", "plain": "predicate ended"},
         "handler": tool_kg_invalidate,
     },
     "mempalace_kg_supersede": {
@@ -133,6 +142,7 @@ TOOLS = {
             },
             "required": ["subject", "predicate", "old_object", "new_object"],
         },
+        "holds": {"name": "subject old_object new_object", "plain": "predicate at"},
         "handler": tool_kg_supersede,
     },
     "mempalace_kg_timeline": {
@@ -157,6 +167,7 @@ TOOLS = {
                 },
             },
         },
+        "holds": {"name": "entity", "plain": "limit offset"},
         "handler": tool_kg_timeline,
     },
     "mempalace_kg_stats": {
@@ -180,6 +191,7 @@ TOOLS = {
             },
             "required": ["start_room"],
         },
+        "holds": {"name": "start_room", "plain": "max_hops"},
         "handler": tool_traverse_graph,
     },
     "mempalace_find_tunnels": {
@@ -191,6 +203,7 @@ TOOLS = {
                 "wing_b": {"type": "string", "description": "Second wing (optional)"},
             },
         },
+        "holds": {"name": "wing_a wing_b"},
         "handler": tool_find_tunnels,
     },
     "mempalace_graph_stats": {
@@ -224,6 +237,11 @@ TOOLS = {
             },
             "required": ["source_wing", "source_room", "target_wing", "target_room"],
         },
+        "holds": {
+            "name": "source_wing source_room target_wing target_room",
+            "text": "label",
+            "id": "source_drawer_id target_drawer_id",
+        },
         "handler": tool_create_tunnel,
     },
     "mempalace_list_tunnels": {
@@ -237,6 +255,7 @@ TOOLS = {
                 },
             },
         },
+        "holds": {"name": "wing"},
         "handler": tool_list_tunnels,
     },
     "mempalace_delete_tunnel": {
@@ -248,6 +267,7 @@ TOOLS = {
             },
             "required": ["tunnel_id"],
         },
+        "holds": {"id": "tunnel_id"},
         "handler": tool_delete_tunnel,
     },
     "mempalace_list_hallways": {
@@ -272,6 +292,7 @@ TOOLS = {
                 },
             },
         },
+        "holds": {"name": "wing", "plain": "limit offset"},
         "handler": tool_list_hallways,
     },
     "mempalace_delete_hallway": {
@@ -283,6 +304,7 @@ TOOLS = {
             },
             "required": ["hallway_id"],
         },
+        "holds": {"id": "hallway_id"},
         "handler": tool_delete_hallway,
     },
     "mempalace_follow_tunnels": {
@@ -295,6 +317,7 @@ TOOLS = {
             },
             "required": ["wing", "room"],
         },
+        "holds": {"name": "wing room"},
         "handler": tool_follow_tunnels,
     },
     "mempalace_search": {
@@ -390,6 +413,16 @@ TOOLS = {
             },
             "required": ["query"],
         },
+        "holds": {
+            "query": "query",
+            "name": "wing room",
+            "path": "source_file",
+            "id": "source_of_drawer",
+            "plain": (
+                "limit since before max_distance candidate_strategy cli_compatible "
+                "include_media query_task context"
+            ),
+        },
         "handler": tool_search,
     },
     "mempalace_check_duplicate": {
@@ -405,6 +438,7 @@ TOOLS = {
             },
             "required": ["content"],
         },
+        "holds": {"text": "content", "plain": "threshold"},
         "handler": tool_check_duplicate,
     },
     "mempalace_add_drawer": {
@@ -433,6 +467,11 @@ TOOLS = {
                 },
             },
             "required": ["wing", "room", "content"],
+        },
+        "holds": {
+            "name": "wing room added_by created_by from_agent",
+            "text": "content",
+            "path": "source_file",
         },
         "handler": tool_add_drawer,
     },
@@ -492,6 +531,15 @@ TOOLS = {
             },
             "required": ["items"],
         },
+        "holds": {
+            "name": (
+                "items.wing items.room diary.agent_name diary.topic diary.wing added_by "
+                "created_by from_agent"
+            ),
+            "text": "items.content diary.entry",
+            "fields": "items diary",
+            "plain": "dedup_threshold",
+        },
         "handler": tool_checkpoint,
     },
     "mempalace_delete_drawer": {
@@ -503,6 +551,7 @@ TOOLS = {
             },
             "required": ["drawer_id"],
         },
+        "holds": {"id": "drawer_id"},
         "handler": tool_delete_drawer,
     },
     "mempalace_delete_drawers": {
@@ -531,6 +580,7 @@ TOOLS = {
             },
             "required": ["drawer_ids"],
         },
+        "holds": {"id": "drawer_ids"},
         "handler": tool_delete_drawers,
     },
     "mempalace_mine": {
@@ -616,6 +666,11 @@ TOOLS = {
             },
             "required": ["source"],
         },
+        "holds": {
+            "path": "source include_ignored",
+            "name": "wing agent",
+            "plain": "mode limit dry_run extract include_subagents keep_wing",
+        },
         "handler": tool_mine,
     },
     "mempalace_delete_by_source": {
@@ -641,6 +696,7 @@ TOOLS = {
                 },
             },
         },
+        "holds": {"path": "source_file", "id": "source_of_drawer", "plain": "dry_run confirm"},
         "handler": tool_delete_by_source,
     },
     "mempalace_sync": {
@@ -659,6 +715,7 @@ TOOLS = {
                 },
             },
         },
+        "holds": {"path": "project_dir", "name": "wing", "plain": "apply"},
         "handler": tool_sync,
     },
     "mempalace_get_drawer": {
@@ -678,6 +735,7 @@ TOOLS = {
             },
             "required": ["drawer_id"],
         },
+        "holds": {"id": "drawer_id", "plain": "include_source_bytes"},
         "handler": tool_get_drawer,
     },
     "mempalace_get_drawers": {
@@ -704,6 +762,7 @@ TOOLS = {
             },
             "required": ["drawer_ids"],
         },
+        "holds": {"id": "drawer_ids"},
         "handler": tool_get_drawers,
     },
     "mempalace_list_drawers": {
@@ -743,6 +802,7 @@ TOOLS = {
                 },
             },
         },
+        "holds": {"name": "wing room", "plain": "since before limit offset sort include_content"},
         "handler": tool_list_drawers,
     },
     "mempalace_update_drawer": {
@@ -766,6 +826,7 @@ TOOLS = {
             },
             "required": ["drawer_id"],
         },
+        "holds": {"id": "drawer_id", "over": "content", "name": "wing room"},
         "handler": tool_update_drawer,
     },
     "mempalace_diary_write": {
@@ -799,6 +860,7 @@ TOOLS = {
             # anyOf/oneOf/allOf and drops the whole tools array (400).
             "required": ["agent_name"],
         },
+        "holds": {"name": "agent_name topic wing", "text": "entry content"},
         "handler": tool_diary_write,
     },
     "mempalace_diary_read": {
@@ -821,6 +883,7 @@ TOOLS = {
             },
             "required": ["agent_name"],
         },
+        "holds": {"name": "agent_name wing", "plain": "last_n"},
         "handler": tool_diary_read,
     },
     "mempalace_hook_settings": {
@@ -842,6 +905,7 @@ TOOLS = {
                 },
             },
         },
+        "holds": {"plain": "silent_save desktop_toast"},
         "handler": tool_hook_settings,
     },
     "mempalace_memories_filed_away": {
@@ -922,6 +986,12 @@ TOOLS = {
             },
             "required": ["type", "stream", "room", "from_agent"],
         },
+        "holds": {
+            "name": "stream room topic from_agent to_agent",
+            "id": "correlation_id artifact_ids",
+            "text": "body metadata",
+            "plain": "type branch base_commit status",
+        },
         "handler": tool_event_append,
     },
     "mempalace_task_create": {
@@ -960,6 +1030,11 @@ TOOLS = {
                 "base_commit",
                 "done",
             ],
+        },
+        "holds": {
+            "name": "project from_agent to_agent",
+            "text": "goal done",
+            "plain": "branch base_commit",
         },
         "handler": tool_task_create,
     },
@@ -1040,6 +1115,11 @@ TOOLS = {
                 },
             },
         },
+        "holds": {
+            "name": "stream room topic to_agent from_agent writer",
+            "id": "correlation_id since_event_id before_event_id",
+            "plain": "type status since_created_at limit order preview",
+        },
         "handler": tool_event_list,
     },
     "mempalace_event_wait": {
@@ -1101,6 +1181,11 @@ TOOLS = {
                 },
             },
         },
+        "holds": {
+            "name": "stream room topic to_agent from_agent writer",
+            "id": "correlation_id since_event_id",
+            "plain": "type status since_created_at timeout_ms limit",
+        },
         "handler": tool_event_wait,
     },
     "mempalace_event_ack": {
@@ -1128,6 +1213,7 @@ TOOLS = {
             },
             "required": ["event_id", "from_agent"],
         },
+        "holds": {"id": "event_id", "name": "from_agent topic", "text": "body", "plain": "status"},
         "handler": tool_event_ack,
     },
     "mempalace_artifact_put": {
@@ -1151,6 +1237,7 @@ TOOLS = {
             },
             "required": ["kind", "content", "created_by"],
         },
+        "holds": {"exact": "content", "name": "created_by", "text": "metadata", "plain": "kind"},
         "handler": tool_artifact_put,
     },
     "mempalace_artifact_get": {
@@ -1164,6 +1251,7 @@ TOOLS = {
             },
             "required": ["artifact_id"],
         },
+        "holds": {"id": "artifact_id"},
         "handler": tool_artifact_get,
     },
     "mempalace_patch_submit": {
@@ -1196,6 +1284,13 @@ TOOLS = {
                 "metadata": {"type": "object", "description": "Extra structured fields (optional)"},
             },
             "required": ["content", "from_agent", "stream"],
+        },
+        "holds": {
+            "exact": "content",
+            "name": "from_agent stream room topic to_agent",
+            "id": "correlation_id",
+            "text": "body metadata",
+            "plain": "branch base_commit",
         },
         "handler": tool_patch_submit,
     },

@@ -1420,7 +1420,7 @@ def _apply_diary_checkpoint(payload: dict) -> bool:
         "wing": str(payload.get("wing") or ""),
     }
     handled, result = forward_tool_call(
-        MempalaceConfig().palace_path, "mempalace_diary_write", arguments
+        MempalaceConfig().palace_path, "mempalace_diary_write", arguments, as_written=True
     )
     if handled and result is None:
         # The hub took the request but gave no readable answer. The entry may

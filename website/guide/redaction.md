@@ -58,8 +58,9 @@ Names have no form that a rule could know, so you list them: [`mempalace persona
 
 The number tells the entries apart, and the digit after the dot says which form of the name was there. What is stored keeps the real words, so your own search finds them, and a backup or an export with the filter off has them. It covers all that is shown to an agent, and what a command prints of files and folders too.
 
-- **A stand-in in a question does not find the name.** An agent asks with the other words.
-- **A write that holds a stand-in is refused.** `[PERSON_1]` would be stored in the place of the name for good. The agent is told to leave it out.
+- **An agent can use a stand-in as the name.** In a question, in the name of a wing or an agent, and in a text to store, MemPalace puts the real words back. What is stored holds the name, and the answer shows the stand-in again.
+- **Some stay as they are written.** In `x[PERSON_1]y` the name would be shown, so the stand-in is stored, and the answer lists it under `kept_as_text`. Where that would change what a call means, as in an id or in a new text for a drawer that exists, the call is refused and the message says why.
+- **Names come back only from your own list.** What a hook stores from a conversation stays word for word. The commands that store what you type and the Hermes plugin refuse a text with a stand-in in it.
 - **A patch is refused too** when names in it are hidden, since it would not apply. `mempalace artifact get ID --out FILE` writes it to a file as it was stored.
 - **Another machine of yours gets the real words** when it asks for the agent logstream.
 - **Without the list nothing is shown.** When `personal.json` is missing, damaged or has fewer entries than the palace was used with, no stored text is shown and the message says what to do. Your sessions are still stored.
@@ -142,6 +143,8 @@ Your machine takes secrets out before it sends text to a hub, and hides them in 
 
 - **A hub that is older, or has the output filter off.** It shortens previews itself, and no rule knows half a value. Update the hub and restart it.
 - **A client that connects to the URL of the hub.** It has only the filter of the hub, with the hub's settings.
+
+With `redact_personal` on, the hub is the one that puts a name back, so it needs the same list as your session. Your session asks it before each call and sends nothing when the lists differ. To a hub that is older, or has `redact_personal` off, it sends no call with a stand-in. Restart the hub with the same settings folder.
 
 ## What It Does Not Do
 

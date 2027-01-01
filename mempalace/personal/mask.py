@@ -29,12 +29,14 @@ from .fields import (
     SAID,
 )
 from .listed import Listed
+from .opened import Opened
 from .reading import Reading, readings
 from .spans import HOME, Hit, widest
 
 _KEPT = ""  # the name of a place that is left as it is
-# A wing, an id or a file in a sentence: a tool joined words with "_".
+# A wing, an id or a file in a sentence: a tool joined words with "_", or put it in quotes.
 _JOINED = re.compile(r"[\w.-]+")
+_QUOTED = re.compile(r"""(?<!\w)'[^'\n]{1,200}'(?!\w)|"[^"\n]{1,200}"|`[^`\n]{1,200}`""")
 
 
 class Known:
@@ -46,18 +48,35 @@ class Known:
 
 
 class Mask:
-    """One pass over what is shown. ``hidden`` counts what it hid."""
+    """One pass over what is shown. ``hidden`` counts what it hid, and ``opened`` is what the call
+    that is answered put back (:mod:`mempalace.personal.opened`)."""
 
-    def __init__(self, known: Known):
-        self._known = known
+    def __init__(self, known: Known, opened: Optional[Opened] = None):
+        self._known, self._opened = known, opened
         self.hidden = 0
+
+    @property
+    def entries(self) -> _entries.Entries:
+        return self._known.entries
+
+    @property
+    def homes(self) -> Tuple[str, ...]:
+        return self._known.homes
+
+    def form(self, name: str) -> Optional[str]:
+        """What the stand-in ``name``, without brackets, stands for."""
+        return self._known.listed.form(name)
+
+    def found(self, text: str, names: bool) -> List[Hit]:
+        """What :meth:`text` would hide, in order."""
+        return [hit for hit in self._hits(text, names, False) if hit.name != _KEPT]
 
     # ── A text ──
 
     def text(self, text: str, names: bool = False, piece: bool = False, said: bool = False) -> str:
         """All of ``text``; the same object when there is nothing in it. ``names`` says that it is a
         name or an id, ``piece`` that it can have been cut from a longer one, and ``said`` that this
-        package wrote it, so a word with "_" in it is a name too."""
+        package wrote it, so what has a "_" in it or stands in quotes is a name too."""
         hits = self._hits(text, names, piece, said)
         return self._shown(text, hits, 0, len(text)) if hits else text
 
@@ -90,15 +109,25 @@ class Mask:
         known = self._known
         reads = list(readings(text))
         found = [*known.listed.hits(text, names, reads), *_homes(known.homes, reads)]
-        if said and "_" in text:
-            joined = bytearray(len(text))
-            for m in _JOINED.finditer(text):
-                if "_" in m.group():
-                    joined[m.start() : m.end()] = b"\1" * len(m.group())
-            in_names = known.listed.hits(text, True, reads)
-            found += [hit for hit in in_names if joined.find(0, hit.start, hit.end) < 0]
+        if said:
+            is_name = bytearray(len(text))
+            joined = (m for m in _JOINED.finditer(text) if "_" in m.group())
+            for m in (*joined, *_QUOTED.finditer(text)):
+                is_name[m.start() : m.end()] = b"\1" * len(m.group())
+            opened = self._opened
+            if 1 in is_name or opened is not None:
+                found += [
+                    hit
+                    for hit in known.listed.hits(text, True, reads)
+                    if is_name.find(0, hit.start, hit.end) < 0
+                    or (opened is not None and opened.is_name(hit.name))
+                ]
         if piece:
             found += known.edges.hits(text)
+        for m in _redact._KEEP.finditer(text) if "[redacted " in text else ():
+            found += known.edges.beside(text, *m.span())
+        if self._opened is not None:
+            found += self._opened.hits(text, reads, said)
         if not found:
             return found
         kept = self._left_alone(text)
@@ -175,7 +204,7 @@ _lock = threading.Lock()
 _cached: Optional[Known] = None
 
 
-def current() -> Mask:
+def current(opened: Optional[Opened] = None) -> Mask:
     """A mask with the list of this installation, read again when the file changes. Raises
     :class:`~mempalace.redact.PersonalListUnavailable` when the list cannot be used, or is shorter
     than the palace knows it: what it hid before would be shown."""
@@ -193,4 +222,4 @@ def current() -> Mask:
         known = _cached
         if known is None or known.entries is not personal.entries or known.homes != homes:
             _cached = known = Known(personal.entries, personal.listed, homes)
-        return Mask(known)
+        return Mask(known, opened)

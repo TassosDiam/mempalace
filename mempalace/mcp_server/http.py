@@ -1003,6 +1003,7 @@ def _http_send_healthz(handler, query: str) -> None:
     from urllib.parse import parse_qs
 
     from .. import server_registry
+    from ..personal import agreement
 
     nonce = (parse_qs(query).get("nonce") or [""])[0]
     key = getattr(handler.server, "listener_key", None)
@@ -1014,7 +1015,7 @@ def _http_send_healthz(handler, query: str) -> None:
         200,
         b"ok\n",
         "text/plain; charset=utf-8",
-        headers=server_registry.proof_headers(proof),
+        headers=server_registry.proof_headers(proof, agreement.said(key, nonce)),
         keep_alive=True,
     )
 
