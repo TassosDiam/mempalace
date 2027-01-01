@@ -347,8 +347,10 @@ if __name__ == "__main__":
     import sys
 
     from .egress import install_guard
+    from .personal.terminal import hide_alone
 
     install_guard()
+    hide_alone()
     _reconfigure_stdio_utf8_on_windows()
 
     parser = argparse.ArgumentParser(

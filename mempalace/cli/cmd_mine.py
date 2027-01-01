@@ -31,6 +31,11 @@ def cmd_mine(args):
     for raw in args.include_ignored or []:
         include_ignored.extend(part.strip() for part in raw.split(",") if part.strip())
 
+    try:
+        _refuse_stand_ins(args.wing, args.agent)
+    except ValueError as exc:
+        print(f"mempalace: {exc}", file=sys.stderr)
+        sys.exit(1)
     # Before a daemon or a hub hears of the folder: its path names the project.
     _exit_on_excluded_folder(args.dir if source_adapter or mode != "convos" else None)
 

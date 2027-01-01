@@ -1,6 +1,6 @@
 """What a server answers holds no secret, also from a palace that was filled before the gates of the
-stores. The filter stands where an answer leaves: the full server, the light one, both proxies to a
-hub and the event stream.
+stores, and no name of the personal list while ``redact_personal`` is on. The filter stands where an
+answer leaves: the full server, the light one, both proxies to a hub and the event stream.
 """
 # ruff: noqa: F811  (the fixtures of the old palace)
 
@@ -16,7 +16,9 @@ from types import SimpleNamespace
 import pytest
 from _old_palace import (  # noqa: F401  (the fixtures too)
     BROKEN,
+    EACH,
     KINDS,
+    NAMED,
     WORDS,
     _call,
     _close,
@@ -26,9 +28,13 @@ from _old_palace import (  # noqa: F401  (the fixtures too)
     _serve,
     _token,
     _words,
+    hidden_names,
+    lost_list,
+    names_in,
     old,
     server,
     settings,
+    unknown_fields,
 )
 
 from mempalace import (
@@ -50,31 +56,36 @@ ASKED = {
     "mempalace_list_rooms": [{}],
     "mempalace_get_taxonomy": [{}],
     "mempalace_get_aaak_spec": [{}],
-    "mempalace_kg_query": [
-        {"entity": f"{name}-{k}"} for k in KINDS for name in ("service", "shop")
-    ],
+    "mempalace_kg_query": [{"entity": f"{name}-{k}"} for k in EACH for name in ("service", "shop")]
+    + [{"entity": "kzostas"}],
     "mempalace_kg_timeline": [{}],
     "mempalace_kg_stats": [{}],
-    "mempalace_traverse": [{"start_room": f"room-{k}"} for k in KINDS],
+    "mempalace_traverse": [{"start_room": f"room-{k}"} for k in EACH],
     "mempalace_find_tunnels": [{}, {"wing_a": "other", "wing_b": "shop"}],
     "mempalace_graph_stats": [{}],
     "mempalace_mesh_peers": [{}],
     "mempalace_list_tunnels": [{}],
     "mempalace_list_hallways": [{}],
-    "mempalace_follow_tunnels": [{"wing": "other", "room": f"door-{k}"} for k in KINDS],
+    "mempalace_follow_tunnels": [{"wing": "other", "room": f"door-{k}"} for k in EACH],
     "mempalace_search": [
         {"query": "harbour lantern", "limit": 50},
         {"query": "long folder", "limit": 50, "candidate_strategy": "union"},
         {"query": "harbour lantern", "limit": 50, "candidate_strategy": "lexical"},
     ],
-    "mempalace_check_duplicate": [{"content": WORDS, "threshold": 0.0}],
-    "mempalace_get_drawer": [{"drawer_id": k} for k in (*KINDS, "path")],
-    "mempalace_get_drawers": [{"drawer_ids": [*KINDS, "path"]}],
+    "mempalace_check_duplicate": [
+        {"content": WORDS, "threshold": 0.0},
+        {"content": NAMED, "threshold": 0.0},
+    ],
+    "mempalace_get_drawer": [{"drawer_id": k} for k in (*EACH, "path", "long")],
+    "mempalace_get_drawers": [{"drawer_ids": [*EACH, "path", "long"]}],
     "mempalace_list_drawers": [{"limit": 100}, {"limit": 100, "include_content": True}],
-    "mempalace_diary_read": [{"agent_name": "claude", "last_n": 50}],
+    "mempalace_diary_read": [
+        {"agent_name": "claude", "last_n": 50},
+        {"agent_name": "kzostas", "last_n": 50},
+    ],
     "mempalace_event_list": [{"limit": 100}, {"limit": 100, "preview": True}],
     "mempalace_event_wait": [{"stream": "project/shop", "timeout_ms": 10}],
-    "mempalace_artifact_get": [{"artifact_id": f"artifact {k}"} for k in KINDS],
+    "mempalace_artifact_get": [{"artifact_id": f"artifact {k}"} for k in EACH],
 }
 # These read nothing that anyone stored.
 NOTHING_STORED = {"mempalace_get_aaak_spec", "mempalace_mesh_peers", "mempalace_list_hallways"}
@@ -89,6 +100,10 @@ def _ask(server, tool, door=None):
     answers = [_call(tool, {k: known(v) for k, v in asked.items()}, door) for asked in ASKED[tool]]
     assert not any("error" in given for given in answers), answers
     return json.dumps(answers, ensure_ascii=False)
+
+
+def _blocks(answer):
+    return [b for b in answer["result"]["content"] if b["text"].startswith(("{", "["))]
 
 
 def test_every_tool_that_reads_is_asked():
@@ -109,6 +124,26 @@ def test_the_same_question_shows_them_with_the_filter_off(server, tool, monkeypa
         pytest.skip("counts, and names of kinds")
     monkeypatch.setenv("MEMPALACE_REDACT_OUTPUT", "0")
     assert server.planted.left_in(_ask(server, tool))
+
+
+@pytest.mark.parametrize("tool", ASKED)
+def test_no_tool_shows_a_listed_name_or_a_piece_of_one(server, hidden_names, tool):
+    assert names_in(_ask(server, tool)) == []
+
+
+@pytest.mark.parametrize("tool", sorted(set(ASKED) - NOTHING_STORED))
+def test_the_same_question_shows_the_names_with_the_switch_off(server, tool):
+    if tool == "mempalace_kg_stats":
+        pytest.skip("counts, and names of kinds")
+    assert names_in(_ask(server, tool))
+
+
+@pytest.mark.parametrize("tool", ASKED)
+def test_every_field_of_an_answer_is_known(server, tool):
+    """One that is not in the list is read as the name of a wing, and can be hidden as one."""
+    for given in json.loads(_ask(server, tool)):
+        said = [_json({"result": {"content": [block]}}) for block in _blocks(given)]
+        assert unknown_fields(given) == unknown_fields(said) == set()
 
 
 @pytest.mark.parametrize(
@@ -765,6 +800,36 @@ def test_also_one_that_was_asked_with_no_arguments(server, settings, tool):
     assert server.planted.left_in(answer) == [] and "shop" not in json.dumps(answer)
 
 
+@pytest.fixture
+def no_list(server, lost_list):
+    palace = server.folder / "palace"
+    before = {path.name for path in palace.iterdir()}
+    lost_list(palace)
+    yield
+    for path in palace.iterdir():
+        if path.name not in before:  # the palace is there for the other tests too
+            path.unlink()
+
+
+def test_no_tool_answers_when_the_list_is_lost(server, no_list):
+    for tool in sorted(set(ASKED) - {"mempalace_status"}):
+        for arguments in ASKED[tool]:
+            arguments = {
+                k: server.ids.get(v, v) if isinstance(v, str) else v for k, v in arguments.items()
+            }
+            answer = _call(tool, arguments)
+            assert "personal list" in answer["error"]["message"], tool
+            assert names_in(answer) == [] and "stone bridge" not in json.dumps(answer), tool
+    for asked, given in _light_answers(server).items():
+        said = json.dumps(given)
+        assert "personal list" in said, asked
+        assert ("error" in given) is (asked != '{"query": "STATUS"}')
+        assert names_in(given) == [] and "stone bridge" not in said, asked
+    status = _json(_call("mempalace_status"))
+    assert "personal list" in status.pop("redaction")
+    assert all(isinstance(value, (int, float)) for value in status.values())
+
+
 def test_a_write_that_ran_is_not_called_refused(server, settings, monkeypatch):
     """With the gates of the stores off a write goes on, so its agent must not do it again."""
     monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", "0")
@@ -773,7 +838,7 @@ def test_a_write_that_ran_is_not_called_refused(server, settings, monkeypatch):
         type="note.posted", stream="project/x", room="general", from_agent="a", body="plain"
     ))  # fmt: skip
     said = answer["error"]["message"]
-    assert "may have run" in said and "was not run" not in said
+    assert "the call ran, but its answer is not shown" in said
 
 
 def test_the_text_of_an_error_is_held_back_too(server, settings, monkeypatch):
@@ -919,6 +984,12 @@ def _search(proxy, results):
     return _call("mempalace_search", {"query": "harbour"}, door)
 
 
+def test_what_a_hub_answers_with_a_listed_name(proxy, hidden_names):
+    found = {"results": [{"text": NAMED, "wing": "kzostas_vrendolak", "room": "general"}]}
+    hit = _json(_search(proxy, (found,)))["results"][0]
+    assert names_in(hit) == [] and hit["wing"] == "[PERSON_1]" and "[CLIENT_1]" in hit["text"]
+
+
 def test_what_a_hub_answers(proxy):
     value = _token()
     answer = _search(proxy, ({"results": [{"text": f"pasted {value}"}]},))
@@ -975,7 +1046,7 @@ def test_the_status_of_a_hub_when_the_detector_here_does_not_work(proxy, setting
 @pytest.mark.parametrize("door", [light.handle_light_request, light.dispatch_light_stdio_request])
 def test_the_tunnels_that_the_light_server_adds(server, monkeypatch, door):
     """After the tool has answered: the labels come from the file of the tunnels."""
-    asked = {"target": "search", "query": "plain note", "wing": "other"}
+    asked = {"target": "search", "query": "plain note", "wing": "other", "room": "door-url"}
     answer = _call("palace_query", asked, door)
     tunnels = _json(answer)["connected_tunnels"]
     assert "[redacted" in tunnels[0]["label"] and server.planted.left_in(answer) == []
@@ -998,7 +1069,7 @@ def test_and_the_proxy_reads_from_the_disk(server, old, monkeypatch):
     assert label == "postgres://app:[redacted assignment]@db.internal:5432/shop"
 
 
-def test_every_light_tool(server):
+def _light_answers(server):
     asked = {
         "palace_query": [
             {"target": "search", "query": "harbour lantern", "limit": 50},
@@ -1007,18 +1078,80 @@ def test_every_light_tool(server):
             {"query": "DIARY claude LAST 20"},
             {"target": "kg_timeline"},
             {"target": "drawer", "drawer_id": server.ids["token"]},
+            {"target": "drawer", "drawer_id": server.ids["long"]},
+            {"query": "TAXONOMY WHERE wing = 'kzostas vrendolak'"},
+            {"target": "search", "query": "keep", "wing": "kzostas vrendolak"},
         ],
-        "palace_coordinate": [{"action": "event_list", "stream": "project/shop", "limit": 50}],
-        "palace_exec": [
+        "palace_coordinate": [
+            {"action": "event_list", "stream": "project/shop", "limit": 50},
+            {"action": "event_list", "stream": "project/zyblonkraft", "limit": 50},
             {"action": "event_ack", "event_id": server.ids["event"], "from_agent": "b"},
+        ],
+        "palace_exec": [
             {"action": "delete_by_source", "source_file": "/srv/shop/token.md", "dry_run": True},
         ],
     }
     assert set(asked) == set(light.LIGHT_TOOLS)
-    for tool, calls in asked.items():
-        for arguments in calls:
-            answer = _call(tool, arguments, light.dispatch_light_stdio_request)
-            assert server.planted.left_in(answer) == [], arguments
+    return {
+        json.dumps(arguments): _call(tool, arguments, light.dispatch_light_stdio_request)
+        for tool, calls in asked.items()
+        for arguments in calls
+    }
+
+
+def test_no_light_tool_shows_a_secret(server):
+    for asked, given in _light_answers(server).items():
+        assert server.planted.left_in(given) == [], asked
+
+
+def test_nor_a_listed_name(server, hidden_names, monkeypatch):
+    for asked, given in _light_answers(server).items():
+        assert names_in(given) == [], asked
+        assert "error" not in given, asked
+    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "0")
+    assert names_in(list(_light_answers(server).values()))
+
+
+def _through_the_light_server(server, monkeypatch, door):
+    """A door of the light server on the palace: its own two, one to a hub that hides names as this
+    one does, and one to a hub that hides nothing."""
+    if door in ("direct", "stdio"):
+        return getattr(
+            light, "handle_light_request" if door == "direct" else "dispatch_light_stdio_request"
+        )
+    hub = _Hub({})
+
+    def post(request, **_):
+        with monkeypatch.context() as mp:
+            if door == "a hub with no filter":
+                mp.setenv("MEMPALACE_REDACT_OUTPUT", "0")
+            return json.loads(json.dumps(mcp_server.handle_request(request)))
+
+    monkeypatch.setattr(hub, "post", post)
+    if door == "a server with a hub":
+        monkeypatch.setattr(mcp_server, "_hub_proxy_target", lambda: hub)
+        return light.dispatch_light_stdio_request
+    monkeypatch.setattr(light, "_mcp_server_loaded", lambda: False)
+    return light._LightHubProxy(hub, str(server.folder / "palace")).handle
+
+
+LIGHT_DOORS = ["direct", "stdio", "a server with a hub", "a hub", "a hub with no filter"]
+
+
+@pytest.mark.parametrize("door", LIGHT_DOORS)
+def test_what_the_light_server_adds_it_finds_by_the_names_that_are_hidden(
+    server, hidden_names, monkeypatch, door
+):
+    """It looks for the tunnels of a hit, and cuts the taxonomy, after the names were hidden."""
+    door = _through_the_light_server(server, monkeypatch, door)
+    asked = {"target": "search", "query": "keep", "wing": "kzostas_vrendolak"}
+    asked["room"] = "zyblonkraft-notes"
+    found = _json(_call("palace_query", asked, door))
+    assert found["results"][0]["wing"] == "[PERSON_1]"
+    assert [to["connected_room"] for to in found["connected_tunnels"]] == ["long"]
+    for wing in ("kzostas_vrendolak", "[PERSON_1]"):
+        cut = _json(_call("palace_query", {"target": "taxonomy", "wing": wing}, door))
+        assert list(cut["taxonomy"]) == ["[PERSON_1]"], wing
 
 
 def test_text_is_not_read_twice_in_one_process(server, monkeypatch):
@@ -1083,6 +1216,14 @@ def test_no_event_shows_a_secret(server, stream, monkeypatch):
     assert "[redacted" in text and server.planted.left_in(text) == []
     monkeypatch.setenv("MEMPALACE_REDACT_OUTPUT", "0")
     assert server.planted.left_in(stream(first)[1])
+
+
+def test_no_event_shows_a_listed_name(server, hidden_names, stream, monkeypatch):
+    first = _first_event()
+    text = stream(first)[1]
+    assert "[PERSON_1]" in text and names_in(text) == []
+    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "0")
+    assert names_in(stream(first)[1])
 
 
 def test_a_stream_does_not_start_without_the_detector(server, stream, settings):

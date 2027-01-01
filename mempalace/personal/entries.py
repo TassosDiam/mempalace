@@ -26,7 +26,18 @@ import re
 import stat
 import threading
 from pathlib import Path
-from typing import Any, Container, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Container,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from .. import fsio, paths
 from .listed import Listed, spelled
@@ -35,7 +46,7 @@ from .reading import WORD
 Entries = Dict[str, Tuple[str, ...]]
 
 ENTRY = re.compile(r"([A-Z]{2,16})_([1-9][0-9]{0,3})")
-_STAND_IN = re.compile(r"\[[A-Z]+_[0-9a-f]+(?:\.[0-9]+)?\]")
+_STAND_IN = re.compile(r"\[([A-Z]+_[0-9a-f]+)(?:\.[0-9]+)?\]")
 FORM_LIMIT = 200
 
 
@@ -50,6 +61,12 @@ class PersonalList(NamedTuple):
 
 def file() -> Path:
     return paths.config_dir() / paths.PERSONAL_LIST_FILENAME
+
+
+def stand_ins(text: str, entries: Optional[Container[str]]) -> Iterator["re.Match[str]"]:
+    """The stand-ins in ``text`` of these ``entries``, also of one that holds no form any more; with
+    ``None`` everything that is written as one."""
+    return (m for m in _STAND_IN.finditer(text) if entries is None or m[1] in entries)
 
 
 # ── What an entry may hold ───────────────────────────────────────────────

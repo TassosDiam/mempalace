@@ -241,6 +241,7 @@ def cmd_compress(args):
     from ..dialect import Dialect
     from ..metadata_types import is_bookkeeping
     from ..palace import AAAK_COLLECTION_NAME, get_aaak_collection, move_aaak_out_of_closets
+    from ..redact_gates import output_piece
 
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
 
@@ -332,7 +333,7 @@ def cmd_compress(args):
 
         if args.dry_run:
             # Made of the text without its secrets: a sentence the dialect cuts can end inside one.
-            shown_doc, shown = _shown(doc), _shown(meta)
+            shown_doc, shown = _shown(output_piece(doc)), _shown(meta)
             if shown_doc is not doc or shown is not meta:
                 compressed = dialect.compress(shown_doc, metadata=shown)
             source = paths.file_name(shown.get("source_file", "?"))

@@ -82,15 +82,19 @@ def _collect_contexts(
     """Return up to `max_lines` distinct lines from the corpus that mention `name`.
 
     Case-insensitive token-boundary match. Lines are truncated to
-    CONTEXT_WINDOW_CHARS chars to keep token usage bounded.
+    CONTEXT_WINDOW_CHARS chars to keep token usage bounded, and have no
+    personal data in them: they are for a model.
     """
+    from mempalace.redact_gates import without_names
+
     needle = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)", re.IGNORECASE)
     seen: set[str] = set()
     out: list[str] = []
     for line in corpus_lines:
         if not needle.search(line):
             continue
-        trimmed = line.strip()[:CONTEXT_WINDOW_CHARS]
+        # The corpus is cut itself, so a line can begin or end inside a name.
+        trimmed = without_names(line.strip(), CONTEXT_WINDOW_CHARS, piece=True)
         if not trimmed or trimmed in seen:
             continue
         seen.add(trimmed)
@@ -150,13 +154,15 @@ def _parse_response(text: str, expected_names: list[str]) -> dict[str, tuple[str
 def _redacted_reason(reason: str) -> str:
     """A model's reason as it may be printed and kept: a model can repeat a secret it read.
 
-    Redacted before it is cut, and dropped when the detector cannot run.
+    Redacted before it is cut, and dropped when the detector cannot run or it
+    is about a hidden name.
     """
     from mempalace import redact_gates
     from mempalace.redact import SecretPatternsUnavailable
 
     try:
-        return redact_gates.redact_text(reason)
+        reason = redact_gates.redact_text(reason)
+        return "" if redact_gates.stand_in_in(reason) else reason
     except SecretPatternsUnavailable:
         return ""
 
@@ -373,12 +379,17 @@ def refine_entities(
     completed = 0
     cancelled = False
 
-    system_prompt = SYSTEM_PROMPT + _build_corpus_origin_preamble(corpus_origin)
+    from mempalace.redact_gates import without_names
+
+    # The model is asked about what stands for a hidden name, and its answer
+    # goes to the name.
+    system_prompt = SYSTEM_PROMPT + without_names(_build_corpus_origin_preamble(corpus_origin))
 
     for idx, batch in enumerate(batches, 1):
         if show_progress and batch:
             _print_progress(idx - 1, len(batches), batch[0][0])
-        user_prompt = _build_user_prompt(batch)
+        asked = {name: without_names(name) for name, _, _ in batch}
+        user_prompt = _build_user_prompt([(asked[name], *more) for name, *more in batch])
         try:
             resp = provider.classify(system_prompt, user_prompt, json_mode=True)
         except KeyboardInterrupt:
@@ -387,8 +398,8 @@ def refine_entities(
         except LLMError as e:
             errors.append(f"batch {idx}: {e}")
             continue
-        names_in_batch = [name for name, _, _ in batch]
-        decisions = _parse_response(resp.text, names_in_batch)
+        said = _parse_response(resp.text, list(asked.values()))
+        decisions = said | {name: said[shown] for name, shown in asked.items() if shown in said}
         if not decisions:
             errors.append(f"batch {idx}: could not parse response")
         all_decisions.update(decisions)

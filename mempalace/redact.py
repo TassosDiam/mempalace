@@ -557,6 +557,12 @@ class RedactionKeyUnusable(SecretPatternsUnavailable):
     and what to do, never the file's contents."""
 
 
+class PersonalListUnavailable(SecretPatternsUnavailable):
+    """The list of names to hide (:mod:`mempalace.personal`) cannot be used, or is not the one that
+    the palace was used with. It stops what shows stored text, as an error of the detector does. The
+    message says why, and holds no name."""
+
+
 def why_unavailable(exc: SecretPatternsUnavailable) -> str:
     """Why the detector stopped a call, as a clause a caller may print, log or send to a client.
 
@@ -564,6 +570,8 @@ def why_unavailable(exc: SecretPatternsUnavailable) -> str:
     pattern, and one written as a literal password is that password."""
     if isinstance(exc, SecretRedactionFailed):
         return str(exc)
+    if isinstance(exc, PersonalListUnavailable):
+        return home_as_tilde(exc)
     if isinstance(exc, RedactionKeyUnusable):
         fix = home_as_tilde(exc)
     else:

@@ -41,6 +41,12 @@ again when it leaves: :mod:`mempalace.output_filter` puts every answer of a serv
 switch of its own, ``redact_output`` and ``MEMPALACE_REDACT_OUTPUT``, with the rules of the one
 below, and works also while the gates are off. It changes what is shown, never what is stored.
 
+The user's own data, the names in their list and their home folder, is stored as it is and hidden
+in the same functions when it is shown, where ``redact_personal`` or ``MEMPALACE_REDACT_PERSONAL``
+says so and the filter is on (:func:`personal_enabled`, :mod:`mempalace.personal.mask`). A stand-in
+that a model was shown is not what the user said, so a write that holds one is refused
+(:func:`why_not_stored`). An embedding endpoint and a model get stand-ins (:func:`without_names`).
+
 ``redact_secrets`` in ``config.json`` turns every gate off when it is the JSON value ``false``; any
 other value leaves them on, with a warning. ``MEMPALACE_REDACT_SECRETS`` in the environment wins
 over it and takes the usual flag words (``0``, ``false``, ``no``, ``off``); a word it does not know
@@ -129,9 +135,9 @@ def output_enabled() -> bool:
 
 
 def personal_enabled() -> bool:
-    """Whether the names in the personal list are to be hidden in what is shown
-    (:mod:`mempalace.personal`). No gate asks this yet. With the output filter off, stored text is
-    shown as it is, names too."""
+    """Whether the names in the personal list and the home folder are hidden in what is shown
+    (:mod:`mempalace.personal`). With the output filter off, stored text is shown as it is, names
+    too."""
     return output_enabled() and _PERSONAL.read()[0]
 
 
@@ -518,16 +524,21 @@ def _key_names(value: dict) -> dict:
             clean = _lookup_string("", key)
             if clean != key:
                 names[key] = clean
-    taken = set(value) if names else ()
-    counts: dict = {}
+    return keys_apart(value, names) if names else names
+
+
+def keys_apart(value: dict, names: dict) -> dict:
+    """``names``, new names for keys of ``value``, with a number behind one that is there already:
+    two keys can look the same once something in them is hidden, and no value is to be lost."""
+    taken, counts, apart = set(value), {}, {}
     for key, clean in names.items():
         name = clean
         while name in taken:
             counts[clean] = counts.get(clean, 1) + 1
             name = f"{clean} ({counts[clean]})"
         taken.add(name)
-        names[key] = name
-    return names
+        apart[key] = name
+    return apart
 
 
 _LONGEST_NAME = 200  # of a string that can say what the one beside it is
@@ -851,24 +862,36 @@ def redact_row(document, metadata) -> Tuple[Any, Any]:
 
 
 class Hidden:
-    """How many values were hidden from one answer."""
+    """How many values were hidden from one answer: secrets, and personal data apart from them, which
+    almost every answer has."""
 
     count = 0
+    personal = 0
+
+    def what(self) -> str:
+        """What kind of thing was hidden, as the subject of a sentence with its verb."""
+        if not self.personal:
+            return "secrets in the content are"
+        return f"{'secrets and ' if self.count else ''}personal data in the content {'are' if self.count else 'is'}"
 
 
 _HIDDEN: contextvars.ContextVar[Optional[Hidden]] = contextvars.ContextVar("hidden", default=None)
 
 
 @contextlib.contextmanager
-def counting_hidden() -> Iterator[Hidden]:
+def counting_hidden(outside_too: bool = False) -> Iterator[Hidden]:
     """Count the values that the functions below hide inside this block, less those that a block
-    inside it counted."""
+    inside it counted, unless that one counts them ``outside_too``."""
     hidden = Hidden()
     token = _HIDDEN.set(hidden)
     try:
         yield hidden
     finally:
         _HIDDEN.reset(token)
+        around = _HIDDEN.get() if outside_too else None
+        if around is not None:
+            around.count += hidden.count
+            around.personal += hidden.personal
 
 
 def _count_hidden(before, after) -> None:
@@ -885,6 +908,21 @@ def _count_hidden(before, after) -> None:
         hidden.count += max(1, has - had)
 
 
+def _mask():
+    """What hides personal data in what is shown, and ``None`` where nobody asked for that."""
+    if not personal_enabled():
+        return None
+    from .personal import mask
+
+    return mask.current()
+
+
+def _count_personal(mask) -> None:
+    hidden = _HIDDEN.get()
+    if hidden is not None:
+        hidden.personal += mask.hidden
+
+
 @_fail_closed
 def check_output() -> None:
     """Raise now if :func:`output_value` could not read anything, for a caller that must know
@@ -892,21 +930,30 @@ def check_output() -> None:
     if output_enabled():
         with _redact.reading():
             _redact.patterns()
+        _mask()
 
 
 @_fail_closed
-def output_value(value):
+def output_value(value, personal: bool = True):
     """Stored text on its way out, or what an answer is made of: the strings of ``value`` redacted
-    as :func:`redact_value` does; the same object when nothing changed. It needs no
-    ``redaction.key`` (:func:`~mempalace.redact.reading`)."""
+    as :func:`redact_value` does, and then the personal data in them; the same object when nothing
+    changed. It needs no ``redaction.key`` (:func:`~mempalace.redact.reading`).
+
+    ``personal`` is false for what another machine of the user reads, as a peer that is to find this
+    one by its address."""
     if not output_enabled():
         return value
+    mask = _mask() if personal else None
     with _redact.reading():
         _redact.patterns()
         out = _structured(value)
     if out is value or out == value:
-        return value
-    _count_hidden(value, out)
+        out = value
+    else:
+        _count_hidden(value, out)
+    if mask is not None:
+        out = mask.value(out)
+        _count_personal(mask)
     return out
 
 
@@ -920,13 +967,32 @@ _BEHIND = 20_000
 
 
 @_fail_closed
-def output_preview(text: str, shown: int) -> str:
+def output_piece(text: str) -> str:
+    """All of a stored ``text`` that can have been cut from a longer one, as a drawer is: a part of a
+    name at one of its ends is hidden too (:mod:`mempalace.personal.edges`). For a text that is put
+    together with others. It changes nothing where personal data is shown."""
+    mask = _mask() if text else None
+    if mask is None:
+        return text
+    with _redact.reading():
+        clean = _redact.redact(text)
+    if clean != text:
+        _count_hidden(text, clean)
+    out = mask.text(clean, piece=True)
+    _count_personal(mask)
+    return out
+
+
+@_fail_closed
+def output_preview(text: str, shown: int, piece: bool = False) -> str:
     """What the first ``shown`` characters of a stored ``text`` become, for an answer that has only
     those. A value that the cut falls in is there as its whole placeholder, and so is a placeholder
     that was stored: half of one would be hidden again with the rest of the answer. Little more than
-    the part that is shown is read, however long the text."""
+    the part that is shown is read, however long the text. ``piece`` is as in :func:`output_piece`."""
     if len(text) <= shown or not output_enabled():
-        return text[:shown]  # a whole text is read with the rest of the answer
+        # A whole text is read with the rest of the answer, where nothing says that it is a piece.
+        return output_piece(text[:shown]) if piece else text[:shown]
+    mask = _mask()
     end = shown + _AHEAD
     if len(text) > end:
         blank = _BLANK.search(text, end, end + _LONGEST)
@@ -934,22 +1000,36 @@ def output_preview(text: str, shown: int) -> str:
     window = text[:end]
     with _redact.reading():
         clean = _redact.redact(window)
-    stored = _redact.first_characters(window, shown)
-    if clean == window:
-        return stored
-    out = _redact._cut(window, clean, shown)
-    if out != stored:
-        _count_hidden(stored, out)
+    out = stored = _redact.first_characters(window, shown)
+    if clean != window:
+        out = _redact._cut(window, clean, shown)
+        if out != stored:
+            _count_hidden(stored, out)
+    if mask is not None:
+        # The cut is made once, in the text without its secrets: a part of one matches no rule.
+        out = mask.first(clean, len(out), piece)
+        _count_personal(mask)
     return out
 
 
-def output_excerpt(text: str, limit: int, end: str = "...") -> str:
+@_fail_closed
+def without_names(text: str, length: Optional[int] = None, piece: bool = False) -> str:
+    """``text``, or its first ``length`` characters, as a model may read it: with the personal data
+    in it hidden, and nothing else. For a text whose secrets a gate at the entry took out, and for a
+    sender that has a switch of its own for those. ``piece`` is as in :func:`output_piece`."""
+    mask = _mask()
+    if mask is None:
+        return text[:length]
+    return mask.first(text, len(text) if length is None else length, piece)
+
+
+def output_excerpt(text: str, limit: int, end: str = "...", piece: bool = False) -> str:
     """A stored ``text`` for a place that has room for ``limit`` characters: whole when it fits,
     else cut to them with ``end`` as the last. What a placeholder is longer than its value comes
-    on top."""
+    on top. ``piece`` is as in :func:`output_piece`."""
     if len(text) <= limit:
-        return output_value(text)
-    return output_preview(text, limit - len(end)) + end
+        return output_value(output_piece(text) if piece else text)
+    return output_preview(text, limit - len(end), piece) + end
 
 
 def output_unavailable(why: str) -> str:
@@ -960,22 +1040,75 @@ def output_unavailable(why: str) -> str:
 
 @_fail_closed
 def output_tail(text: str, shown: int) -> str:
-    """:func:`output_preview` for the last ``shown`` characters."""
+    """:func:`output_preview` for the last ``shown`` characters of what a command printed."""
     if len(text) <= shown or not output_enabled():
         return text[-shown:]
+    mask = _mask()
     start = max(0, len(text) - shown - _BEHIND)
     window = text[start:]
     with _redact.reading():
         clean = _redact.redact(window)
-    stored = _redact.last_characters(window, shown)
-    if clean == window:
-        return stored
-    # What was read can begin inside a value, so its first part is never shown.
-    unsafe = _AHEAD if start else 0
-    out = _redact.last_characters(clean, max(0, min(shown, len(clean) - unsafe)))
-    if out != stored:
-        _count_hidden(stored, out)
+    out = stored = _redact.last_characters(window, shown)
+    if clean != window:
+        # What was read can begin inside a value, so its first part is never shown.
+        unsafe = _AHEAD if start else 0
+        out = _redact.last_characters(clean, max(0, min(shown, len(clean) - unsafe)))
+        if out != stored:
+            _count_hidden(stored, out)
+    if mask is not None:
+        out = mask.last(clean, len(out), said=True)
+        _count_personal(mask)
     return out
+
+
+# ── What an agent writes back ────────────────────────────────────────────
+
+
+@_fail_closed
+def stand_in_in(value) -> Optional[str]:
+    """A stand-in for personal data in ``value``, at any depth, which an agent took from an answer;
+    ``None`` when there is none, or names are not hidden.
+
+    To store it would put ``[PERSON_1]`` in the place of a name for good: nothing here turns it back.
+    So a write that holds one is refused. With a list that cannot be used, everything that is written
+    as one counts."""
+    if not personal_enabled():
+        return None
+    from .personal import entries
+
+    try:
+        known = entries.current().entries or None
+    except entries.PersonalListUnusable:
+        known = None
+    left = [value]
+    while left:
+        item = left.pop()
+        if isinstance(item, str):
+            found = next(entries.stand_ins(item, known), None) if "[" in item else None
+            if found is not None:
+                return found.group()
+        elif isinstance(item, dict):
+            left += [*item.keys(), *item.values()]
+        elif isinstance(item, (list, tuple)):
+            left += item
+    return None
+
+
+def why_not_stored(value) -> Optional[str]:
+    """Why what an agent gave is not stored, as a clause, when it holds a stand-in
+    (:func:`stand_in_in`); else ``None``."""
+    found = stand_in_in(value)
+    if found is None:
+        return None
+    return (
+        f"{found} stands for a value that is hidden from agents, and this version cannot put the "
+        "value back, so nothing was stored. Leave it out, or let the user write it"
+    )
+
+
+def why_call_refused(tool_name: str, arguments) -> Optional[str]:
+    """:func:`why_not_stored` for a call of an MCP tool. One that only reads takes a stand-in."""
+    return None if tool_name in READ_TOOLS else why_not_stored(arguments)
 
 
 # ── Store gate: collections ──────────────────────────────────────────────

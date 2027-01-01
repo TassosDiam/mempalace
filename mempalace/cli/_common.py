@@ -23,6 +23,16 @@ def _check_shown() -> None:
     check_output()
 
 
+def _refuse_stand_ins(*given) -> None:
+    """Raise ``ValueError`` when something that a command is to store holds the stand-in of a hidden
+    name: an agent that read one in an answer runs these commands too."""
+    from ..redact_gates import why_not_stored
+
+    why = why_not_stored(given)
+    if why:
+        raise ValueError(why)
+
+
 def _error_text(exc) -> str:
     """What an error says, or another text that must not stop the command, for the terminal. It can
     quote stored text, and an error of the detector's own a configured pattern."""

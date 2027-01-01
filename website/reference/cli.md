@@ -238,7 +238,7 @@ The knowledge graph, the events and the write log have no delete, so the scan go
 
 ## `mempalace personal`
 
-Keep a list of the names you want hidden from agents: people, clients, accounts, servers. **This version keeps the list and does not hide them yet.**
+Keep a list of the names you want hidden from agents: people, clients, accounts, servers. They are hidden while [`redact_personal`](/guide/redaction#personal-data) is on, which it is not by default.
 
 ```bash
 mempalace personal init                  # suggest what this machine knows about you
@@ -265,7 +265,7 @@ A name after `add KIND` or `add ENTRY` is taken too, but then your shell keeps i
 
 How a form is found in a text:
 
-- Case and accents do not count, and a blank in the form is also `_`, `-` or `.`.
+- Case and accents do not count, and what stands between two words of the form is also `_`, `-` or `.`.
 - A Greek name is found in its other cases too.
 - A form with `=` before it is found only as it is spelled, for a name that is also a word: `"=zoe"`.
 - Anything else is a form of its own, such as a nickname or the name in Latin letters.
@@ -543,6 +543,8 @@ mempalace artifact get art_... --out /tmp/handoff.patch
 | Subcommand | Description |
 |------------|-------------|
 | `put` | Store content (`--kind patch\|file\|log\|json\|note`, `--created-by` required; `--content`, `--file`, or stdin) |
-| `get` | Print exact content to stdout, or `--out FILE`; `--json` for metadata. `--allow-redacted` also gives content with hidden secrets |
+| `get` | Print exact content to stdout, or `--out FILE`; `--json` for metadata. `--allow-redacted` also gives content with something hidden in it |
 
 An artifact stored before [redaction](/guide/redaction) can hold secrets, which are hidden when it is shown. `get` then stops with an error, because a patch with a placeholder in it could be applied without anyone noticing. `--allow-redacted` prints it anyway, with a warning: its size and SHA-256 are not those of the stored content.
+
+With [`redact_personal`](/guide/redaction#personal-data) on, `get` stops the same way when names in the content are hidden. When nothing else is, `--out FILE` writes the exact content, since the file stays on your machine.

@@ -64,7 +64,13 @@ from .palace import (
     upsert_closet_lines,
 )
 from .redact import naming_the_cause
-from .redact_gates import check_output, output_excerpt, output_value
+from .redact_gates import (
+    check_output,
+    output_excerpt,
+    output_piece,
+    output_value,
+    stand_in_in,
+)
 from .search_util import palace_wing_aliases
 from .secret_env import read_secret_env
 from .timeutil import utc_now_iso
@@ -364,7 +370,7 @@ def _regenerate_closets_owned(
 
     for i, source in enumerate(sources, 1):
         data = by_source[source]
-        content = "\n\n".join(data["content"])
+        content = "\n\n".join(map(output_piece, data["content"]))
         meta = data["meta"]
         w = meta.get("wing", "")
         r = meta.get("room", "")
@@ -386,6 +392,13 @@ def _regenerate_closets_owned(
             continue
 
         lines = _parsed_to_closet_lines(parsed, data["drawer_ids"], entities)
+        named = len(lines)
+        # The model read the stand-in of a hidden name, and a closet is searched by the name.
+        lines = [line for line in lines if stand_in_in(line) is None]
+        if named and not lines:
+            failed += 1
+            print(f"  [{i}/{len(sources)}] [FAIL] {name} - all it said is of hidden names")
+            continue
         # Use os.path.basename so Windows-style paths survive unchanged;
         # the naive split('/') would leave a bare path component on Windows
         # and collide across different files under different drives.
@@ -435,8 +448,10 @@ if __name__ == "__main__":
 
     from ._freed_memory import overwrite_freed_memory
     from .egress import install_guard
+    from .personal.terminal import hide_alone
 
     install_guard()
+    hide_alone()
     overwrite_freed_memory()
     parser = argparse.ArgumentParser(
         description="Regenerate closets via a user-configured LLM (OpenAI-compatible API)"

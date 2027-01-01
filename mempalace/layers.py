@@ -384,7 +384,7 @@ def fence_stored_memory(heading: str, text: str) -> str:
 
 def shown_snippet(doc: str, limit: int) -> str:
     """A drawer's text on one line of ``limit`` characters."""
-    return output_excerpt(doc.strip(), limit).replace("\n", " ")
+    return output_excerpt(doc.strip(), limit, piece=True).replace("\n", " ")
 
 
 def shown_names(meta: dict) -> dict:
@@ -990,8 +990,10 @@ if __name__ == "__main__":
 
     from ._freed_memory import overwrite_freed_memory
     from .egress import install_guard
+    from .personal.terminal import hide_alone
 
     install_guard()
+    hide_alone()
     overwrite_freed_memory()
 
     def usage():

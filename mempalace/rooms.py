@@ -42,7 +42,7 @@ from .fsio import atomic_write_json
 from .llm_client import parse_json_reply
 from .maintenance_paths import wing_artifact_path
 from .metadata_types import is_bookkeeping
-from .redact_gates import output_excerpt, output_value
+from .redact_gates import output_excerpt, output_piece, output_value, why_not_stored
 from .timeutil import utc_now_iso
 
 ROOM_SET_SCHEMA_VERSION = 1
@@ -215,7 +215,7 @@ def sample_drawers(col, wing: str, n: int = DEFAULT_SAMPLE_SIZE, seed: int = 0) 
             {
                 "id": r["id"],
                 "room": r["metadata"].get("room", ""),
-                "excerpt": output_excerpt(text, _SAMPLE_CHARS, end=""),
+                "excerpt": output_excerpt(text, _SAMPLE_CHARS, end="", piece=True),
             }
         )
     return out
@@ -298,6 +298,9 @@ def _assign_user_prompt(wing: str, room_set: RoomSet, samples: list[dict]) -> st
 def _record_exemplars(room_set: RoomSet, samples: list[dict], assignments: list[dict]) -> int:
     """Attach sampled drawer ids to the rooms the LLM assigned them to."""
     by_name = {r.name: r for r in room_set.rooms}
+    # The model was shown the name of an existing room with what is hidden in it.
+    for r in room_set.rooms:
+        by_name.setdefault(output_value({"room": r.name})["room"], r)
     by_slug: dict[str, list[RoomSpec]] = {}
     for room in room_set.rooms:
         by_slug.setdefault(slugify_room(room.name), []).append(room)
@@ -383,6 +386,9 @@ def propose_rooms(
         _PROPOSE_SYSTEM, _propose_user_prompt(wing, samples, max_rooms), json_mode=True, think=False
     )
     raw_rooms, assignments = _parse_room_json(response.text)
+    refused = why_not_stored(raw_rooms)
+    if refused:
+        raise ValueError(f"the LLM named a room by what it was shown: {refused}")
     room_set = RoomSet.from_dict({"wing": wing, "rooms": raw_rooms[:max_rooms]})
     if existing:
         snap_to_existing(room_set, existing)
@@ -523,7 +529,8 @@ class RoomPlan:
         out: dict[str, list[str]] = {}
         for room, pairs in self.examples.items():
             for drawer_id, confidence in pairs[:per_room]:
-                text = " ".join(output_value(docs.get(drawer_id) or "").split())[:chars]
+                text = output_value(output_piece(docs.get(drawer_id) or ""))
+                text = " ".join(text.split())[:chars]
                 out.setdefault(room, []).append(f"[{confidence:.2f}] {text}")
         return out
 

@@ -100,7 +100,8 @@ NOT_SHOWN = {
     **dict.fromkeys(
         (
             *("capture.py", "privacy.py", "redact.py", "query_parser.py", "query_sanitizer.py"),
-            *("personal/listed.py", "personal/reading.py", "personal/spans.py"),
+            *("personal/edges.py", "personal/listed.py", "personal/reading.py"),
+            "personal/spans.py",
         ),
         "they look for what is to be hidden, or for what is asked",
     ),
@@ -291,11 +292,25 @@ CUTS = {
     "personal/edit.py": {
         _BYTES: ["forms[:place - 1]", "forms[place:]"],
     },
+    "personal/mask.py": {
+        "what stands between two places that were found": [
+            "joined[m.start():m.end()]",
+            "taken[hit.start:hit.end]",
+            "text[at:ends]",
+            "text[at:hit.start]",
+            "text[hit.start:hit.end]",
+        ],
+    },
+    "personal/terminal.py": {
+        _BYTES: ["text[:line_ends]", "text[line_ends:]"],
+    },
     "redact_gates.py": {
         "these are the functions that cut after they have read": [
             "command[:shown]",
             "text[-shown:]",
             "text[:end]",
+            "text[:length]",
+            "text[:shown]",
             "text[:shown]",
             "text[start:]",
         ],
@@ -320,7 +335,7 @@ CUTS = {
         _BYTES: ["remaining[written:]"],
     },
     "rooms.py": {
-        _SHOWN: ["' '.join(output_value(docs.get(drawer_id) or '').split())[:chars]"],
+        _SHOWN: ["' '.join(text.split())[:chars]"],
         _PART: [
             "metas[start:start + _UPDATE_BATCH]",
             "move_ids[start:start + _UPDATE_BATCH]",

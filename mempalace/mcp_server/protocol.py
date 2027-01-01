@@ -763,6 +763,10 @@ class ToolArgumentError(ValueError):
     """An argument does not fit the tool's input schema."""
 
 
+class StandInRefused(ToolArgumentError):
+    """An argument of a tool that writes holds the stand-in of a hidden value."""
+
+
 _BOOL_WORDS = {"true": True, "yes": True, "on": True, "1": True}
 _BOOL_WORDS.update({"false": False, "no": False, "off": False, "0": False})
 _INT_TEXT = re.compile(r"[+-]?[0-9]+")
@@ -927,12 +931,15 @@ def validate_tool_arguments(tool_name: str, arguments: dict) -> dict:
     # Secrets are redacted here, before the WAL, the tool, the daemon's queue or a hub sees
     # them (mempalace.redact_gates).
     from ..redact import SecretPatternsUnavailable, why_unavailable
-    from ..redact_gates import redact_tool_arguments
+    from ..redact_gates import redact_tool_arguments, why_call_refused
 
     try:
-        return redact_tool_arguments(tool_name, checked)
+        refused = why_call_refused(tool_name, checked)
+        if refused is None:
+            return redact_tool_arguments(tool_name, checked)
     except SecretPatternsUnavailable as exc:
         raise ToolArgumentError(f"{why_unavailable(exc)}; the call was not run") from exc
+    raise StandInRefused(refused)
 
 
 def call_tool(req_id, params: dict, internal: bool = False, forward_refused_writes: bool = False):
@@ -1004,8 +1011,9 @@ def call_tool(req_id, params: dict, internal: bool = False, forward_refused_writ
         tool_args = validate_tool_arguments(tool_name, tool_args)
     except ToolArgumentError as e:
         message = f"Invalid params for tool {tool_name}: {e}"
-        if isinstance(e.__cause__, SecretPatternsUnavailable):
-            # Says that the call was not run, which nothing else can once the detector is down.
+        if isinstance(e, StandInRefused) or isinstance(e.__cause__, SecretPatternsUnavailable):
+            # Says that the call was not run, which nothing else can once the detector is down, or
+            # the list of names.
             message = Clean(message)
         return _json_rpc_error(req_id, -32602, message), None
     tool_args.pop("wait_for_previous", None)

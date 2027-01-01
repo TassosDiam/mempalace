@@ -1,9 +1,9 @@
 """The user's own list: names, accounts, machines and whatever else has no form of its own.
 
 An entry holds the forms that one person or thing is written in. A form is found by its words, in
-any case and with or without accents. A blank in it is also an underscore, a hyphen or a dot, any
-other mark is itself. A Greek name is found in its other cases too. A form with "=" before it is
-found only as it is spelled, for a name that is also a word.
+any case and with or without accents. What stands between two of its words is also an underscore, a
+hyphen or a dot, as in the name of a file or a folder. A Greek name is found in its other cases too.
+A form with "=" before it is found only as it is spelled, for a name that is also a word.
 
 The stand-in says which form it stands for, ``PERSON_1`` the first and ``PERSON_1.2`` the second, so
 that what comes back is what was there.
@@ -13,18 +13,30 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Pattern, Sequence
+from typing import (
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Pattern,
+    Sequence,
+)
 
-from .reading import WORD, WORD_ENDS, WORD_STARTS, fold, readings
+from .reading import WORD, WORD_ENDS, WORD_STARTS, Reading, fold, readings
 from .spans import Hit
 
 EXACT = "="
 ACCOUNT = "ACCOUNT"
 
 _APOSTROPHE = re.compile("['’]")
-_IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
+IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
 # A blank of a form in a text: a break can be followed by any number of blanks.
 _BLANK = r"(?:\s+|[\s_.-]{1,3})"
+_JOINT = r"[_.-]{1,3}"  # what a tool puts in the place of any other mark
 # What stands between two words of a form in the name of a wing, a room or an entity.
 _IN_A_NAME = r"[\W_]{1,3}"
 
@@ -70,7 +82,7 @@ def spelled(form: str) -> str:
     return form[len(EXACT) :] if form.startswith(EXACT) else form
 
 
-def _stem(word: str) -> str:
+def stem(word: str) -> str:
     """What the cases of a Greek name share; any other word is itself."""
     if len(word) > 2 and _GREEK.fullmatch(word):
         for ending in _CUT:
@@ -97,20 +109,23 @@ def _mark(mark: str) -> str:
     return r"\s*" if mark.isspace() else re.escape(mark)
 
 
-def _between(marks: str, address: bool) -> str:
+def _between(marks: str, address: bool, exact: bool) -> str:
     if address:
         return "[._-]"
-    return _BLANK if marks.isspace() else "".join(map(_mark, marks))
+    if marks.isspace():
+        return _BLANK
+    there = "".join(map(_mark, marks))
+    return there if exact else f"(?:{there}|{_JOINT})"
 
 
 def _pattern(text: str, exact: bool, name: bool) -> Pattern:
     """``text``, a form from its first word on."""
-    address = bool(_IPV4.fullmatch(text))
+    address = bool(IPV4.fullmatch(text))
     out: List[str] = []
     at = 0
     for m in WORD.finditer(text):
         if out:
-            out.append(_IN_A_NAME if name else _between(text[at : m.start()], address))
+            out.append(_IN_A_NAME if name else _between(text[at : m.start()], address, exact))
         out.append(_word(m.group(), exact))
         at = m.end()
     out.append(WORD_ENDS)
@@ -162,7 +177,7 @@ class Listed:
                     self._as_spelled.setdefault(row.first, []).append(row)
                     self._as_spelled_folded.setdefault(row.first_folded, []).append(row)
                 else:
-                    self._in_any_case.setdefault(_stem(row.first_folded), []).append(row)
+                    self._in_any_case.setdefault(stem(row.first_folded), []).append(row)
                 # The knowledge graph gave "O'Brien" the id "obrien", and keeps the ids it gave.
                 without = _APOSTROPHE.sub("", form)
                 row = _row(name, without, row.account) if without != form else None
@@ -173,19 +188,22 @@ class Listed:
         """What the stand-in ``name``, without brackets, stands for, as it was written in the list."""
         return self._forms.get(name)
 
-    def hits(self, text: str, names: bool = False) -> Iterator[Hit]:
+    def hits(
+        self, text: str, names: bool = False, reads: Optional[Iterable[Reading]] = None
+    ) -> Iterator[Hit]:
         """Every form in ``text``, also where two overlap (:func:`mempalace.personal.spans.widest`).
+        ``reads`` are its :func:`~mempalace.personal.reading.readings`, where the caller has them.
 
         With ``names`` the text is the name of a wing, a room, an agent or an entity, where the tools
         change case and marks: a form with "=" is found in every case, and any mark can stand
         between two words."""
         if not self._forms:
             return
-        for read, back in readings(text):
+        for read, back in reads or readings(text):
             low = fold(read)
             # The words of each table, with what its keys are made of them by.
             exact = (low, self._as_spelled_folded) if names else (read, self._as_spelled)
-            tables = (low, self._in_any_case, _stem), (*exact, _same)
+            tables = (low, self._in_any_case, stem), (*exact, _same)
             for source, table, key in tables:
                 for start, end, row in _found(source, table, key, names):
                     if row.account and not names and _names_a_repository(read, start, end):

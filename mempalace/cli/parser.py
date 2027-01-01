@@ -19,6 +19,7 @@ def _reconfigure_stdio_utf8_on_windows():
     reconfigure_stdio_utf8_on_windows(stdout_errors="replace", stderr_errors="replace")
 
 
+@terminal.put_back()
 def main():
     """CLI entry point for the ``mempalace`` console script.
 
@@ -51,6 +52,17 @@ def main():
             raise
         print(f"mempalace: {why_unavailable(exc)}; the command stopped there", file=sys.stderr)
         sys.exit(1)
+
+
+def _hide_names(args) -> None:
+    """From here on, in what the command prints. The list has to be the one that the palace of the
+    command was used with."""
+    if args.palace:
+        from ..personal import palace_record
+
+        palace_record.given(os.path.expanduser(args.palace))
+    if args.command:
+        terminal.hide(args.command)
 
 
 def _run_command():
@@ -1331,11 +1343,16 @@ def _run_command():
     p_art_get.add_argument(
         "--allow-redacted",
         action="store_true",
-        help="Give the content also when secrets in it are hidden, with a placeholder for each; "
-        "without this such an artifact is refused",
+        help="Give the content also when secrets or personal data in it are hidden, with a "
+        "placeholder for each; without this such an artifact is refused",
     )
     p_art_get.add_argument("artifact_id", help="Artifact id")
-    p_art_get.add_argument("--out", default=None, help="Write content to this file instead")
+    p_art_get.add_argument(
+        "--out",
+        default=None,
+        help="Write content to this file instead, exact "
+        "also where personal data in it is hidden on the screen",
+    )
     p_art_get.add_argument(
         "--json", action="store_true", help="Metadata as JSON (content omitted with --out)"
     )
@@ -1367,6 +1384,7 @@ def _run_command():
 
     args = parser.parse_args()
     _apply_backend_arg(args)
+    _hide_names(args)
 
     if not args.command:
         parser.print_help()

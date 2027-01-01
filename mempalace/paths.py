@@ -28,6 +28,7 @@ a project or palace (``<palace>/.mempalace/origin.json``).
 Keep this module import-light: hooks import it on their startup budget.
 """
 
+import functools
 import os
 import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -76,19 +77,29 @@ def display_state_path(*parts: str) -> str:
     return "/".join(("~", DIRNAME) + parts)
 
 
+def home_folders() -> Tuple[str, ...]:
+    """The home folder by each name it has: where ``/home`` leads to ``/var/home`` it has two. None
+    of them where it is the root, in which a service account can live."""
+    home = os.path.expanduser("~")
+    found = (folder.rstrip("/\\") for folder in dict.fromkeys((home, os.path.realpath(home))))
+    return tuple(folder for folder in found if len(Path(folder).parts) > 1)
+
+
+@functools.lru_cache(maxsize=8)
+def whole_folder(folder: str) -> "re.Pattern[str]":
+    """What finds ``folder`` in a text. A longer name that begins or ends the same is another one."""
+    ignore_case = re.IGNORECASE if os.name == "nt" else 0
+    return re.compile(rf"(?<![\w.~-]){re.escape(folder)}(?![\w-]|\.\w)", ignore_case)
+
+
 def home_as_tilde(text) -> str:
     """``text``, a path or a message with paths in it, with ``~`` for the home folder.
 
     Its name is often that of a person, and what an agent reads leaves the machine.
     """
     text = str(text or "")
-    home = os.path.expanduser("~")
-    for folder in {home, os.path.realpath(home)}:
-        folder = folder.rstrip("/\\")
-        if len(Path(folder).parts) > 1:  # not the root, where a service account can live
-            # A longer name that begins or ends the same is another folder.
-            whole = rf"(?<![\w.~-]){re.escape(folder)}(?![\w-]|\.\w)"
-            text = re.sub(whole, "~", text, flags=re.IGNORECASE if os.name == "nt" else 0)
+    for folder in home_folders():
+        text = whole_folder(folder).sub("~", text)
     return text
 
 

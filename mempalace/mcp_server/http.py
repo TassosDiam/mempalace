@@ -507,6 +507,18 @@ def _http_status_payload(httpd) -> dict:
     }
 
 
+def _http_status_shown(payload: dict) -> dict:
+    """``payload`` with the names hidden that a client gave itself, or that its machine has. A
+    monitor still gets ``ok`` when the detector or the list of names does not work."""
+    from ..redact import SecretPatternsUnavailable, why_unavailable
+    from ..redact_gates import output_value
+
+    try:
+        return output_value(payload)
+    except SecretPatternsUnavailable as exc:
+        return {"ok": payload["ok"], "redaction": why_unavailable(exc)}
+
+
 # A refusal sent before the request body is read leaves that body unread, and
 # closing a socket that still holds unread data resets the connection on
 # Windows. The reset can reach the client before the refusal does, so a client
@@ -1022,7 +1034,7 @@ def _http_handle_get(handler) -> None:
         return
     if path == "/statusz":
         if not handler._request_rejected(require_auth=True):
-            handler._send_json(200, handler._status_payload())
+            handler._send_json(200, _http_status_shown(handler._status_payload()))
         return
     if path in _HTTP_MCP_PATHS:
         _http_mcp_method_not_allowed(handler)
@@ -1082,8 +1094,8 @@ def _http_serve_sync(handler, path: str) -> bool:
                     # self-description plus every profile we can relay, so
                     # carriers propagate profiles for transitively-known
                     # origins. Old peers ignore these fields.
-                    "profile": output_value(_node_profile()),
-                    "profiles": output_value(_known_profiles_snapshot()),
+                    "profile": output_value(_node_profile(), personal=False),
+                    "profiles": output_value(_known_profiles_snapshot(), personal=False),
                 },
             )
             return True
@@ -1103,7 +1115,8 @@ def _http_serve_sync(handler, path: str) -> bool:
                 send(200, {"artifact": artifact})
             return True
         if path == "/sync/peers":
-            send(200, output_value(_mesh_peers_payload()))
+            # A peer is another machine of the user: it finds this estate by real addresses.
+            send(200, output_value(_mesh_peers_payload(), personal=False))
             return True
     except SecretPatternsUnavailable as exc:
         why = why_unavailable(exc)

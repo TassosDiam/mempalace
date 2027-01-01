@@ -340,6 +340,13 @@ def test_what_a_short_form_would_hide_is_said(where, form, says):
         assert len(doubts) == 1 and says in doubts[0] and form not in doubts[0]
 
 
+@pytest.mark.parametrize("form", ["server", "=server", "Results"])
+def test_a_form_that_is_also_a_field_of_an_answer_is_said_to_stay_visible(form):
+    after, name = edit.add({}, "HOST", form)
+    said = [line for line in edit.doubts(after, name) if "field" in line]
+    assert len(said) == 1 and "visible" in said[0] and form.strip("=") not in said[0]
+
+
 # ── One that leaves ──────────────────────────────────────────────────────
 
 

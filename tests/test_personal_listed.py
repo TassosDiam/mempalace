@@ -148,6 +148,23 @@ def test_a_mark_is_matched_as_it_was_written():
     assert found("Sean O Brien, Vren and Sons", listed) == []
 
 
+@pytest.mark.parametrize(
+    "form, text",
+    [
+        ("harbour-box", "harbour_box"),  # a wing, by the folder it was made of
+        ("harbour-box", "harbour.box"),
+        ("Vren & Sons", "vren_sons"),
+        ("Vren & Sons", "vren-sons"),
+        ("Vren & Sons", "Vren---Sons"),  # as an agent names the folder of a project
+        ("Sean O'Brien", "sean_o_brien"),
+        ("aa:bb:cc:00:11:22", "aa-bb-cc-00-11-22"),
+    ],
+)
+def test_a_mark_in_a_form_is_also_one_that_joins_words(form, text):
+    assert found(f"in /srv/{text}/a.md", {"PERSON_1": (form,)}) == [(text, "PERSON_1")]
+    assert found(f"in /srv/{text}/a.md", {"PERSON_1": (f"={form}",)}) == []
+
+
 def test_a_mark_at_the_end_of_a_form_is_taken_with_it_where_it_stands():
     listed = {"CLIENT_1": ("Lantern Inc.",), "ACCOUNT_1": ("@harbourlight",)}
     assert shown("by Lantern Inc. today", listed) == "by [CLIENT_1] today"

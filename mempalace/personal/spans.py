@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from typing import Iterable, List, NamedTuple
 
+HOME = "~"  # what the home folder is shown as
+
 
 class Hit(NamedTuple):
-    """``name`` is the stand-in without its brackets. ``rank`` says how far the text is from what
+    """``name`` is the stand-in without its brackets, or :data:`HOME`. ``rank`` says how far the text is from what
     was looked for: 0 as it is spelled, 1 in other letters, 2 with another ending or other marks."""
 
     start: int

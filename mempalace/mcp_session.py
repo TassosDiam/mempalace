@@ -125,12 +125,13 @@ def _why_not_stored() -> Optional[str]:
     return None
 
 
-def refuse_tool(req_id, name: str) -> Optional[dict]:
-    """The answer to a call of the tool ``name`` when nothing of this session is stored and the
-    tool writes, else None."""
+def refuse_tool(req_id, name: str, arguments=None) -> Optional[dict]:
+    """The answer to a call of the tool ``name`` when it writes and nothing of this session is
+    stored, or its ``arguments`` hold the stand-in of a hidden name; else None. A hub can have that
+    switch off, or be older."""
     why = None if name in _STORES_NOTHING else _why_not_stored()
     if why is None:
-        return None
+        return _refuse_stand_in(req_id, name, arguments)
     return {
         "jsonrpc": "2.0",
         "id": req_id,
@@ -142,13 +143,26 @@ def refuse_tool(req_id, name: str) -> Optional[dict]:
     }
 
 
+def _refuse_stand_in(req_id, name: str, arguments) -> Optional[dict]:
+    from .output_filter import Clean
+    from .redact_gates import why_call_refused
+
+    why = why_call_refused(name, arguments)
+    if why is None:
+        return None
+    # With a list that cannot be used all else that is answered is held back.
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": Clean(why)}}
+
+
 def refusal(request) -> Optional[dict]:
     """:func:`refuse_tool` for a JSON-RPC request; None for one that calls no tool."""
     if not isinstance(request, dict) or request.get("method") != "tools/call":
         return None
     params = request.get("params")
     name = params.get("name") if isinstance(params, dict) else None
-    return refuse_tool(request.get("id"), name) if isinstance(name, str) else None
+    if not isinstance(name, str):
+        return None
+    return refuse_tool(request.get("id"), name, params.get("arguments"))
 
 
 def _with_full_path(request) -> tuple:

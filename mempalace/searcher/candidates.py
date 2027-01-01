@@ -111,10 +111,10 @@ def _neighbor_context(indexed: list, matched: int) -> str:
         for offset, (_stored_index, document) in enumerate(indexed[start:end], start)
         if offset != matched and document
     ]
-    context = "\n\n".join(neighbors)
-    if len(context) > _MAX_HYDRATION_CHARS:
-        from ..redact_gates import output_preview
+    from ..redact_gates import output_piece, output_preview
 
+    context = "\n\n".join(map(output_piece, neighbors))
+    if len(context) > _MAX_HYDRATION_CHARS:
         context = output_preview(context, _MAX_HYDRATION_CHARS) + (
             f"\n\n[...truncated. {len(indexed)} total drawers. "
             "Use mempalace_get_drawer for full content.]"

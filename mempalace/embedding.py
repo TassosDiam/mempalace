@@ -1365,11 +1365,14 @@ class OpenAICompatEmbeddingFunction:
     def embed_query(self, input):  # noqa: A002 — ChromaDB EF protocol uses `input`
         # ChromaDB 1.5 dispatches query embedding through embed_query (add uses
         # __call__). Mirror the EmbeddingFunction protocol default: same path.
-        return self(input)
+        return self._embed(input, pieces=False)
 
     def __call__(self, input):  # noqa: A002 — ChromaDB EF protocol uses `input`
+        return self._embed(input, pieces=True)
+
+    def _embed(self, input, pieces: bool):  # noqa: A002
         from mempalace.llm_client import LLMError, admit_model, post_json
-        from mempalace.redact_gates import redact_documents
+        from mempalace.redact_gates import redact_documents, without_names
 
         try:
             admit_model(
@@ -1390,7 +1393,10 @@ class OpenAICompatEmbeddingFunction:
         # search query loses its secrets here, and stored text comes back as
         # stored, since a placeholder is never matched again. When the detector
         # cannot run, this raises SecretPatternsUnavailable and nothing is sent.
+        # The same goes for the personal list, by the switch of its own. A drawer
+        # is a piece of a longer text, and can begin or end inside a name.
         texts = redact_documents(as_text_batch(input))
+        texts = [without_names(text, piece=pieces) for text in texts]
         for start in range(0, len(texts), _EF_API_BATCH):
             batch = texts[start : start + _EF_API_BATCH]
             # encoding_format=float is explicit so a server that defaults to

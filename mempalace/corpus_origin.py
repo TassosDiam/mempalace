@@ -338,9 +338,12 @@ def detect_origin_llm(samples: list[str], provider) -> CorpusOriginResult:
     on any LLM error or malformed response — never raises.
     """
     # Build the user prompt: concise excerpts, capped so we stay cheap
+    from .redact_gates import stand_in_in, without_names
+
     max_excerpt_chars = 800
     excerpts = "\n\n---\n\n".join(
-        f"[sample {i + 1}]\n{s[:max_excerpt_chars]}" for i, s in enumerate(samples[:20])
+        f"[sample {i + 1}]\n{without_names(s, max_excerpt_chars, piece=True)}"
+        for i, s in enumerate(samples[:20])
     )
     user_prompt = f"CORPUS EXCERPTS:\n\n{excerpts}\n\nAnalyze and respond with JSON."
 
@@ -367,10 +370,14 @@ def detect_origin_llm(samples: list[str], provider) -> CorpusOriginResult:
             evidence=["LLM response was not valid JSON (fallback to default stance)"],
         )
 
+    # What it says of a hidden name is not kept: nothing here turns a stand-in back.
+    def kept(said):
+        return [item for item in said or [] if stand_in_in(item) is None]
+
     # Pull fields defensively. If the LLM leaked the user_name into
     # agent_persona_names despite the prompt telling it not to, filter it out.
-    user_name = parsed.get("user_name") or None
-    personas = list(parsed.get("agent_persona_names") or [])
+    user_name = next(iter(kept([parsed.get("user_name")])), None) or None
+    personas = kept(parsed.get("agent_persona_names"))
     if user_name:
         personas = [p for p in personas if p.lower() != user_name.lower()]
     return CorpusOriginResult(
@@ -379,5 +386,5 @@ def detect_origin_llm(samples: list[str], provider) -> CorpusOriginResult:
         primary_platform=parsed.get("primary_platform") or None,
         user_name=user_name,
         agent_persona_names=personas,
-        evidence=list(parsed.get("evidence") or []),
+        evidence=kept(parsed.get("evidence")),
     )

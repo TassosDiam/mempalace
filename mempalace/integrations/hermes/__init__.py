@@ -94,11 +94,16 @@ from mempalace.layers import (
     shown_names,
     shown_snippet,
 )
-from mempalace.output_filter import numbers_only
+from mempalace.output_filter import Clean, not_shown, numbers_only
 from mempalace.palace import MineAlreadyRunning, get_collection
 from mempalace.query_sanitizer import sanitize_query, sanitizer_report
 from mempalace.redact import SecretPatternsUnavailable, why_unavailable
-from mempalace.redact_gates import output_unavailable, output_value
+from mempalace.redact_gates import (
+    output_unavailable,
+    output_value,
+    why_call_refused,
+    why_not_stored,
+)
 from mempalace.search_util import build_where_filter
 from mempalace.searcher import search_memories
 from mempalace.tool_capabilities import MUTATING_TOOLS
@@ -1028,6 +1033,10 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
             or self._why_not_stored()
         ):
             return
+        why = why_not_stored(content)
+        if why:
+            logger.warning("MemPalace left out an entry of the memory tool: %s", why)
+            return
         try:
             self._worker_queue.put_nowait(
                 (
@@ -1070,13 +1079,15 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
         try:
             return json.dumps(output_value(answer))
         except SecretPatternsUnavailable as exc:
+            if isinstance(answer, dict) and isinstance(answer.get("error"), Clean):
+                return json.dumps(answer)  # it was refused, and why
             why = why_unavailable(exc)
         except (TypeError, ValueError) as exc:
             logger.warning("MemPalace tool %s gave no JSON: %s", tool_name, type(exc).__name__)
             return json.dumps({"error": f"{tool_name} failed: {type(exc).__name__}"})
         if tool_name == "mempalace_status" and "error" not in answer:
             return json.dumps(numbers_only(answer, why))
-        return json.dumps({"error": f"{why}; the call may have run, but its answer is not shown"})
+        return json.dumps({"error": not_shown(answer, why)})
 
     def _run_tool(self, tool_name: str, args: Dict[str, Any]) -> Any:
         if self._cron_skipped:
@@ -1086,6 +1097,9 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
         why = tool_name in MUTATING_TOOLS and self._why_not_stored()
         if why:
             return {"error": f"Not stored: {why}."}
+        why = why_call_refused(tool_name, args)
+        if why:
+            return {"error": Clean(why)}
         args = args or {}
         try:
             if tool_name == "mempalace_search":

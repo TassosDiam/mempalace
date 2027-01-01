@@ -9,6 +9,7 @@ import re
 from typing import List, Optional, Tuple
 
 from .entries import ENTRY, Entries, why_not
+from .fields import FIELDS
 from .listed import EXACT, Listed, spelled, stand_in
 from .reading import WORD
 
@@ -123,19 +124,23 @@ def remove(entries: Entries, name: str) -> Entries:
 
 
 def doubts(entries: Entries, name: str) -> List[str]:
-    """What the form ``name``, just added, will hide besides what it is meant for."""
+    """What the form ``name``, just added, will hide besides what it is meant for, and where it will
+    not be hidden."""
     entry, _, number = name.partition(".")
     forms = entries[entry]
     form = forms[int(number or 1) - 1]
     words = WORD.findall(form)
+    said = []
+    if form.removeprefix(EXACT).lower() in FIELDS:
+        said = [f"{name} is also the name of a field in an answer, and stays visible there"]
     if form.startswith(EXACT) or len(words) != 1 or not words[0].isalpha():
-        return []
+        return said
     if len(words[0]) <= 3 or re.fullmatch("[a-z]+", words[0]):
-        return [
+        return said + [
             f"{name} can also be a word or a name in code, and is hidden there too. With {EXACT} "
             "before it only this spelling is hidden"
         ]
     surnames = {WORD.findall(f)[-1] for f in forms if len(WORD.findall(f)) > 1}
     if entry.startswith(PERSON + "_") and words[0] not in surnames:
-        return [f"{name} is one name alone: others with the same name are hidden as {name} too"]
-    return []
+        said.append(f"{name} is one name alone: others with the same name are hidden as {name} too")
+    return said

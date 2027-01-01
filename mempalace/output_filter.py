@@ -12,6 +12,8 @@ JSON-RPC response, so a tool that is added later is behind it too.
 * When something was hidden, a second block in ``content`` says how many values, and which command
   counts all of them: ``{"redacted_on_read": 3, "hint": "…"}``. It is not in the result itself,
   which can be a list. A proxy adds its own to the hub's.
+* The names of the user's list and their home folder are hidden in the same pass where
+  ``redact_personal`` is on. They are not in that count: each leaves a stand-in that says what it is.
 * Text that passed is marked (:class:`Clean`), so a second way out in the same process does not
   read it again. A mark does not outlive a hop to another process, or any change to the text.
 * When the detector does not work nothing is shown unread. The client gets an error that names the
@@ -154,19 +156,32 @@ def _held_back(response: dict, why: str, tool) -> dict:
     if tool == "mempalace_status":
         text = json.dumps(_numbers_of(response.get("result"), why), indent=2, ensure_ascii=False)
         return {**out, "result": {"content": [{"type": "text", "text": Clean(text)}]}}
-    message = f"{why}; the call may have run, but its answer is not shown"
+    message = not_shown(_first_object(response.get("result")), why)
     return {**out, "error": {"code": -32000, "message": Clean(message)}}
+
+
+def not_shown(answer, why: str) -> str:
+    """What is said in the place of ``answer``, which a tool gave. An agent that reads that a write
+    may have run makes it again, so this says whether it did."""
+    if isinstance(answer, dict) and (answer.get("error") or answer.get("success") is False):
+        return f"{why}; the call failed, and its answer is not shown"
+    return f"{why}; the call ran, but its answer is not shown"
 
 
 def _numbers_of(result, why: str) -> dict:
     """The status in ``result`` without its names."""
+    return numbers_only(_first_object(result), why)
+
+
+def _first_object(result) -> dict:
+    """What a tool answered, when that is a record; else an empty one."""
     content = result.get("content") if isinstance(result, dict) else None
     for block in content if isinstance(content, list) else ():
         text = block.get("text") if isinstance(block, dict) else None
-        status = _parsed(text) if isinstance(text, str) else None
-        if isinstance(status, dict):
-            return numbers_only(status, why)
-    return numbers_only({}, why)
+        value = _parsed(text) if isinstance(text, str) else None
+        if isinstance(value, dict):
+            return value
+    return {}
 
 
 def numbers_only(status: dict, why: str) -> dict:

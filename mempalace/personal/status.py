@@ -8,11 +8,11 @@ from ..paths import home_as_tilde
 from ..redact_gates import personal_enabled
 from . import entries, palace_record
 
-NOT_YET = "This version does not hide them yet"
 
-
-def count(number: int) -> str:
-    return f"{number:,} {'entry' if number == 1 else 'entries'}"
+def switch() -> str:
+    if personal_enabled():
+        return "redact_personal is on: agents see stand-ins, and no write that holds one is stored"
+    return "redact_personal is off: agents see the names"
 
 
 def line(palace: str) -> Optional[str]:
@@ -27,24 +27,17 @@ def line(palace: str) -> Optional[str]:
             return None
         return "Personal list: none. `mempalace personal init` starts one"
     there = sum(1 for forms in personal.entries.values() if any(forms))
-    switch = "on" if personal_enabled() else "off"
-    where = home_as_tilde(entries.file())
-    return f"Personal list: {count(there)} in {where}; redact_personal is {switch}. {NOT_YET}"
+    return f"Personal list: {palace_record.count(there)} in {home_as_tilde(entries.file())}; {switch()}"
 
 
 def note(palace: str) -> Optional[str]:
     """What is wrong with the list, or with the list for this palace."""
     try:
-        have = len(entries.current().entries)
+        why = palace_record.why_short(palace, len(entries.current().entries))
     except entries.PersonalListUnusable as exc:
-        return f"The {home_as_tilde(exc)}. Put that right, or put back a copy of the file"
-    seen = palace_record.entries_seen(palace)
-    if have >= seen:
+        why = f"the {exc} (put that right, or put back a copy of the file)"
+    if not why:
         return None
-    where = home_as_tilde(entries.file())
-    now = f"this one has {have:,}" if have else f"there is none at {where}"
-    return (
-        f"This palace was used with a personal list of {count(seen)}, and {now}. Put the old file "
-        "back, or look whether MEMPALACE_CONFIG_DIR names the folder it is in. If you began a new "
-        f"list on purpose, delete {home_as_tilde(palace_record.path(palace))}"
-    )
+    said = home_as_tilde(why)
+    until = ". Until then no stored text is shown" if personal_enabled() else ""
+    return f"{said[0].upper()}{said[1:]}{until}"

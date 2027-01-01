@@ -412,6 +412,8 @@ def main():
 
 if __name__ == "__main__":
     from mempalace.egress import install_guard
+    from mempalace.personal.terminal import hide_alone
 
     install_guard()
+    hide_alone()
     main()

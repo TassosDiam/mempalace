@@ -1,5 +1,6 @@
 """What the plugins give a model or a panel holds no secret, also from a palace that was filled
-before the gates of the stores. They read it past the answers of the server.
+before the gates of the stores, and no name of the personal list while ``redact_personal`` is on.
+They read it past the answers of the server.
 """
 # ruff: noqa: F811  (the fixtures of the old palace)
 
@@ -14,9 +15,13 @@ from types import SimpleNamespace
 import pytest
 from _old_palace import (  # noqa: F401  (the fixtures too)
     BROKEN,
+    EACH,
     KINDS,
+    NAMED,
     WORDS,
     _call,
+    hidden_names,
+    names_in,
     old,
     server,
     settings,
@@ -55,9 +60,9 @@ def start(hermes, server, tmp_path, monkeypatch):
     """Starts a provider on the old palace, with an identity and a diary from before the drawers."""
     planted, started = server.planted, []
     identity = tmp_path / "identity.md"
-    identity.write_text("I am Atlas.\n" + planted.text("hermes identity", "password"))
+    identity.write_text(f"I am Atlas.\n{planted.text('hermes identity', 'password')}\n{NAMED}")
     diary = server.folder / "diary.jsonl"
-    entries = [{"ts": "2026-01-01", "entry": planted.body("diary.jsonl", k)} for k in KINDS]
+    entries = [{"ts": "2026-01-01", "entry": planted.body("diary.jsonl", k)} for k in EACH]
     diary.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
 
     def go(**config):
@@ -84,21 +89,25 @@ TOLD = {
     "mempalace_search": [{"query": "harbour lantern", "n_results": 50}],
     "mempalace_status": [{}],
     "mempalace_list_wings": [{}],
-    "mempalace_list_rooms": [{"wing": "shop"}],
+    "mempalace_list_rooms": [{"wing": "shop"}, {"wing": "kzostas_vrendolak"}],
     "mempalace_kg_query": [
-        {"entity": f"{name}-{kind}"} for kind in KINDS for name in ("service", "shop")
+        {"entity": "Kzostas"},
+        *({"entity": f"{name}-{kind}"} for kind in EACH for name in ("service", "shop")),
     ],
     "mempalace_kg_timeline": [{}],
     "mempalace_diary_read": [{"n": 50}],
     "mempalace_list_drawers": [{"limit": 100}],
-    "mempalace_get_drawer": [{"drawer_id": kind} for kind in (*KINDS, "path")],
-    "mempalace_check_duplicate": [{"content": WORDS, "threshold": 0.0}],
+    "mempalace_get_drawer": [{"drawer_id": kind} for kind in (*EACH, "path", "long")],
+    "mempalace_check_duplicate": [
+        {"content": WORDS, "threshold": 0.0},
+        {"content": NAMED, "threshold": 0.0},
+    ],
     "mempalace_get_taxonomy": [{}],
-    "mempalace_traverse": [{"start_room": f"room-{kind}"} for kind in KINDS],
+    "mempalace_traverse": [{"start_room": f"room-{kind}"} for kind in EACH],
     "mempalace_graph_stats": [{}],
     "mempalace_find_tunnels": [{}],
     "mempalace_list_tunnels": [{}],
-    "mempalace_follow_tunnels": [{"wing": "other", "room": f"door-{kind}"} for kind in KINDS],
+    "mempalace_follow_tunnels": [{"wing": "other", "room": f"door-{kind}"} for kind in EACH],
 }
 # These answer with what they were given a moment ago, counts, or fixed text.
 TELL_NONE = {
@@ -148,6 +157,31 @@ def test_the_same_tools_show_them_with_the_filter_off(start, server, monkeypatch
     provider = start()
     for tool in TOLD:
         assert server.planted.left_in(_ask(provider, server, tool)), tool
+
+
+def test_no_tool_of_hermes_shows_a_listed_name(start, server, hidden_names, monkeypatch):
+    provider = start()
+    shown = {tool: _ask(provider, server, tool) for tool in TOLD}
+    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "0")
+    for tool, said in shown.items():
+        assert '"error"' not in said, (tool, said[:200])
+        assert (tool, names_in(said)) == (tool, [])
+        assert names_in(_ask(provider, server, tool)), tool
+
+
+def test_nor_does_what_it_puts_in_the_prompt(start, server, hidden_names, monkeypatch):
+    def prompt(wing):
+        provider = start(wing=wing, n_prefetch=20)
+        return provider.system_prompt_block(), provider.prefetch(
+            "Who keeps the lantern on the box?"
+        )
+
+    shown = {wing: prompt(wing) for wing in ("", "shop", "kzostas_vrendolak")}
+    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "0")
+    for wing, texts in shown.items():
+        for text, raw in zip(texts, prompt(wing)):
+            assert names_in(text) == [] and "[PERSON_1]" in text, wing
+            assert names_in(raw), wing
 
 
 def test_what_hermes_puts_in_the_prompt_has_no_secret(start, server, monkeypatch):
@@ -276,11 +310,11 @@ SEEN = {
         {"query": "harbour lantern", "limit": 50, "candidate_strategy": "lexical"},
     ],
     "drawers": [{"limit": 100}, {"limit": 100, "sort": "storage", "wing": "shop"}],
-    "drawer": [{"drawer_id": kind} for kind in (*KINDS, "path")],
-    "tunnels": [{}, *({"start_room": f"room-{kind}"} for kind in KINDS)],
-    "kg": [{}, *({"entity": f"service-{kind}"} for kind in KINDS)],
+    "drawer": [{"drawer_id": kind} for kind in (*EACH, "path", "long")],
+    "tunnels": [{}, *({"start_room": f"room-{kind}"} for kind in EACH)],
+    "kg": [{}, *({"entity": f"service-{kind}"} for kind in EACH)],
     "events": [{"limit": 100}, {"limit": 100, "preview": True}],
-    "artifact": [{"artifact_id": f"artifact {kind}"} for kind in KINDS],
+    "artifact": [{"artifact_id": f"artifact {kind}"} for kind in EACH],
     "diary": [{}, {"agent_name": "claude"}],
 }
 
@@ -317,6 +351,45 @@ def test_no_action_of_the_panel_shows_a_secret(panel, server, monkeypatch, actio
     assert bool(hub.asked) == (through == "an old hub")
     monkeypatch.setenv("MEMPALACE_REDACT_OUTPUT", "0")
     assert server.planted.left_in(_look(panel, server, action))
+
+
+class HubThatCuts(OldHub):
+    """It lists events of a length that it cut itself, each at another place in the names."""
+
+    def call_tool(self, name, arguments, *, timeout=30.0):
+        if name != "mempalace_event_list":
+            return super().call_tool(name, arguments, timeout=timeout)
+        event = {"type": "note.posted", "stream": "project/shop", "room": "general"}
+        event |= {"from_agent": "a", "created_at": "2026-12-01T10:00:00Z"}
+        event |= {"body_truncated": True, "body_length": 900}
+        events = [
+            {**event, "id": f"e{n}", "body": f"a lantern {NAMED[:n]}"} for n in range(1, len(NAMED))
+        ]
+        text = json.dumps({"events": events, "count": len(events)}, ensure_ascii=False)
+        return {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": text}]}}
+
+
+@pytest.mark.parametrize("action", ["overview", "events"])
+def test_a_name_that_an_old_hub_cut_is_hidden_in_the_panel(
+    panel, server, hidden_names, monkeypatch, action
+):
+    monkeypatch.setattr(panel.bridge, "_discover_hub", lambda *_: HubThatCuts())
+    said = _look(panel, server, action)
+    assert "a lantern [PERSON_1]" in said and names_in(said) == []
+
+
+@pytest.mark.parametrize("through", ["its own", "an old hub"])
+@pytest.mark.parametrize("action", SEEN)
+def test_no_action_of_the_panel_shows_a_listed_name(
+    panel, server, hidden_names, monkeypatch, action, through
+):
+    if through == "an old hub":
+        monkeypatch.setattr(panel.bridge, "_discover_hub", lambda *_: OldHub())
+    said = _look(panel, server, action)
+    assert '"ok": true' in said and '"ok": false' not in said
+    assert names_in(said) == []
+    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "0")
+    assert names_in(_look(panel, server, action))
 
 
 def test_an_error_of_the_panel_has_no_secret(panel, server, monkeypatch):

@@ -271,8 +271,23 @@ def _search_timestamp(item: Dict[str, Any]) -> str:
     return str(value)
 
 
+def _as_shown(name: Any) -> Any:
+    """The name of a wing or a room as an answer shows it."""
+    from .redact_gates import output_value
+
+    return output_value({"wing": name})["wing"]
+
+
+def _has_stand_in(*names) -> bool:
+    from .redact_gates import stand_in_in
+
+    return stand_in_in(names) is not None
+
+
 def _follow_tunnels_from_disk(palace_path: str, wing: str, room: str) -> list:
-    """Read explicit tunnel connections from ``tunnels.json`` without loading ``mcp_server``."""
+    """Read explicit tunnel connections from ``tunnels.json`` without loading ``mcp_server``.
+
+    ``wing`` and ``room`` can be as an answer shows them, with the names in them hidden."""
     tunnels_file = MempalaceConfig(palace_path=palace_path).tunnel_file
     try:
         with open(tunnels_file, encoding="utf-8") as f:
@@ -282,13 +297,21 @@ def _follow_tunnels_from_disk(palace_path: str, wing: str, room: str) -> list:
     if not isinstance(tunnels, list):
         return []
     norm_wing = normalize_wing_name(wing) or wing
+    hidden = _has_stand_in(wing, room)
+
+    def is_here(end):
+        named = normalize_wing_name(str(end.get("wing") or ""))
+        if named == norm_wing and end.get("room") == room:
+            return True
+        return hidden and (_as_shown(named), _as_shown(end.get("room"))) == (wing, room)
+
     connections = []
     for t in tunnels:
         if not isinstance(t, dict):
             continue
         src = t.get("source") or {}
         tgt = t.get("target") or {}
-        if normalize_wing_name(str(src.get("wing") or "")) == norm_wing and src.get("room") == room:
+        if is_here(src):
             connections.append(
                 {
                     "direction": "outgoing",
@@ -299,9 +322,7 @@ def _follow_tunnels_from_disk(palace_path: str, wing: str, room: str) -> list:
                     "tunnel_id": t.get("id", ""),
                 }
             )
-        elif (
-            normalize_wing_name(str(tgt.get("wing") or "")) == norm_wing and tgt.get("room") == room
-        ):
+        elif is_here(tgt):
             connections.append(
                 {
                     "direction": "incoming",
@@ -363,8 +384,12 @@ def _enrich_search_results(
     top_room = top_item.get("room")
     if top_wing and top_room:
         try:
-            # Decoration of a search hit, not an agent crossing the tunnel.
-            if palace_path and not _mcp_server_loaded():
+            # Decoration of a search hit, not an agent crossing the tunnel. A hidden name is found
+            # only by the way that reads the file.
+            hidden = _has_stand_in(top_wing, top_room)
+            if _mcp_server_loaded() and hidden:
+                palace_path = _get_mcp_server()._config.palace_path
+            if palace_path and (hidden or not _mcp_server_loaded()):
                 tunnel_res = _follow_tunnels_from_disk(palace_path, top_wing, top_room)
             else:
                 tunnel_res = _get_mcp_server().tool_follow_tunnels(top_wing, top_room, record=False)
@@ -1218,9 +1243,10 @@ def _filter_taxonomy_payload(payload: Dict[str, Any], wing: str) -> Dict[str, An
     if wing.strip() == "*":
         return payload
     tax = payload.get("taxonomy") if isinstance(payload.get("taxonomy"), dict) else {}
-    if wing in tax:
-        return {"taxonomy": {wing: tax.get(wing, {})}}
-    return {"taxonomy": {}}
+    # The answer of a server has the names hidden already, and the one that was asked for has not.
+    shown = _as_shown(wing)
+    found = [name for name in tax if name == wing] or [n for n in tax if _as_shown(n) == shown]
+    return {"taxonomy": {name: tax[name] for name in found}}
 
 
 def _postprocess_light_response(
@@ -1505,7 +1531,7 @@ class _LightHubProxy:
         underlying = _classify_underlying_tool(tool_name, arguments)
         if not underlying:
             return _unknown_target_error(request.get("id"))
-        refused = refuse_tool(request.get("id"), underlying)
+        refused = refuse_tool(request.get("id"), underlying, parsed)
         if refused is not None:
             return refused
 

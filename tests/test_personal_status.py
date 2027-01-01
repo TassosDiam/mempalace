@@ -145,13 +145,19 @@ def test_the_status_says_how_many_entries_there_are(palace, capsys, monkeypatch,
 
 
 @pytest.mark.parametrize("on", [False, True])
-def test_the_status_does_not_promise_what_is_not_done(palace, monkeypatch, on):
-    """Until an answer is changed the line has to say so, above all with the switch on."""
+def test_the_status_says_what_the_switch_does(palace, monkeypatch, on):
     entries.save(LIST)
     monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "1" if on else "0")
     line = status.line(palace)
-    assert ("redact_personal is on" in line) is on
-    assert "does not hide them yet" in line
+    assert ("redact_personal is on: agents see stand-ins" in line) is on
+    assert ("redact_personal is off: agents see the names" in line) is not on
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_the_status_says_what_a_list_that_is_gone_stops(palace, monkeypatch, on):
+    palace_record.remember(palace, LIST)
+    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "1" if on else "0")
+    assert ("Until then no stored text is shown" in status.note(palace)) is on
 
 
 def test_the_status_of_an_installation_without_a_list(palace, capsys):
@@ -171,7 +177,9 @@ def test_the_status_says_that_the_list_of_this_palace_is_gone(palace, capsys, cf
 
 def test_a_list_that_was_started_anew_on_purpose_has_a_way_out(palace):
     palace_record.remember(palace, LIST)
-    assert str(palace_record.path(palace)) in status.note(palace)
+    said = status.note(palace)
+    assert "delete .mempalace/personal_list.json in the folder of the palace" in said
+    assert str(palace) not in said  # nothing could hide a name in it
     palace_record.path(palace).unlink()
     assert status.note(palace) is None
 
@@ -202,21 +210,16 @@ def test_the_status_says_what_is_wrong_with_the_list(palace, capsys, cfg, monkey
     assert "Kostas" not in said and str(tmp_path) not in said
 
 
-# ── Nothing else changes ─────────────────────────────────────────────────
+# ── What is stored ───────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize("on", ["0", "1"])
-def test_no_answer_changes_yet(monkeypatch, on):
+def test_what_is_stored_keeps_the_names(monkeypatch, on):
     entries.save(LIST)
     monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", on)
     text = "Kostas Vren keeps the keys of harbour-box"
-    for shown in (
-        redact_gates.output_value({"text": text})["text"],
-        redact_gates.output_preview(text, 200),
-        redact_gates.output_tail(text, 200),
-        redact_gates.redact_text(text),
-    ):
-        assert shown == text
+    assert redact_gates.redact_text(text) is text
+    assert redact_gates.redact_value({"wing": "kostas", "body": text})["body"] == text
 
 
 def test_the_scan_knows_the_list_as_a_file_of_its_own(cfg, tmp_path):

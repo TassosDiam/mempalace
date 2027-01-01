@@ -10,11 +10,16 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Dict, Mapping, Sequence
 
 from .. import fsio, paths
+from ..config import MempalaceConfig
+from . import entries as _entries
 
 _FILENAME = "personal_list.json"
+
+# Palaces that this process was given by another way than the settings (``--palace``).
+_given: Dict[str, None] = {}
 
 
 def path(palace: str) -> Path:
@@ -42,3 +47,42 @@ def remember(palace: str, entries: Mapping[str, Sequence[str]]) -> None:
     file = path(palace)
     fsio.make_private_dir(file.parent)
     fsio.atomic_write_json(file, {"entries": len(entries)})
+
+
+def given(palace: str) -> None:
+    """This process works on ``palace``, whatever palace the settings name."""
+    _given[palace] = None
+
+
+def count(number: int) -> str:
+    return f"{number:,} {'entry' if number == 1 else 'entries'}"
+
+
+def why_short(palace: str, have: int) -> str:
+    """Why a list of ``have`` entries is not the one that ``palace`` was used with, as a clause;
+    empty when it can be."""
+    seen = entries_seen(palace)
+    if have >= seen:
+        return ""
+    where = _entries.file()
+    now = f"this one has {have:,}" if have else f"there is none at {where}"
+    return (
+        f"this palace was used with a personal list of {count(seen)}, and {now} (put the old file "
+        "back, or look whether MEMPALACE_CONFIG_DIR names the folder it is in; if you began a new "
+        # Not its path: with no list a name in it would be shown.
+        f"list on purpose, delete {paths.DIRNAME}/{_FILENAME} in the folder of the palace)"
+    )
+
+
+def check(entries: Mapping[str, Sequence[str]]) -> str:
+    """:func:`why_short` for the palaces of this process. One that saw a shorter list, or none, is
+    told of this one."""
+    for palace in dict.fromkeys((MempalaceConfig().palace_path, *_given)):
+        why = why_short(palace, len(entries))
+        if why:
+            return why
+        try:
+            remember(palace, entries)
+        except OSError:  # a palace on a disk that is not to be written
+            pass
+    return ""

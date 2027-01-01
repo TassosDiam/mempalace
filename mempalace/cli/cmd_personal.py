@@ -129,7 +129,7 @@ def _personal_list(args):
 
 def _personal_init(args):
     """Ask for each thing that could be in the list. Writes once, after the last answer."""
-    from ..personal import entries, status, suggest
+    from ..personal import entries, palace_record, status, suggest
 
     _not_for_an_agent()
     before = after = entries.current().entries
@@ -150,7 +150,9 @@ def _personal_init(args):
         print("  Nothing was written: there is nothing new for the list")
     else:
         where = paths.home_as_tilde(entries.file())
-        print(f"\n  The list in {where} has {status.count(len(after))} now. {status.NOT_YET}")
+        print(
+            f"\n  The list in {where} has {palace_record.count(len(after))} now; {status.switch()}"
+        )
     print("  `mempalace personal add` takes other names: of people, clients, accounts or servers")
     if not (args.ssh and args.tailscale):
         print(

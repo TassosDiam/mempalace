@@ -473,6 +473,7 @@ def cmd_logstream(args):
         if args.logstream_action == "append":
             try:
                 body = _read_text_arg(args.body, args.body_file)
+                _refuse_stand_ins(vars(args), body)
                 event = ls.append_event(
                     type=args.type,
                     stream=args.stream,
@@ -541,6 +542,7 @@ def cmd_logstream(args):
             _logstream_sync(ls, args, as_json)
         elif args.logstream_action == "ack":
             try:
+                _refuse_stand_ins(vars(args))
                 event = ls.ack_event(
                     args.event_id,
                     from_agent=args.from_agent,
@@ -625,6 +627,7 @@ def cmd_task(args):
             try:
                 goal = _read_text_arg(args.goal, args.goal_file)
                 done = _read_text_arg(args.done, args.done_file)
+                _refuse_stand_ins(vars(args), goal, done)
                 result = create_task(
                     ls,
                     project=args.project,
@@ -730,33 +733,52 @@ def cmd_task(args):
             ls.close()
 
 
-_CONTENT_REDACTED = (
-    "secrets in the content are hidden, so it is not the exact content, and its size and sha256 "
-    "are not those of the stored one"
-)
+def _is_a_file(out) -> bool:
+    """Whether ``--out`` names a file, there or to be made. What the command prints can go to a file
+    too, which whoever started it reads."""
+    import stat
+
+    if not out:
+        return False
+    try:
+        there = os.stat(os.path.expanduser(out))
+        printed = [os.fstat(fd) for fd in (1, 2)]
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return stat.S_ISREG(there.st_mode) and not any(os.path.samestat(there, p) for p in printed)
 
 
-def _artifact_content(artifact: dict, args, as_json: bool) -> tuple[str, bool]:
-    """The content that ``artifact get`` gives, and whether secrets in it are hidden.
+def _artifact_content(artifact: dict, args, as_json: bool) -> tuple[str, str]:
+    """The content that ``artifact get`` gives, and what the user is told when it is not exact.
 
     What is printed often goes straight into ``git apply``, where a placeholder on an added line
     would be written to a file without anyone reading it. So such content is given only to who
-    asked for it with ``--allow-redacted``."""
+    asked for it with ``--allow-redacted``. With personal data in it and no secret, a file gets the
+    exact content: a patch is there to be applied, and nobody reads it on the way."""
     from ..redact_gates import counting_hidden
 
     with counting_hidden() as hidden:
         content = _shown(artifact["content"])
-    if not hidden.count:
-        return content, False
+    if not hidden.count and (not hidden.personal or _is_a_file(args.out)):
+        return artifact["content"], ""
     if not args.allow_redacted:
+        what = f"{hidden.count} secret(s), which are" if hidden.count else "personal data, which is"
+        exact = f"To get it exact, `mempalace artifact get {artifact['id']} --out FILE`. "
         _logstream_fail(
-            f"artifact {artifact['id']} has {hidden.count} secret(s), which are hidden when it is "
-            "shown, so its exact content is not given. To read it with a placeholder for each, "
+            f"artifact {artifact['id']} has {what} hidden when it is "
+            f"shown, so its exact content is not given. {'' if hidden.count else exact}"
+            "To read it with a placeholder for each, "
             "pass --allow-redacted; such a patch does not apply as it was written",
             as_json,
         )
-    print(f"Warning: {_CONTENT_REDACTED}", file=sys.stderr)
-    return content, True
+    said = (
+        f"{hidden.what()} hidden, so it is not the exact content, and its size and sha256 "
+        "are not those of the stored one"
+    )
+    print(f"Warning: {said}", file=sys.stderr)
+    return content, said
 
 
 def cmd_artifact(args):
@@ -772,6 +794,7 @@ def cmd_artifact(args):
                 content = _read_text_arg(args.content, args.file, default=None)
                 if content is None:
                     content = _read_stdin_exact()
+                _refuse_stand_ins(vars(args), content)
                 artifact = ls.put_artifact(
                     kind=args.kind,
                     content=content,
@@ -811,7 +834,7 @@ def cmd_artifact(args):
             if as_json:
                 artifact = {**_shown({**artifact, "content": ""}), "content": content}
                 if redacted:
-                    artifact["redacted"] = _CONTENT_REDACTED
+                    artifact["redacted"] = redacted
                 if replaced:
                     artifact["warnings"] = [replaced]
                 if args.out:

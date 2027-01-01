@@ -61,6 +61,7 @@ from ..config import MempalaceConfig
 from ..corpus_origin import CorpusOriginResult, detect_origin_heuristic, detect_origin_llm
 from ..egress import EgressRefused, Refused, with_remedy
 from ..llm_client import LLMError, get_provider
+from ..personal import terminal
 from ..version import __version__
 from ..write_routing import WriteRoutingError
 

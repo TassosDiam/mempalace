@@ -18,7 +18,17 @@ from urllib.parse import urlencode
 
 import pytest
 import test_logsync_refusals as peers
-from _old_palace import BROKEN, _password, _token, settings  # noqa: F401  (a fixture)
+from _old_palace import (  # noqa: F401  (two fixtures)
+    BROKEN,
+    NAMED,
+    _call,
+    _json,
+    _password,
+    _token,
+    hidden_names,
+    names_in,
+    settings,
+)
 from test_logsync_refusals import (  # noqa: F401  (fixtures)
     AUTHOR,
     HARBOUR,
@@ -617,6 +627,33 @@ def test_the_profiles_and_the_estate_are_given_without_secrets(ls, hub, palace_p
     assert status == 200 and estate["origin_profiles"][AUTHOR] == PROFILE
     assert "peer.example:9" in estate["peers"][0]["url"]
     assert not any(secret in json.dumps([vector, estate]) for secret in secrets)
+
+
+def test_a_peer_is_given_the_names_that_an_agent_is_not(ls, raw, hub, hidden_names, palace_path):
+    """Another machine of the user finds this one by its real address, and keeps the real text."""
+    raw(ls, _event(1, body=NAMED), artifacts=[_artifact(1, content=NAMED)])
+    _mine(ls)
+    peer = {"name": "quaymazt-box", "url": "http://10.77.3.41:8765"}
+    with open(os.path.join(palace_path, "peers.json"), "w") as f:
+        json.dump({"peers": [peer, {"url": peer["url"] + "/b"}]}, f)
+    b = _Serves(ls, {**PROFILE, "hardware": "quaymazt-box"})
+    estate = b.answer("/sync/peers")[1]["peers"]
+    assert [known["name"] for known in estate] == ["quaymazt-box", peer["url"] + "/b"]
+    assert estate[0]["url"] == peer["url"]
+    vector = b.answer("/sync/version_vector")[1]
+    assert vector["profile"]["hardware"] == "quaymazt-box"
+    page = b.answer("/sync/ops", {"origin": ls.replica_id, "after": 0, "limit": 9})[1]
+    assert page["events"][0]["body"] == NAMED
+    assert b.answer("/sync/artifact", {"id": _artifact(1)["id"]})[1]["artifact"]["content"] == NAMED
+    told = _call("mempalace_mesh_peers")
+    assert _json(told)["peers"][0]["name"] == "[HOST_1]" and names_in(told) == []
+
+
+def test_what_a_round_says_of_a_peer_has_its_real_name(hidden_names):
+    """The state of the peers is what another machine is given, and every answer hides it itself."""
+    assert logsync._shown("no answer from http://10.77.3.41:8765") == (
+        "no answer from http://10.77.3.41:8765"
+    )
 
 
 ROUTES = {

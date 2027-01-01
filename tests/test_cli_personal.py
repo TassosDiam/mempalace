@@ -287,7 +287,7 @@ def test_it_suggests_what_it_finds_about_the_user(run, monkeypatch):
         "HOST_1": ["harbour-box"],
         "EMAIL_1": ["kostas@lantern.example.gr"],
     }
-    assert "5 entries" in out and "does not hide them yet" in out
+    assert "5 entries" in out and "redact_personal is off: agents see the names" in out
 
 
 def test_it_never_suggests_the_first_name_of_the_user(run):

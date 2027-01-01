@@ -1,12 +1,15 @@
-"""A palace that was filled before the gates of the stores, with a secret of each kind in each field.
-What reads it must show none of them, nor a piece of one.
+"""A palace that was filled before the gates of the stores, with a secret of each kind in each field,
+and with the names of a personal list. What reads it must show none of the secrets, nor a piece of
+one, and none of the names while ``redact_personal`` is on.
 
-Every value here is random and made at run time.
+Every secret here is random and made at run time, and every name is invented.
 """
 
 import json
 import random
+import re
 import string
+import unicodedata
 from types import SimpleNamespace
 
 import pytest
@@ -47,6 +50,39 @@ KINDS = {
     "url": lambda value: f"postgres://app:{value}@db.internal:5432/shop",
 }
 
+# What the personal list of these tests hides. No other text here has four letters of one in a row.
+LISTED = {
+    "PERSON_1": ("Kzostas Vrendolak", "Kzostas", "Vrendolak"),
+    "PERSON_2": ("Ξένια Δρακοζύγου",),
+    "CLIENT_1": ("Zyblonkraft",),
+    "HOST_1": ("quaymazt-box",),
+    "IP_1": ("10.77.3.41",),
+    "PHONE_1": ("+30 694 555 0187",),
+    "EMAIL_1": ("pluvnik@zyrqof.example",),
+    "ACCOUNT_1": ("zwixplum",),
+    "USER_1": ("=jqzorva",),
+}
+NAMES = "names"  # a kind of text beside those of KINDS
+EACH = (*KINDS, NAMES)
+NAMED = (
+    "Kzostas Vrendolak and Ξένια Δρακοζύγου of Zyblonkraft (pluvnik@zyrqof.example, "
+    "+30 694 555 0187) keep /home/jqzorva/quaymazt_box/zwixplum on quaymazt-box, 10.77.3.41"
+)
+_LETTERS = "kzostas vrendolak ξενια δρακοζυγου zyblonkraft quaymazt pluvnik zyrqof zwixplum jqzorva"
+_PIECES = {word[i : i + 4] for word in _LETTERS.split() for i in range(len(word) - 3)}
+_PIECES |= {"77.3.41", "694 555", "555 0187"}
+_START_OF_IP = re.compile(r"(?<![:\d])10\.77(?!\d)")  # not the seconds of a time, 12:00:10.771234
+
+
+def names_in(text):
+    """The pieces of listed values in ``text``, four letters long, whatever their case and accents."""
+    text = text if isinstance(text, str) else json.dumps(text, ensure_ascii=False)
+    plain = unicodedata.normalize("NFD", text.casefold())
+    plain = "".join(c for c in plain if not unicodedata.combining(c))
+    found = {piece for piece in _PIECES if piece in plain}
+    return sorted(found | set(_START_OF_IP.findall(plain)))
+
+
 # Settings that stop the detector. A configured pattern can be a password that someone wrote as it is.
 _PATTERN = "hunter2" + "pass("
 BROKEN = {
@@ -64,6 +100,8 @@ class Planted:
         self.fields = {}
 
     def text(self, field, kind):
+        if kind == NAMES:
+            return NAMED
         value = _token() if kind == "token" else _password()
         # The graph makes its ids of a name in lower case.
         self.fields[value] = self.fields[value.lower()] = f"{field} ({kind})"
@@ -126,6 +164,25 @@ def _json(answer, block=0):
     return json.loads(answer["result"]["content"][block]["text"])
 
 
+_REPLICA = re.compile(r"rep_[0-9a-f]{32}")  # the id of a copy of the log, which holds no name
+
+
+def unknown_fields(value, names=False):
+    """The keys of an answer that :mod:`mempalace.personal.fields` does not know, so each is read as
+    the name of a wing. ``names`` says that they are names."""
+    from mempalace.personal.fields import FIELDS, KEYED_BY_NAMES
+
+    if isinstance(value, list):
+        return set().union(*(unknown_fields(item) for item in value))
+    if not isinstance(value, dict):
+        return set()
+    found = set() if names else {k for k in value if k not in FIELDS and not _REPLICA.fullmatch(k)}
+    for key, item in value.items():
+        if key != "metadata":  # its keys are those of who wrote it
+            found |= unknown_fields(item, names or key in KEYED_BY_NAMES)
+    return found
+
+
 @pytest.fixture(scope="module")
 def old(tmp_path_factory):
     """A palace filled with the gates of the stores off: a secret of each kind in each field."""
@@ -142,7 +199,7 @@ def old(tmp_path_factory):
         mp.setenv("MEMPALACE_REDACT_OUTPUT", "0")
         kg = _serve(mp, folder)
         put = lambda name, **arguments: _json(_call(name, arguments))  # noqa: E731
-        for kind in KINDS:
+        for kind in EACH:
             text, body = planted.text, planted.body
             ids[kind] = put(
                 "mempalace_add_drawer",
@@ -221,6 +278,39 @@ def old(tmp_path_factory):
             branch=planted.bare("event.branch"),
             body="plain",
         )
+        # Names as an agent files them: where they are no text, and at every edge of a chunk.
+        for wing in ("kzostas_vrendolak", "other"):
+            put("mempalace_add_drawer", wing=wing, room="zyblonkraft-notes", content=NAMED)
+        ids["long"] = put(
+            "mempalace_add_drawer",
+            wing="shop",
+            room="long",
+            content=" ".join(f"{n}. {NAMED}" for n in range(60)),
+            source_file="/home/jqzorva/zyblonkraft/vrendolak.md",
+            added_by="kzostas-claude",
+        )["drawer_id"]
+        put("mempalace_diary_write", agent_name="kzostas", entry=NAMED, wing="kzostas_vrendolak")
+        put("mempalace_kg_add", subject="Kzostas", predicate="works_for", object="Zyblonkraft")
+        put(
+            "mempalace_create_tunnel",
+            source_wing="kzostas_vrendolak",
+            source_room="zyblonkraft-notes",
+            target_wing="shop",
+            target_room="long",
+            label=NAMED,
+        )
+        put(
+            "mempalace_event_append",
+            type="note.posted",
+            stream="project/zyblonkraft",
+            room="general",
+            from_agent="kzostas-claude",
+            to_agent="zwixplum",
+            topic="quaymazt-box",
+            branch="kzostas/fix",
+            correlation_id="zyblonkraft-1",
+            body="plain",
+        )
         ids["event"] = put("mempalace_event_list", stream="project/shop")["events"][0]["id"]
         _close(kg)
     return SimpleNamespace(folder=folder, planted=planted, ids=ids)
@@ -232,14 +322,50 @@ def settings(tmp_path, monkeypatch):
     folder = tmp_path / "settings"
     folder.mkdir()
     monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(folder))
-    for name in ("MEMPALACE_REDACT_SECRETS", "MEMPALACE_REDACT_OUTPUT"):
-        monkeypatch.delenv(name, raising=False)
+    for name in ("SECRETS", "OUTPUT", "PERSONAL"):
+        monkeypatch.delenv(f"MEMPALACE_REDACT_{name}", raising=False)
 
     def write(text=None, **values):
         (folder / "config.json").write_text(json.dumps(values) if text is None else text)
 
     write.folder = folder
     return write
+
+
+@pytest.fixture
+def hidden_names(settings, monkeypatch):
+    """The personal list of these tests, with the switch on."""
+    from mempalace.personal import entries, palace_record
+
+    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "1")
+    monkeypatch.setattr(palace_record, "_given", {})
+    entries.save(LISTED)
+
+
+# What can happen to the list after a palace has seen it.
+LOST = {
+    "damaged": lambda settings: (settings.folder / "personal.json").write_text("{"),
+    "missing": lambda settings: (settings.folder / "personal.json").unlink(),
+    "shorter": lambda settings: _save_one(),
+}
+
+
+def _save_one():
+    from mempalace.personal import entries
+
+    entries.save({"HOST_1": LISTED["HOST_1"]})
+
+
+@pytest.fixture(params=LOST)
+def lost_list(request, settings, hidden_names, monkeypatch):
+    """Takes the list away from a palace that has seen it."""
+    from mempalace.personal import palace_record
+
+    def lose(palace):
+        palace_record.remember(str(palace), LISTED)
+        LOST[request.param](settings)
+
+    return lose
 
 
 @pytest.fixture

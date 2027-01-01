@@ -128,7 +128,11 @@ def _itself(place: int) -> int:
     return place
 
 
-def readings(text: str) -> Iterator[Tuple[str, Callable[[int], int]]]:
+# A text, and where in the one it was made of a place of it is.
+Reading = Tuple[str, Callable[[int], int]]
+
+
+def readings(text: str) -> Iterator[Reading]:
     """``text`` as it is, then with its escapes undone, as long as there are any. Each comes with a
     function that says where in ``text`` a place of it is."""
     back: Callable[[int], int] = _itself

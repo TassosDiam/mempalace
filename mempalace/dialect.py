@@ -990,8 +990,10 @@ if __name__ == "__main__":
     import sys
 
     from mempalace.egress import install_guard
+    from mempalace.personal.terminal import hide_alone
 
     install_guard()
+    hide_alone()
 
     def usage():
         print("AAAK Dialect -- Compressed Symbolic Memory for Any LLM")

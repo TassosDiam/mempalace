@@ -862,8 +862,10 @@ if __name__ == "__main__":
     import sys
 
     from .egress import install_guard
+    from .personal.terminal import hide_alone
 
     install_guard()
+    hide_alone()
     target = sys.argv[1] if len(sys.argv) > 1 else "."
     projs, ppl = scan(target)
     print(f"=== PROJECTS ({len(projs)}) ===")

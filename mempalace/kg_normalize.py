@@ -29,7 +29,7 @@ from typing import Iterable, Optional
 from .config import MempalaceConfig
 from .fsio import atomic_write_json
 from .llm_client import parse_json_reply
-from .redact_gates import output_value
+from .redact_gates import output_value, stand_in_in
 from .timeutil import utc_now_iso, utc_now_z
 
 NORMALIZE_SCHEMA_VERSION = 1
@@ -106,8 +106,9 @@ def plan_normalize(
 ) -> dict:
     """Ask the LLM for a rewrite of every off-vocabulary fact.
 
-    Rows whose proposed predicate is not in the vocabulary are dropped from
-    the plan and counted in ``rejected``; the user can add them by hand.
+    Rows whose proposed predicate is not in the vocabulary, or whose object
+    has the stand-in of a hidden name, are dropped from the plan and counted
+    in ``rejected``; the user can add them by hand.
     """
     vocabulary = tuple(vocabulary)
     if not facts:
@@ -141,7 +142,7 @@ def plan_normalize(
         p = by_index.get(i)
         predicate = str((p or {}).get("predicate") or "").strip().lower().replace(" ", "_")
         obj = _humanize_prefix(str((p or {}).get("object") or "").strip(), f["predicate"])
-        if not p or predicate not in allowed or not obj:
+        if not p or predicate not in allowed or not obj or stand_in_in(obj) is not None:
             rejected += 1
             continue
         rows.append(

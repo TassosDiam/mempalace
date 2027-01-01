@@ -227,7 +227,8 @@ class HubIdentityError(ConnectionError):
 
 
 class HubRedactionUnavailable(HubIdentityError):
-    """The secret detector could not load, so the request was not sent.
+    """The secret detector could not load, or the request holds the stand-in of a hidden name that
+    the hub would store, so it was not sent.
 
     Raised before any byte leaves this process, like a hub that failed to prove its identity,
     so every caller treats it the same way: nothing was sent, and the call is still its own. Run
@@ -243,12 +244,16 @@ def _redact_request(request: Mapping):
     if not isinstance(params, Mapping) or not isinstance(params.get("arguments"), Mapping):
         return request
     from .redact import SecretPatternsUnavailable, why_unavailable
-    from .redact_gates import redact_tool_arguments
+    from .redact_gates import redact_tool_arguments, why_call_refused
 
+    name = str(params.get("name"))
     try:
-        arguments = redact_tool_arguments(str(params.get("name")), params["arguments"])
+        refused = why_call_refused(name, params["arguments"])
+        arguments = redact_tool_arguments(name, params["arguments"])
     except SecretPatternsUnavailable as exc:
         raise HubRedactionUnavailable(f"{why_unavailable(exc)}; nothing was sent") from exc
+    if refused is not None:
+        raise HubRedactionUnavailable(refused)
     if arguments is params["arguments"]:
         return request
     return {**request, "params": {**params, "arguments": arguments}}

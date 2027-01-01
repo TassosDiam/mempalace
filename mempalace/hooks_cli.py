@@ -397,7 +397,9 @@ def _output(data: dict):
     Otherwise, write directly to fd 1 so hook responses still go to stdout even
     if sys.stdout has been redirected elsewhere.
     """
-    payload = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    from .personal.terminal import of_a_hook
+
+    payload = (json.dumps(of_a_hook(data), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
     real_stdout_fd: int | None = None
     mcp_mod = sys.modules.get("mempalace.mcp_server") or sys.modules.get(

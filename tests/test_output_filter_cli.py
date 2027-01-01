@@ -1,5 +1,6 @@
 """What a command prints, writes to a file or sends to a model holds no secret, also from a palace
-that was filled before the gates of the stores: an agent runs these commands too.
+that was filled before the gates of the stores, and no name of the personal list while
+``redact_personal`` is on: an agent runs these commands too.
 """
 # ruff: noqa: F811  (the fixtures of the old palace)
 
@@ -17,15 +18,18 @@ import pytest
 from _old_palace import (  # noqa: F401  (the fixtures too)
     BROKEN,
     KINDS,
+    NAMED,
     WORDS,
     _password,
     _token,
     _words,
+    hidden_names,
+    names_in,
     old,
     settings,
 )
 
-from mempalace import cli, closet_llm, layers, redact, redact_gates, rooms
+from mempalace import cli, closet_llm, daemon, layers, redact, redact_gates, rooms
 from mempalace.config import MempalaceConfig
 from mempalace.daemon import DaemonError
 
@@ -51,11 +55,11 @@ def filled(old):
             "succeeded": {
                 "result": {
                     "success": True,
-                    "stdout": planted.text("job.stdout", "password") + "\n",
-                    "stderr": planted.text("job.stderr", "url") + "\n",
+                    "stdout": planted.text("job.stdout", "password") + f"\n{NAMED}\n",
+                    "stderr": planted.text("job.stderr", "url") + f"\n{NAMED}\n",
                 }
             },
-            "failed": {"error": {"message": planted.text("job.error", "password")}},
+            "failed": {"error": {"message": f"{planted.text('job.error', 'password')} {NAMED}"}},
         }
         project = old.folder / "project"
         ignored = project / planted.bare("removed.folder") / "gone.md"
@@ -66,6 +70,12 @@ def filled(old):
             "chats": f"/home/a/.claude/projects/-srv-{planted.bare('project.key')}/s.jsonl",
             "gone": str(ignored),
         }
+        named = {
+            "chats": "/home/jqzorva/.claude/projects/-home-jqzorva-zyblonkraft/s.jsonl",
+            "gone": str(project / "zyblonkraft" / "vrendolak.md"),
+            "kzostas_vrendolak": "/home/jqzorva/quaymazt-box/plan.md",
+            "quaymazt_box": "/srv/quaymazt-box/plan.md",
+        }
         get_collection(path).add(
             ids=[f"row_{wing}" for wing in rows],
             documents=[planted.text(f"line of {wing}", "password") for wing in rows],
@@ -74,16 +84,28 @@ def filled(old):
                 for wing, source in rows.items()
             ],
         )
+        get_collection(path).add(
+            ids=[f"named_{wing}" for wing in named],
+            documents=[NAMED] * len(named),
+            metadatas=[
+                {"wing": wing, "room": "general", "source_file": source, "added_by": "mempalace"}
+                for wing, source in named.items()
+            ],
+        )
         legacy = KnowledgeGraph(db_path=str(old.folder / "legacy.sqlite3"))
         here = KnowledgeGraph(db_path=str(old.folder / "palace" / "knowledge_graph.sqlite3"))
         for graph in (legacy, here):
             graph.add_triple("Lantern", "hangs_in", planted.text("kg.conflict", "password"))
+            graph.add_triple("Kzostas", "leads", "Zyblonkraft" if graph is here else "Zwixplum")
             graph.close()
         with Logstream(db_path=str(old.folder / "palace" / "logstream.sqlite3")) as stream:
             ids["patch"] = stream.put_artifact(
                 kind="patch",
                 content=f"+++ b/.env\n+{planted.text('artifact.patch', 'password')}\n",
                 created_by="a",
+            )["id"]
+            ids["named"] = stream.put_artifact(
+                kind="patch", content=f"+++ b/who.md\n+{NAMED}\n", created_by="kzostas"
             )["id"]
             ids["plain"] = stream.put_artifact(
                 kind="patch", content="+++ b/a\r\n+caf\u00e9\n", created_by="a"
@@ -103,7 +125,7 @@ def terminal(monkeypatch, capsysbinary, filled, settings, tmp_path):
     monkeypatch.setenv("MEMPALACE_PALACE_PATH", path)
     monkeypatch.setenv("COLUMNS", "100")
     (home / ".mempalace" / "identity.txt").write_text(
-        "I am Atlas.\n" + filled.planted.text("identity", "password")
+        f"I am Atlas, for Kzostas.\n{filled.planted.text('identity', 'password')}\n{NAMED}"
     )
     entity = filled.ids["entity"]
     hallways._save_hallways(
@@ -118,6 +140,18 @@ def terminal(monkeypatch, capsysbinary, filled, settings, tmp_path):
                 "rooms": ["general"],
             }
             for wing in ("shop", "other")
+        ]
+        + [
+            {
+                "id": f"named_{wing}",
+                "wing": wing,
+                "entity_a": "Kzostas Vrendolak",
+                "entity_b": "Zyblonkraft",
+                "co_occurrence_count": 12,
+                "label": "Kzostas Vrendolak <-> Zyblonkraft (12)",
+                "rooms": ["zyblonkraft-notes"],
+            }
+            for wing in ("kzostas_vrendolak", "quaymazt_box")
         ],
         MempalaceConfig(palace_path=path),
     )
@@ -201,8 +235,9 @@ RUN = {
     "search": [
         ("search", "harbour lantern", "--results", "60"),
         ("search", "long folder", "--results", "60"),
+        ("search", "lantern", "--wing", "quaymazt-box"),
     ],
-    "wake-up": [("wake-up",), ("wake-up", "--wing", "shop")],
+    "wake-up": [("wake-up",), ("wake-up", "--wing", "shop"), ("wake-up", "--wing", "quaymazt-box")],
     "status": [("status",)],
     "hallways": [("hallways",), ("hallways", "--rebuild")],
     "audit": [("audit",), ("audit", "--json")],
@@ -222,7 +257,10 @@ RUN = {
         ("rooms", "propose", "--wing", "chats"),
         ("rooms", "apply", "--wing", "chats", "--from", "all", "--threshold", "0", "--show", "40"),
     ],
-    "wings split": [("wings", "split", "--wing", "chats")],
+    "wings split": [
+        ("wings", "split", "--wing", "chats"),
+        ("wings", "split", "--wing", "quaymazt_box"),
+    ],
     "kg normalize": [("kg", "normalize", "--vocabulary", "relates_to")],
     "kg import-legacy": [("kg", "import-legacy", "--from", "LEGACY")],
     "export": [("export", "EXPORT")],
@@ -249,6 +287,8 @@ RUN = {
         ("artifact", "get", "patch", "--allow-redacted"),
         ("artifact", "get", "patch", "--allow-redacted", "--json"),
         ("artifact", "get", "artifact token", "--allow-redacted", "--json"),
+        ("artifact", "get", "named", "--allow-redacted"),
+        ("artifact", "get", "named", "--allow-redacted", "--json"),
     ],
     "artifact put": [
         ("artifact", "put", "--kind", "note", "--created-by", "a", "--content", "plain", "--json")
@@ -369,6 +409,116 @@ def test_no_command_shows_a_secret_or_a_piece_of_one(
     assert said and terminal.old.planted.left_in(said) == []
     sent = "".join(p for m in model.values() for p in m.prompts)
     assert terminal.old.planted.left_in(sent) == []
+
+
+@pytest.mark.parametrize("command", RUN)
+def test_no_command_shows_a_listed_name_or_a_piece_of_one(
+    terminal, hidden_names, model, tmp_path, command
+):
+    said = _run(terminal, tmp_path, command)
+    assert said and names_in(said) == []
+    assert names_in("".join(p for m in model.values() for p in m.prompts)) == []
+
+
+@pytest.mark.parametrize("command", sorted(set(RUN) - NOTHING_OLD))
+def test_the_same_command_shows_the_names_with_the_switch_off(terminal, model, tmp_path, command):
+    said = _run(terminal, tmp_path, command)
+    if command in ("rooms propose", "kg normalize"):
+        said = "".join(p for m in model.values() for p in m.prompts)
+    assert names_in(said)
+
+
+# The commands that show no stored text still print files, folders, machines and what they were given.
+ALSO = {
+    "daemon jobs": [("daemon", "jobs")],
+    "daemon status": [("daemon", "status")],
+    "hook excluded": [("hook", "excluded", "--folders", "{}")],
+    "init": [("init", "WORK", "--yes", "--no-llm", "--auto-mine")],
+    "instructions": [("instructions", "status")],
+    "integrity-check": [("integrity-check",)],
+    "logstream sync": [("logstream", "sync")],
+    "mcp": [("mcp",)],
+    "mine": [
+        ("mine", "WORK", "--wing", "quaymazt_box"),
+        ("mine", "WORK", "--dry-run"),
+        ("mine", "CHATS", "--mode", "convos", "--wing", "zyblonkraft"),
+        ("mine", "NOWHERE"),
+    ],
+    "palace set-embedder": [("palace", "set-embedder", "--model", "minilm")],
+    "privacy check": [("privacy", "check", "WORK", "--samples"), ("privacy", "check", "CHATS")],
+    "privacy scan": [("privacy", "scan", "--ids"), ("privacy", "scan", "--ids", "--json")],
+    "repair": [("repair", "--dry-run"), ("repair", "--mode", "status")],
+    "repair-status": [("repair-status",)],
+    "rules": [("rules", "--project", "zyblonkraft", "--host", "quaymazt-box")],
+    "split": [("split", "CHATS", "--dry-run")],
+    "sweep": [("sweep", "CHATS")],
+    "update plan": [("update", "plan")],
+}
+# These are not run here.
+NOT_RUN = {
+    "daemon start": "a process that stays; it prints what daemon status does",
+    "daemon stop": "one word",
+    "hook run": "tests/test_personal_doors.py reads what a hook says",
+    "personal add": "tests/test_cli_personal.py",
+    "personal init": "tests/test_cli_personal.py: to the user alone",
+    "personal list": "tests/test_cli_personal.py: the names to the user alone",
+    "personal remove": "tests/test_cli_personal.py",
+    "serve": "a process that stays; what it prints first passes the screen of every command",
+    "task launch": "it starts an agent",
+    "update check": "it asks the network",
+    "update configure": "it changes a setting",
+}
+
+
+@pytest.fixture
+def work(tmp_path, terminal, monkeypatch):
+    """Files that are called by names, in a palace of its own."""
+    client = terminal.home / "zyblonkraft"
+    chats = client / "chats"
+    chats.mkdir(parents=True)
+    monkeypatch.setenv("MEMPALACE_PALACE_PATH", str(client / "quaymazt_box" / "palace"))
+    for name in ("vrendolak.md", "kzostas_plan.md"):
+        (client / name).write_text(f"{NAMED}\nKzostas said that the lantern hangs there.\n" * 20)
+    turn = {"sessionId": "s1", "cwd": str(client), "timestamp": "2026-12-01T10:00:00Z"}
+    lines = [
+        {**turn, "type": who, "uuid": f"u{n}", "message": {"role": who, "content": NAMED}}
+        for n, who in enumerate(("user", "assistant") * 2)
+    ]
+    (chats / "kzostas.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+    palace = client / "quaymazt_box" / "palace"
+    palace.mkdir(parents=True)
+    peers = [{"name": "quaymazt-box", "url": "http://10.77.3.41:1"}]
+    (palace / "peers.json").write_text(json.dumps({"peers": peers}))
+    queue = daemon.QueueStore(daemon.queue_path(str(palace)))
+    queue.enqueue("mine", {"source": str(client)})
+    return {"WORK": client, "CHATS": chats, "NOWHERE": client / "vrendolak"}
+
+
+def test_every_command_is_run_or_says_why_not():
+    assert set(ALSO) | set(NOT_RUN) == set(SHOWS_NONE) and not set(ALSO) & set(NOT_RUN)
+
+
+def _all_that_it_says(terminal, work, command):
+    said = ""
+    for argv in ALSO[command]:
+        done = terminal(*(work.get(word, word) for word in argv))
+        said += done.out + done.err
+    return said
+
+
+@pytest.mark.parametrize("command", ALSO)
+def test_a_command_that_shows_no_stored_text_says_no_listed_name(
+    terminal, hidden_names, work, command
+):
+    terminal("mine", work["WORK"], "--wing", "quaymazt_box")
+    said = _all_that_it_says(terminal, work, command)
+    assert said and "Traceback" not in said
+    assert names_in(said) == [] and str(terminal.home) not in said
+
+
+@pytest.mark.parametrize("command", ["init", "mine", "privacy check", "sweep", "logstream sync"])
+def test_it_says_them_with_the_switch_off(terminal, work, command):
+    assert names_in(_all_that_it_says(terminal, work, command))
 
 
 @pytest.mark.parametrize("gates", ["1", "0"])
@@ -508,6 +658,15 @@ def test_no_layer_shows_a_secret(terminal, monkeypatch):
     for layer, raw in _asked_of_the_layers(path).items():
         assert terminal.old.planted.left_in(shown[layer]) == [], layer
         assert terminal.old.planted.left_in(raw), layer
+
+
+def test_no_layer_shows_a_listed_name(terminal, hidden_names, monkeypatch):
+    path = str(terminal.old.folder / "palace")
+    shown = _asked_of_the_layers(path)
+    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "0")
+    for layer, raw in _asked_of_the_layers(path).items():
+        assert names_in(shown[layer]) == [], layer
+        assert names_in(raw), layer
 
 
 @pytest.mark.parametrize("setting", BROKEN)

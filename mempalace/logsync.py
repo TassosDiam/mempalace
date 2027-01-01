@@ -389,13 +389,14 @@ def _log_refusals(level: int, this: _Round, origins: int) -> None:
 
 def _shown(said) -> str:
     """An error or a name for the log and the state of the peers, without its secrets: both can
-    hold the address of a peer, and the address a password. An error can also name a file."""
+    hold the address of a peer, and the address a password. An error can also name a file. The
+    names of machines stay: another machine is given this, and what answers an agent hides them."""
     from .redact import SecretPatternsUnavailable, error_text
     from .redact_gates import output_value
 
     try:
         text = error_text(said) if isinstance(said, Exception) else str(said)
-        return output_value(home_as_tilde(text))
+        return output_value(home_as_tilde(text), personal=False)
     except SecretPatternsUnavailable as exc:
         return f"{type(said).__name__}, not shown: {error_text(exc)}"
 

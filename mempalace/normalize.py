@@ -2060,8 +2060,10 @@ if __name__ == "__main__":
     import sys
 
     from .egress import install_guard
+    from .personal.terminal import hide_alone
 
     install_guard()
+    hide_alone()
     if len(sys.argv) < 2:
         print("Usage: python normalize.py <filepath>")
         sys.exit(1)

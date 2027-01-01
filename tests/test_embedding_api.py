@@ -129,6 +129,35 @@ def test_sorts_response_by_index(monkeypatch):
         assert max(range(len(vec)), key=lambda j: vec[j]) == i
 
 
+@pytest.mark.parametrize("secrets", ["1", "0"])
+def test_a_name_of_the_personal_list_is_not_sent(monkeypatch, secrets):
+    """It follows its own switch, also to an endpoint on this machine: that one can send it on."""
+    from mempalace.personal import entries
+
+    monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", secrets)
+    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "1")
+    entries.save({"PERSON_1": ("Kostas Vren",), "HOST_1": ("harbour-box",)})
+    sent, answers = [], _fake_urlopen()
+
+    def urlopen(request, **kwargs):
+        sent.extend(json.loads(request.data)["input"])
+        return answers(request, **kwargs)
+
+    monkeypatch.setattr("mempalace.llm_client.urlopen", urlopen)
+    ef = embedding.OpenAICompatEmbeddingFunction("http://127.0.0.1", "m")
+    # A drawer can begin and end inside a name; a question is whole.
+    ef(["Kostas Vren keeps it", "ren on harbour"])
+    ef.embed_query(["where is Kostas Vren of harbour"])
+    assert sent == [
+        "[PERSON_1] keeps it",
+        "[PERSON_1] on [HOST_1]",
+        "where is [PERSON_1] of harbour",
+    ]
+    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "0")
+    ef(["Kostas Vren"])
+    assert sent[-1] == "Kostas Vren"
+
+
 def test_sends_bearer_header_when_key_set(monkeypatch):
     captured = []
     monkeypatch.setattr("mempalace.llm_client.urlopen", _fake_urlopen(captured=captured))
