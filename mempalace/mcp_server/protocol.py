@@ -911,6 +911,15 @@ def _coerce_argument(value, schema: dict, where: str, strict: bool = False):
     return value
 
 
+def _text_of_drawer(drawer_id: str):
+    """All that is stored in a drawer, as ``mempalace_get_drawer`` reads it, or None."""
+    record = _sqlite_logical_drawer_record(drawer_id)
+    if record is None:
+        col = _get_collection()
+        record = _collection_logical_drawer_record(col, drawer_id) if col else None
+    return None if record is None else record["content"]
+
+
 def _stored_names():
     """Where a name is looked for that an agent was shown with a part of it hidden."""
     from ..palace import get_closets_collection
@@ -931,6 +940,7 @@ def _stored_names():
         _resolve_kg_path(),
         collections=None if _is_chroma_backend() else collections,
         config=_config,
+        text=_text_of_drawer,
     )
 
 

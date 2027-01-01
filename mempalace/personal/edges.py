@@ -18,7 +18,7 @@ from .reading import WORD, fold, readings
 from .spans import HOME, Hit
 
 _LEAST = 3
-_RANK = 3  # a whole form of the same width says more
+OF_A_PART = 3  # a whole form of the same width says more
 # How much of a text can hold a part of a form, every letter of which is written as six.
 _REACH = 1_300
 _NEAR = 200  # and how much beside a placeholder, of which a text can hold thousands
@@ -89,11 +89,11 @@ class Edges:
         """A part of a value that ``text`` begins with, and one that it ends with."""
         for read, back in readings(text[:_REACH]):
             for start, end, name in self._at_the_start(read):
-                yield Hit(back(start), back(end), name, _RANK)
+                yield Hit(back(start), back(end), name, OF_A_PART)
         shift = max(0, len(text) - _REACH)
         for read, back in readings(text[shift:]):
             for start, end, name in self._at_the_end(read):
-                yield Hit(shift + back(start), shift + back(end), name, _RANK)
+                yield Hit(shift + back(start), shift + back(end), name, OF_A_PART)
 
     def beside(self, text: str, start: int, end: int) -> Iterator[Hit]:
         """What touches the placeholder at ``start`` to ``end`` and is the rest of a value: the secret
@@ -101,13 +101,13 @@ class Edges:
         for read, back in readings(text[end : end + _NEAR]):
             for begins, ends, name in self._at_the_start(read):
                 if begins == 0:
-                    yield Hit(end, end + back(ends), name, _RANK)
+                    yield Hit(end, end + back(ends), name, OF_A_PART)
         at = max(0, start - _NEAR)
         before = text[at:start]
         if before and not before[-1].isspace():
             for read, back in readings(before):
                 for begins, _, name in self._at_the_end(read):
-                    yield Hit(at + back(begins), start, name, _RANK)
+                    yield Hit(at + back(begins), start, name, OF_A_PART)
 
     def _at_the_end(self, read: str) -> Iterator[Tuple[int, int, str]]:
         for home in self._homes:

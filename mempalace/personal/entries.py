@@ -46,7 +46,7 @@ from .reading import WORD
 Entries = Dict[str, Tuple[str, ...]]
 
 ENTRY = re.compile(r"([A-Z]{2,16})_([1-9][0-9]{0,3})")
-_STAND_IN = re.compile(r"\[([A-Z]+_[0-9a-f]+)(?:\.[0-9]+)?\]")
+STAND_IN = re.compile(r"\[([A-Z]+_[0-9a-f]+)(?:\.[0-9]+)?\]")
 FORM_LIMIT = 200
 
 
@@ -66,7 +66,7 @@ def file() -> Path:
 def stand_ins(text: str, entries: Optional[Container[str]]) -> Iterator["re.Match[str]"]:
     """The stand-ins in ``text`` of these ``entries``, also of one that holds no form any more; with
     ``None`` everything that is written as one."""
-    return (m for m in _STAND_IN.finditer(text) if entries is None or m[1] in entries)
+    return (m for m in STAND_IN.finditer(text) if entries is None or m[1] in entries)
 
 
 # ── What an entry may hold ───────────────────────────────────────────────
@@ -83,7 +83,7 @@ def why_not(form: Any, entries: Container[str]) -> str:
     written = spelled(form)
     if sum(map(len, WORD.findall(written))) < 2:
         return "has fewer than two letters or digits"
-    if _STAND_IN.fullmatch(written) or written in entries:
+    if STAND_IN.fullmatch(written) or written in entries:
         return "is a stand-in"
     return ""
 

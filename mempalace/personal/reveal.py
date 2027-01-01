@@ -13,8 +13,9 @@ its own way back:
 * ``id`` is found by the digits it ends with, or is a name that somebody made up.
 * ``path`` is the place of a file, where ``~`` is the home folder.
 * ``exact`` is never opened: its checksum is of what was given.
-* ``over`` is put in the place of stored words. The list does not say which case of a name those
-  had, so it stops the call.
+* ``over`` is a text that is put over the one of a drawer. The list does not say how a name is
+  written there, so a stand-in that was shown in it stands for what is stored there
+  (:mod:`mempalace.personal.before`), and so does a ``~``. A new one is opened as in any text.
 * ``plain`` holds no name: a date, a number, a choice.
 * ``fields`` is an object, or a list of them, and each field says it for itself.
 
@@ -45,6 +46,8 @@ from typing import (
 from .. import paths, redact as _redact
 from ..redact import PersonalListUnavailable
 from . import entries as _entries, mask as _mask, names as _names
+from .before import Before
+from .edges import OF_A_PART
 from .fields import ID as OF_AN_ID, WING, kind_of
 from .lookup import Lookup, NotFound, Place
 from .reading import readings
@@ -79,6 +82,8 @@ class _StandIn(NamedTuple):
     end: int
     shown: str
     words: Optional[str]  # what it stands for; None where that is not known
+    there: bool = False  # whether that is what is stored in the text that this one is put over
+    beside: bool = False  # and the letters right beside it are the same too
 
 
 class Arguments:
@@ -108,7 +113,19 @@ class Arguments:
 
     def of(self, arguments: Mapping[str, Any]) -> Any:
         """``arguments`` with what they hold opened; the same object when nothing is."""
-        return self._record(arguments, "", None)
+        over = [name for name in arguments if self._kinds.get(name) == OVER]
+        if not over:
+            return self._record(arguments, "", None)
+        given = {name: value for name, value in arguments.items() if name not in over}
+        out = dict(self._record(given, "", None))
+        drawer = next((out[name] for name in out if self._kinds.get(name) == ID), None)
+        for name in over:
+            value = arguments[name]
+            is_text = isinstance(value, str)
+            out[name] = self._put_over(value, name, drawer) if is_text else value
+        if all(out[name] is value for name, value in arguments.items()):
+            return arguments
+        return {name: out[name] for name in arguments}
 
     def _record(self, value: Mapping[str, Any], where: str, kind: Optional[str]) -> Any:
         """``where`` is the argument, and ``kind`` what it holds: all that is in it holds the same,
@@ -155,12 +172,7 @@ class Arguments:
         if kind in (NAME, ID, PATH):
             return self._whole(text, where, found, kind != PATH)
         if self._writes and kind != EXACT:
-            why = (
-                "and mempalace_update_drawer cannot tell how the name is written in the drawer"
-                if kind == OVER
-                else "and takes no name"
-            )
-            raise NotOpened(f"'{where}' holds {first}, {why}")
+            raise NotOpened(f"'{where}' holds {first}, and takes no name")
         self._keep(found)
         return text
 
@@ -221,18 +233,91 @@ class Arguments:
 
     def _keep(self, found: Iterable[_StandIn]) -> None:
         if self._writes:
-            self.kept.update((one.shown, None) for one in found)
+            self.kept.update((one.shown, None) for one in found if one.shown != HOME)
 
     # ── The stand-ins in a text ──
 
-    def _text(self, text: str, found: List[_StandIn]) -> str:
-        """A text. A name that is looked for is opened in it as a whole, or not at all."""
+    def _put_over(self, text: str, where: str, drawer: Any) -> str:
+        """A text that is put over the one of ``drawer``."""
+        found = self._stand_ins(text)
+        if not (found or HOME in text) or not self._list_is_read():
+            return self._string(text, where, TEXT)
+        if self._stored is None:
+            raise NotOpened(f"'{where}' is put over a text that is not known here")
+        try:
+            was = (self._stored().text(drawer) if isinstance(drawer, str) else None) or ""
+        except Exception as exc:  # a backend raises what it likes, and can say what it holds
+            why = f"is put over a text that cannot be read ({type(exc).__name__})"
+            raise NotOpened(f"'{where}' {why}") from None
+        before = Before(self._mask, was)  # without one all of them are new
+        links = before.links(text)
+        # What was stored as a stand-in stays one.
+        stays = [one for one in found if one.start in links and not links[one.start].is_hidden]
+        self._keep(stays)
+        if text == before.shown:  # as it was, whatever a check would say of it
+            hidden = (mark for mark in links.values() if mark.is_hidden and mark.shown != HOME)
+            self.opened.update(((mark.shown, mark.words), None) for mark in hidden)
+            return before.text
+        there = {start: mark for start, mark in links.items() if mark.is_hidden}
+        found = [one for one in found if one.start not in links]
+        found += [
+            _StandIn(
+                *(start, start + len(mark.shown), mark.shown, mark.words),
+                there=True,
+                beside=before.is_beside_the_same(mark, text, start),
+            )
+            for start, mark in there.items()
+        ]
+        if not found:
+            return text
+
+        def is_as_it_was(place: Place, inside: List[_StandIn]) -> bool:
+            moved = {there[one.start].start - one.start if one.there else None for one in inside}
+            by = moved.pop() if len(moved) == 1 else None
+            inside_it = text[place.start : place.behind]
+            return by is not None and before.shown.startswith(inside_it, place.start + by)
+
+        return self._text(text, sorted(found), is_as_it_was)
+
+    def _text(
+        self,
+        text: str,
+        found: List[_StandIn],
+        is_known: Callable[[Place, List[_StandIn]], bool] = lambda place, inside: False,
+    ) -> str:
+        """A text. A name that is looked for is opened in it as a whole, or not at all; one that
+        ``is_known`` is a part of the text like any other."""
         starts = [one.start for one in found]
         # Each name that is looked for, with the numbers of the stand-ins in it.
         names = [
             (place, range(*(bisect.bisect_left(starts, at) for at in (place.start, place.end))))
             for place in self._lookup.in_text(text, found[0].end)
         ]
+        names = [
+            (place, inside)
+            for place, inside in names
+            if not is_known(place, found[inside.start : inside.stop])
+        ]
+        for _ in range(_ROUNDS):
+            out, left = self._with_names(text, found, names)
+            # Where the stored words would be shown now, the ones of the list can be hidden.
+            lost = {number for number in left if found[number].there}
+            if not lost:
+                break
+            found = [
+                one._replace(words=self._mask.form(one.shown[1:-1]), there=False, beside=False)
+                if number in lost
+                else one
+                for number, one in enumerate(found)
+            ]
+        self._keep(found[number] for number in sorted(left))
+        return out
+
+    def _with_names(
+        self, text: str, found: List[_StandIn], names: List[Tuple[Place, range]]
+    ) -> Tuple[str, Set[int]]:
+        """``text`` with ``found`` opened, each of ``names`` as a whole, and the numbers of those that
+        stay."""
         closed = {number for place, inside in names if place.words is None for number in inside}
         for _ in range(_ROUNDS):
             known = [
@@ -251,11 +336,9 @@ class Arguments:
                 for number in inside
             }
             if not torn:
-                self._keep(found[number] for number in sorted(closed | left))
-                return out
+                return out, closed | left
             closed |= torn
-        self._keep(found)
-        return text
+        return text, set(range(len(found)))
 
     @property
     def _mask(self) -> _mask.Mask:
@@ -301,15 +384,18 @@ class Arguments:
         All of them are tried together and read once, so it takes as long as the text."""
         left = _apart(text, found)
         for _ in range(_ROUNDS if left else 0):
-            good = left
+            # What is read in a drawer can end in a part of a name, and that is hidden there.
+            piece = any(one.there for one in left)
+            good, as_before = self._hidden(text, left, names, str, "", piece)
+            as_before.update(one for one in left if one.beside)
             # An error can hold it as it is in quotes, where a line break is a letter.
-            for write, quote in ((str, ""), (_in_quotes, '"'), (_as_repr, "'")):
-                shown = self._hidden(text, left, names, write, quote)
-                good = [one for one in good if one in shown]
-            if good == left:
-                self.opened.update(((one.shown, one.words or ""), None) for one in left)
+            for write, quote in ((_in_quotes, '"'), (_as_repr, "'")):
+                good &= as_before | self._hidden(text, left, names, write, quote)[0]
+            if len(good) == len(left):
+                said = (one for one in left if one.shown != HOME)
+                self.opened.update(((one.shown, one.words or ""), None) for one in said)
                 return "".join(_pieces(text, left, str)), left
-            left = good
+            left = [one for one in left if one in good]
         return text, []
 
     def _hidden(
@@ -319,31 +405,38 @@ class Arguments:
         names: bool,
         write: Callable[[str], str],
         quote: str,
-    ) -> Set[_StandIn]:
-        """Which of ``left`` are hidden in ``text`` when all of them are opened."""
+        piece: bool = False,
+    ) -> Tuple[Set[_StandIn], Set[_StandIn]]:
+        """Which of ``left`` are hidden in ``text`` when all of them are opened, and which of these
+        were a part of a name at the edge of the text, which is hidden in a ``piece`` alone."""
         pieces = _pieces(text, left, write)
         pieces[0], pieces[-1] = quote + pieces[0], pieces[-1] + quote
         whole = "".join(pieces)
         ends = list(itertools.accumulate(map(len, pieces)))
-        hits = self._mask.found(whole, names)
+        hits = self._mask.found(whole, names, piece)
         starts = [hit.start for hit in hits]
-        hidden = set()
+        hidden, parts = set(), set()
         for one, begins, end in zip(left, ends[::2], ends[1::2]):
             i = bisect.bisect_right(starts, begins) - 1
-            if i >= 0 and hits[i].end >= end:
-                hidden.add(one)
+            if i < 0 or hits[i].end < end:
+                continue
+            if hits[i].rank == OF_A_PART:
+                if one.there:
+                    parts.add(one)
+            hidden.add(one)
         # The secrets are taken out before it is stored, and one can be a part of a value: in
         # "http://a:name@host" the name is a password.
         with _redact.reading():
             clean = _redact.redact(whole)
         if clean == whole:
-            return hidden
+            return hidden, parts
         torn = set()
         for words in {one.words or "" for one in left}:
             lost = {whole.count(word) - clean.count(word) for word in _WORD.findall(words)}
             if len(lost) > 1:
                 torn.add(words)
-        return {one for one in hidden if one.words not in torn}
+        hidden = {one for one in hidden if one.words not in torn}
+        return hidden, parts & hidden
 
 
 def _without_marks(
@@ -362,7 +455,7 @@ def _without_marks(
             place = next(places)
         if number not in closed:
             said = words.get(one.start, one.words)
-            opened[number] = _StandIn(one.start - cut, one.end - cut, one.shown, said)
+            opened[number] = one._replace(start=one.start - cut, end=one.end - cut, words=said)
     while place is not None:
         pieces.append(text[at : place.end])
         at, place = place.behind, next(places)
@@ -389,7 +482,8 @@ def _as_repr(text: str) -> str:
 
 def _apart(text: str, found: List[_StandIn]) -> List[_StandIn]:
     """Those of ``found`` that have no letter beside them when every escape in ``text`` is undone. It
-    takes that to read the words where they are written as escapes too, as in JSON."""
+    takes that to read the words where they are written as escapes too, as in JSON. One that had the
+    same beside it before is no worse now."""
     if not found:
         return found
     *_, (read, back) = readings(text)
@@ -399,6 +493,8 @@ def _apart(text: str, found: List[_StandIn]) -> List[_StandIn]:
     }
 
     def is_apart(one: _StandIn) -> bool:
+        if one.words and (one.shown == HOME or one.beside):
+            return True
         if one.start not in beside or not one.words:
             return False
         before, after = beside[one.start]

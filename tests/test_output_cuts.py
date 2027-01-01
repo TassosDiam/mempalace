@@ -103,6 +103,7 @@ NOT_SHOWN = {
             *("personal/edges.py", "personal/listed.py", "personal/reading.py"),
             *("personal/opened.py", "personal/reveal.py", "personal/spans.py"),
             *("personal/lookup.py", "personal/names.py", "personal/stored.py"),
+            "personal/before.py",
         ),
         "they look for what is to be hidden, or for what is asked",
     ),

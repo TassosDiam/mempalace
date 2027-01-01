@@ -131,9 +131,9 @@ def test_each_is_opened_as_it_says(hidden_names, tool, place):
     try:
         opened = validate_tool_arguments(tool, given)
     except StandInRefused:
-        assert kind in ("over", "plain")
+        assert kind == "plain"
         return
-    assert bool(names_in(opened)) == (kind in ("text", "name", "id", "path")), kind
+    assert bool(names_in(opened)) == (kind in ("text", "over", "name", "id", "path")), kind
 
 
 @pytest.fixture

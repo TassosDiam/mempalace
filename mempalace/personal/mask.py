@@ -80,9 +80,9 @@ class Mask:
         """What the stand-in ``name``, without brackets, stands for."""
         return self._known.listed.form(name)
 
-    def found(self, text: str, names: bool) -> List[Hit]:
+    def found(self, text: str, names: bool, piece: bool = False) -> List[Hit]:
         """What :meth:`text` would hide, in order."""
-        return [hit for hit in self._hits(text, names, False) if hit.name != _KEPT]
+        return [hit for hit in self._hits(text, names, piece) if hit.name != _KEPT]
 
     # ── A text ──
 

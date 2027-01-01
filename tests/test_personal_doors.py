@@ -389,7 +389,8 @@ def test_it_is_not_printed_with_the_names_nor_in_part(cfg, run, artifact):
         done = run("artifact", "get", known, *more)
         said = json.loads(done.out)["error"] if "--json" in more else done.err
         assert done.code == 1 and f"mempalace artifact get {known} --out FILE" in said, more
-        assert "--allow-redacted" in said and "caf" not in done.out + done.err
+        printed = (done.out + done.err).replace(known, "")  # its digits can spell a part of a word
+        assert "--allow-redacted" in said and "caf" not in printed
 
 
 def test_a_file_that_is_the_output_of_the_command_is_no_file(cfg, run, artifact, monkeypatch):

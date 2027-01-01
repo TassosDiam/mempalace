@@ -362,14 +362,6 @@ def test_the_exact_content_of_an_artifact_stays(tool, arguments):
     assert validate_tool_arguments(tool, arguments) == arguments
 
 
-def test_what_is_stored_over_other_words_waits():
-    """A stand-in can stand for another case of a name than the one that the list has."""
-    given = {"drawer_id": "drawer_a", "content": "ask [PERSON_1]"}
-    assert "update_drawer" in _why("mempalace_update_drawer", given)
-    given = {"drawer_id": "drawer_a", "room": "[PERSON_1]"}
-    assert validate_tool_arguments("mempalace_update_drawer", given)["room"] == "Kostas Vren"
-
-
 @pytest.mark.parametrize(
     "tool, arguments, key",
     [

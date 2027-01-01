@@ -37,7 +37,8 @@ Columns = Iterable[Tuple[str, str]]
 
 class Stored:
     """One palace: its folder, and the file of its graph. ``collections`` gives the open collections
-    of a palace that is not Chroma's, and ``config`` says where its tunnels and hallways are."""
+    of a palace that is not Chroma's, ``config`` says where its tunnels and hallways are, and ``text``
+    gives what is in a drawer."""
 
     def __init__(
         self,
@@ -45,8 +46,10 @@ class Stored:
         graph: str,
         collections: Optional[Callable[[], Iterable[Any]]] = None,
         config: Any = None,
+        text: Callable[[str], Optional[str]] = lambda drawer_id: None,
     ):
         self._palace, self._graph = palace, graph
+        self.text = text
         self._collections, self._config = collections, config
         self._read: Optional[List[Tuple[str, dict]]] = None
 
