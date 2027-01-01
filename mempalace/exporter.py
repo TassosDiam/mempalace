@@ -130,6 +130,8 @@ def _export_palace(palace_path: str, output_dir: str) -> dict:
     except (OSError, NotImplementedError):
         pass
 
+    # By the stored names, each of which has a folder or a file of its own: two can be shown alike.
+    shown: dict[tuple, str] = {}
     # Reuse the same assigned paths across every batch.
     wing_dirs: dict[str, str] = {}
     used_wing_names = {_INDEX_NAME}
@@ -151,10 +153,11 @@ def _export_palace(palace_path: str, output_dir: str) -> dict:
         for doc_id, doc, meta in zip(batch["ids"], batch["documents"], batch["metadatas"]):
             if is_bookkeeping(meta, doc_id):
                 continue
+            wing, room = meta.get("wing", "unknown"), meta.get("room", "general")
             drawer = output_value(
                 {
-                    "wing": meta.get("wing", "unknown"),
-                    "room": meta.get("room", "general"),
+                    "wing": wing,
+                    "room": room,
                     "id": doc_id,
                     "content": doc,
                     "source_file": paths.file_name(meta.get("source_file")),
@@ -162,13 +165,14 @@ def _export_palace(palace_path: str, output_dir: str) -> dict:
                     "added_by": meta.get("added_by", ""),
                 }
             )
-            batch_grouped[drawer["wing"]][drawer["room"]].append(drawer)
+            shown[(wing,)], shown[wing, room] = drawer["wing"], drawer["room"]
+            batch_grouped[wing][room].append(drawer)
 
         # Write/append each room file
         for wing, rooms in batch_grouped.items():
             wing_dir = wing_dirs.get(wing)
             if wing_dir is None:
-                safe_wing = _claim_export_name(wing, used_wing_names)
+                safe_wing = _claim_export_name(shown[(wing,)], used_wing_names)
                 wing_dir = os.path.join(output_dir, safe_wing)
                 _reject_symlink(wing_dir, f"wing directory {safe_wing!r}")
                 os.makedirs(wing_dir, exist_ok=True)
@@ -183,13 +187,15 @@ def _export_palace(palace_path: str, output_dir: str) -> dict:
                 file_name = room_names.get(key)
                 is_new = file_name is None
                 if file_name is None:
-                    file_name = _claim_export_name(room, used_room_names[wing], extension=".md")
+                    file_name = _claim_export_name(
+                        shown[key], used_room_names[wing], extension=".md"
+                    )
                     room_names[key] = file_name
                 room_path = os.path.join(wing_dir, file_name)
 
                 with _safe_open_for_write(room_path, "a" if not is_new else "w") as f:
                     if is_new:
-                        f.write(f"# {wing} / {room}\n\n")
+                        f.write(f"# {shown[(wing,)]} / {shown[key]}\n\n")
 
                     for drawer in drawers:
                         source = drawer["source_file"] or "unknown"
@@ -217,11 +223,11 @@ def _export_palace(palace_path: str, output_dir: str) -> dict:
 
     # Build and print stats
     index_rows = []
-    for wing in sorted(wing_stats):
+    for wing in sorted(wing_stats, key=lambda wing: shown[(wing,)]):
         rooms = wing_stats[wing]
         wing_drawer_count = sum(rooms.values())
         index_rows.append((wing, len(rooms), wing_drawer_count))
-        print(f"  {wing}: {len(rooms)} rooms, {wing_drawer_count} drawers")
+        print(f"  {shown[(wing,)]}: {len(rooms)} rooms, {wing_drawer_count} drawers")
 
     # Write index.md
     today = datetime.now().strftime("%Y-%m-%d")
@@ -233,7 +239,7 @@ def _export_palace(palace_path: str, output_dir: str) -> dict:
     ]
     for wing, room_count, drawer_count in index_rows:
         link = quote(os.path.basename(wing_dirs[wing]), safe="")
-        index_lines.append(f"| [{wing}]({link}/) | {room_count} | {drawer_count} |")
+        index_lines.append(f"| [{shown[(wing,)]}]({link}/) | {room_count} | {drawer_count} |")
     index_lines.append("")
 
     index_path = os.path.join(output_dir, _INDEX_NAME)

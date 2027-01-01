@@ -643,10 +643,22 @@ def test_a_room_that_a_model_called_by_a_hidden_name_is_refused(room):
 def test_an_excerpt_goes_to_a_room_by_the_name_the_model_was_shown():
     from mempalace import rooms
 
-    found = rooms.RoomSet.from_dict({"wing": "shop", "rooms": [{**ROOM, "name": "kostas-notes"}]})
-    assert "kostas" not in rooms._assign_user_prompt("shop", found, SAMPLES)
-    said = [{"excerpt": 1, "room": "[PERSON_1.2]-notes"}, {"excerpt": 2, "room": "kostas-notes"}]
-    assert rooms._record_exemplars(found, SAMPLES, said) == 2
+    names = "kostas-notes", "harbour-box-plans", "harbour.box-plans"
+    found = rooms.RoomSet.from_dict({"wing": "shop", "rooms": [{**ROOM, "name": n} for n in names]})
+    prompt = rooms._assign_user_prompt("shop", found, SAMPLES)
+    assert "kostas" not in prompt and "harbour" not in prompt
+    notes, *plans = re.findall(r"^  (\S+): ", prompt, re.M)
+    assert notes.startswith("[PERSON_1.2]-notes~") and len({*plans}) == 2
+
+    def filed(room):
+        for spec in found.rooms:
+            spec.exemplars = []
+        rooms._record_exemplars(found, SAMPLES, [{"excerpt": 1, "room": room}])
+        return [spec.name for spec in found.rooms if spec.exemplars]
+
+    for said in (notes, "[PERSON_1.2]-notes", "kostas-notes"):
+        assert filed(said) == ["kostas-notes"]
+    assert [filed(said) for said in plans] == [["harbour-box-plans"], ["harbour.box-plans"]]
 
 
 def test_what_is_read_around_a_hit_has_no_part_of_a_name():

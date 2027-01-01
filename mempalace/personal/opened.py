@@ -26,7 +26,7 @@ _TAIL = 200
 
 class Opened:
     def __init__(self) -> None:
-        self._seen: dict = {}
+        self._seen: Set[Tuple[str, str]] = set()
         self._whole: List[Tuple[str, Pattern[str]]] = []
         self._edges = Edges({})
         self._names: Set[str] = set()  # the entries
@@ -36,9 +36,9 @@ class Opened:
         in the name of a wing, a room, an agent or an entity."""
         if is_name:
             self._names.add(_entry(shown[1:-1]))
-        if shown in self._seen:
+        if (shown, words) in self._seen:
             return
-        self._seen[shown] = words
+        self._seen.add((shown, words))
         found = WORD.findall(fold(words))
         letters = sum(map(len, found))
         if letters >= (_TWO_WORDS if len(found) > 1 else _LONG):

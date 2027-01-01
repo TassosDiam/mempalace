@@ -911,6 +911,29 @@ def _coerce_argument(value, schema: dict, where: str, strict: bool = False):
     return value
 
 
+def _stored_names():
+    """Where a name is looked for that an agent was shown with a part of it hidden."""
+    from ..palace import get_closets_collection
+    from ..personal.stored import Stored
+
+    palace = _config.palace_path
+
+    def collections():
+        found = [_get_collection()]
+        try:
+            found.append(get_closets_collection(palace, create=False, read_only=True))
+        except Exception:
+            logger.debug("no closets to look for a name in", exc_info=True)
+        return [collection for collection in found if collection is not None]
+
+    return Stored(
+        palace,
+        _resolve_kg_path(),
+        collections=None if _is_chroma_backend() else collections,
+        config=_config,
+    )
+
+
 def validate_tool_arguments(tool_name: str, arguments: dict, as_written: bool = False) -> dict:
     """Coerce and check ``arguments`` against the tool's input schema.
 
@@ -938,7 +961,7 @@ def validate_tool_arguments(tool_name: str, arguments: dict, as_written: bool = 
         refused = None
         if not as_written:
             holds = TOOLS[tool_name].get("holds", {})
-            checked, refused = reveal_arguments(tool_name, checked, holds)
+            checked, refused = reveal_arguments(tool_name, checked, holds, _stored_names)
         if refused is None:
             return redact_tool_arguments(tool_name, checked)
     except SecretPatternsUnavailable as exc:

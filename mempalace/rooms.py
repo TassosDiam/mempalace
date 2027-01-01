@@ -42,6 +42,7 @@ from .fsio import atomic_write_json
 from .llm_client import parse_json_reply
 from .maintenance_paths import wing_artifact_path
 from .metadata_types import is_bookkeeping
+from .personal.names import parted
 from .redact_gates import output_excerpt, output_piece, output_value, why_not_stored
 from .timeutil import utc_now_iso
 
@@ -299,11 +300,13 @@ def _record_exemplars(room_set: RoomSet, samples: list[dict], assignments: list[
     """Attach sampled drawer ids to the rooms the LLM assigned them to."""
     by_name = {r.name: r for r in room_set.rooms}
     # The model was shown the name of an existing room with what is hidden in it.
-    for r in room_set.rooms:
-        by_name.setdefault(output_value({"room": r.name})["room"], r)
     by_slug: dict[str, list[RoomSpec]] = {}
-    for room in room_set.rooms:
-        by_slug.setdefault(slugify_room(room.name), []).append(room)
+    for r in room_set.rooms:
+        shown = output_value({"room": r.name})["room"]
+        by_name.setdefault(shown, r)
+        # It can also leave out the mark behind it.
+        for slug in {slugify_room(r.name), slugify_room(parted(shown)[0])}:
+            by_slug.setdefault(slug, []).append(r)
     attached = 0
     for a in assignments:
         if not isinstance(a, dict):

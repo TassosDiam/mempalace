@@ -1053,6 +1053,15 @@ def without_names(text: str, length: Optional[int] = None, piece: bool = False) 
     return mask.first(text, len(text) if length is None else length, piece)
 
 
+@_fail_closed
+def names_as_shown(record: dict) -> dict:
+    """``record``, names and ids under the keys of an answer, with the personal data in them hidden
+    and nothing else. For a line that is given to an agent and not shown: it can give a stand-in
+    back, and a secret only as it is."""
+    mask = _mask()
+    return record if mask is None else mask.value(record)
+
+
 def output_excerpt(text: str, limit: int, end: str = "...", piece: bool = False) -> str:
     """A stored ``text`` for a place that has room for ``limit`` characters: whole when it fits,
     else cut to them with ``end`` as the last. What a placeholder is longer than its value comes
@@ -1095,17 +1104,20 @@ def output_tail(text: str, shown: int) -> str:
 
 
 @_fail_closed
-def reveal_arguments(tool_name: str, arguments, holds: Dict[str, str]) -> Tuple[Any, Optional[str]]:
+def reveal_arguments(
+    tool_name: str, arguments, holds: Dict[str, str], stored=None
+) -> Tuple[Any, Optional[str]]:
     """The arguments of an MCP tool with the real words in the place of stand-ins, and why the call
     is not to be run, else ``None`` (:mod:`mempalace.personal.reveal`). ``holds`` is what the tool
-    says of its arguments.
+    says of its arguments, and ``stored`` gives the names and ids of its palace
+    (:class:`mempalace.personal.stored.Stored`).
 
     Comes before :func:`redact_tool_arguments`, so that the detector reads what will be stored."""
     if not arguments or not personal_enabled():
         return arguments, None
     from .personal import reveal
 
-    way = reveal.Arguments(holds, writes=tool_name not in READ_TOOLS)
+    way = reveal.Arguments(holds, writes=tool_name not in READ_TOOLS, stored=stored)
     try:
         opened = way.of(arguments)
     except reveal.NotOpened as exc:
@@ -1138,7 +1150,7 @@ def _remember(way) -> None:
         from .personal.opened import Opened
 
         call.opened = Opened()
-    for shown, words in way.opened.items():
+    for shown, words in way.opened:
         call.opened.add(shown, words, shown in way.names)
     call.kept.update(way.kept)
 

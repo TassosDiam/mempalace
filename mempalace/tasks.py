@@ -57,7 +57,8 @@ def _slug(value: str) -> str:
 
 def _shown_slug(value: str, fallback: str = "work") -> str:
     """:func:`task_slug` of ``value`` as an agent is shown it. The cut can leave half of a hidden
-    name, which no rule finds, and an agent cannot give an id back that has a stand-in in it."""
+    name, which no rule finds."""
+    from .personal.names import parted
     from .redact import SecretPatternsUnavailable
     from .redact_gates import output_value, personal_enabled, without_names
 
@@ -65,13 +66,26 @@ def _shown_slug(value: str, fallback: str = "work") -> str:
         return task_slug(value, fallback)
     try:
         # Read twice: in a text a name can be spelled as a word, which in an id is a name.
-        return task_slug(output_value({"id": _slug(without_names(value))})["id"], fallback)
+        shown = output_value({"id": _slug(without_names(value))})["id"]
+        return task_slug(parted(shown)[0], fallback)
     except SecretPatternsUnavailable:
         return fallback
 
 
 def task_handoff(correlation_id: str, agent: str) -> str:
-    """Render the portable one-line wake-up prompt for a stored task."""
+    """Render the portable one-line wake-up prompt for a stored task.
+
+    It is for an agent, so it has the id and the name as an agent can give them back. Raises
+    :class:`~mempalace.redact.SecretPatternsUnavailable` when names are hidden and the list of them
+    cannot be read.
+    """
+    from .redact_gates import names_as_shown
+
+    shown = names_as_shown({"correlation_id": correlation_id, "to_agent": agent})
+    return _handoff(shown["correlation_id"], shown["to_agent"])
+
+
+def _handoff(correlation_id: str, agent: str) -> str:
     return (
         f"Open MemPalace task {correlation_id} as {agent}. "
         "Claim it, follow its exact definition of done, and deliver through the logstream."
@@ -121,4 +135,11 @@ def create_task(
         status="open",
         body=body,
     )
-    return {"task": event, "handoff": task_handoff(correlation_id, to_agent)}
+    from .redact import SecretPatternsUnavailable
+
+    try:
+        handoff = task_handoff(correlation_id, to_agent)
+    except SecretPatternsUnavailable:
+        # The task is stored. Whoever shows the answer reads it again, and says what is wrong.
+        handoff = _handoff(correlation_id, to_agent)
+    return {"task": event, "handoff": handoff}

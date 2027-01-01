@@ -10,7 +10,7 @@ import time
 import pytest
 from _old_palace import LISTED, NAMED, names_in
 
-from mempalace.personal import mask
+from mempalace.personal import mask, names
 from mempalace.personal.listed import Listed
 
 LIST = {
@@ -354,17 +354,23 @@ def value(given, entries=LIST):
     return over(entries).value(given)
 
 
+def bare(shown):
+    """``shown`` without the mark that says which name it is."""
+    return names.parted(shown)[0]
+
+
 @pytest.mark.parametrize("key", sorted(mask.NAMES))
 def test_a_name_is_found_however_the_tools_spelled_it(key):
     """A form with "=" is found in every case where a tool lowered it, and behind any mark."""
-    assert value({key: "mark"}) == {key: "[PERSON_4]"}
-    assert value({key: ["mark", "kostas--vren"]}) == {key: ["[PERSON_4]", "[PERSON_2]"]}
+    assert bare(value({key: "mark"})[key]) == "[PERSON_4]"
+    shown = value({key: ["mark", "kostas--vren"]})[key]
+    assert list(map(bare, shown)) == ["[PERSON_4]", "[PERSON_2]"]
 
 
 @pytest.mark.parametrize("key", ["wing", "room", "agent", "entity", "drawer_id", "subject"])
 def test_an_old_id_without_its_apostrophe_is_a_name(key):
     entries = {"PERSON_1": ("Sean O'Brien",)}
-    assert value({key: "sean_obrien"}, entries) == {key: "[PERSON_1]"}
+    assert bare(value({key: "sean_obrien"}, entries)[key]) == "[PERSON_1]"
 
 
 def test_another_text_is_read_as_a_text():
@@ -382,7 +388,7 @@ def test_the_owner_of_a_repository_stays_in_the_graph():
 def test_the_names_of_wings_and_rooms_are_hidden_as_keys_too():
     given = {
         "wings": {"kostas": 2, "shop": 1},
-        "taxonomy": {"kostas": {"mark": 1, "general": 2}},
+        "taxonomy": {"kostas": {"Mark": 1, "general": 2}},
         "rooms_per_wing": {"shop": 3, "maria_lanari": 1},
     }
     assert value(given) == {
@@ -419,9 +425,12 @@ def test_a_wing_can_be_called_as_a_field_is(key):
     assert value(fields, named) is fields
 
 
-def test_two_keys_that_look_the_same_are_both_kept():
-    given = {"wings": {"kostas-vren": 1, "kostas_vren": 2, "[PERSON_2] (2)": 3}}
-    assert value(given) == {"wings": {"[PERSON_2]": 1, "[PERSON_2] (3)": 2, "[PERSON_2] (2)": 3}}
+def test_two_keys_that_look_the_same_are_both_kept(monkeypatch):
+    monkeypatch.setattr(names, "_made", lambda key, name: "~0000")
+    given = {"wings": {"kostas-vren": 1, "Kostas_Vren": 2, "[PERSON_2]~0000 (2)": 3}}
+    assert value(given) == {
+        "wings": {"[PERSON_2]~0000": 1, "[PERSON_2]~0000 (3)": 2, "[PERSON_2]~0000 (2)": 3}
+    }
 
 
 PIECE = {"drawer_id": "d1", "wing": "shop"}

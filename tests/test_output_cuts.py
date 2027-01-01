@@ -102,6 +102,7 @@ NOT_SHOWN = {
             *("capture.py", "privacy.py", "redact.py", "query_parser.py", "query_sanitizer.py"),
             *("personal/edges.py", "personal/listed.py", "personal/reading.py"),
             *("personal/opened.py", "personal/reveal.py", "personal/spans.py"),
+            *("personal/lookup.py", "personal/names.py", "personal/stored.py"),
         ),
         "they look for what is to be hidden, or for what is asked",
     ),

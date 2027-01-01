@@ -234,10 +234,12 @@ def _call_handler_safe(name: str, params: Dict[str, Any]) -> Dict[str, Any]:
 def _match_fuzzy_wing(wing: str, known) -> str:
     if wing in known:
         return wing
+    from .personal.names import parted
+
     w_low = wing.lower()
-    matches = [
-        kw for kw in known if str(kw).lower() == w_low or str(kw).lower().endswith(f"_{w_low}")
-    ]
+    # A hub shows a wing with the names in it hidden, and then it can have a mark at its end.
+    spelled = {kw: parted(str(kw).lower())[0] for kw in known}
+    matches = [kw for kw, low in spelled.items() if low == w_low or low.endswith(f"_{w_low}")]
     return matches[0] if len(matches) == 1 else wing
 
 
@@ -271,11 +273,11 @@ def _search_timestamp(item: Dict[str, Any]) -> str:
     return str(value)
 
 
-def _as_shown(name: Any) -> Any:
-    """The name of a wing or a room as an answer shows it."""
+def _as_shown(key: str, name: Any) -> Any:
+    """A name as an answer shows it under ``key``."""
     from .redact_gates import output_value
 
-    return output_value({"wing": name})["wing"]
+    return output_value({key: name})[key]
 
 
 def _has_stand_in(*names) -> bool:
@@ -300,10 +302,14 @@ def _follow_tunnels_from_disk(palace_path: str, wing: str, room: str) -> list:
     hidden = _has_stand_in(wing, room)
 
     def is_here(end):
-        named = normalize_wing_name(str(end.get("wing") or ""))
+        given, named = end.get("wing"), normalize_wing_name(str(end.get("wing") or ""))
         if named == norm_wing and end.get("room") == room:
             return True
-        return hidden and (_as_shown(named), _as_shown(end.get("room"))) == (wing, room)
+        if not hidden or _as_shown("room", end.get("room")) != room:
+            return False
+        # The wing of a drawer can be spelled in another way than the one of a tunnel.
+        spelled = dict.fromkeys((given, named, named.replace("_", "-")))
+        return any(_as_shown("wing", name) == wing for name in spelled)
 
     connections = []
     for t in tunnels:
@@ -1244,8 +1250,10 @@ def _filter_taxonomy_payload(payload: Dict[str, Any], wing: str) -> Dict[str, An
         return payload
     tax = payload.get("taxonomy") if isinstance(payload.get("taxonomy"), dict) else {}
     # The answer of a server has the names hidden already, and the one that was asked for has not.
-    shown = _as_shown(wing)
-    found = [name for name in tax if name == wing] or [n for n in tax if _as_shown(n) == shown]
+    shown = _as_shown("wing", wing)
+    found = [name for name in tax if name == wing] or [
+        name for name in tax if _as_shown("wing", name) == shown
+    ]
     return {"taxonomy": {name: tax[name] for name in found}}
 
 

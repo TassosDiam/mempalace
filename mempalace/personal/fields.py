@@ -7,6 +7,8 @@ a field that is missing from the list hides too much, and shows nothing.
 
 from __future__ import annotations
 
+import re
+
 # The name of a wing, a room, an agent or an entity, or an id that is made of some. The tools change
 # the case of these and the marks in them.
 NAMES = frozenset(
@@ -27,14 +29,44 @@ MAY_BE_A_REPOSITORY = frozenset(
     "entity name names new_object object old_object subject topic".split()
 )
 
-# What is under these has names for keys, one in the other for the last: a wing can have the name of
-# a field.
-KEYED_BY_NAMES = frozenset(
-    """
-    by_source by_wing entity_conflicts passive_tunnel_rooms per_room per_wing preserved_by_source
-    relationship_types rooms rooms_per_wing taxonomy unresolved_by_source wings
-    """.split()
-)
+# The tools take the name of each of these in a way of their own. A wing is a slug of what they are
+# given, an agent is in small letters, and an entity is the same in any case. Any other name is what
+# they are given, and so is an id.
+WING, AGENT, ENTITY, ID, OTHER = "wing", "agent", "entity", "id", "other"
+FILE = "file"  # no name: it is given back as the place of a file
+_KINDS = {
+    **dict.fromkeys(
+        """
+        connected_wing new_wing old_wing searched_wings source_wing target_wing wing wing_a wing_b
+        wings
+        """.split(),
+        WING,
+    ),
+    **dict.fromkeys("agent agent_name".split(), AGENT),
+    **dict.fromkeys(
+        "entity entity_name name names new_object object old_object subject".split(), ENTITY
+    ),
+    **dict.fromkeys("ack_of source_of_drawer".split(), ID),
+}
+_IDS = re.compile(r"(?:.*_)?ids?")
+
+# What is under these has names for keys: a wing can have the name of a field. In the keys of what is
+# under those is the name of another kind.
+KEYED_BY_NAMES = {
+    "by_source": FILE,
+    "by_wing": WING,
+    "entity_conflicts": OTHER,
+    "passive_tunnel_rooms": OTHER,
+    "per_room": OTHER,
+    "per_wing": WING,
+    "preserved_by_source": FILE,
+    "relationship_types": OTHER,
+    "rooms": OTHER,
+    "rooms_per_wing": WING,
+    "taxonomy": WING,
+    "unresolved_by_source": FILE,
+    "wings": WING,
+}
 
 # A text that can have been cut from a longer one, in a record with one of the keys below: it is one of
 # a drawer, or of an event that a hub cut before it was read here.
@@ -54,7 +86,7 @@ SAID = frozenset(
 
 FIELDS = (
     NAMES
-    | KEYED_BY_NAMES
+    | KEYED_BY_NAMES.keys()
     | PIECES
     | HAS_PIECES
     | SAID
@@ -105,3 +137,8 @@ FIELDS = (
         """.split()
     )
 )
+
+
+def kind_of(key: str) -> str:
+    """What the name under ``key``, or given as the argument ``key``, is the name of."""
+    return _KINDS.get(key) or (ID if _IDS.fullmatch(key) else OTHER)

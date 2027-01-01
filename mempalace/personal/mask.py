@@ -17,16 +17,19 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .. import paths, redact as _redact
 from ..redact_gates import keys_apart
-from . import entries as _entries, palace_record
+from . import entries as _entries, names as _names, palace_record
 from .edges import Edges
 from .fields import (
     FIELDS,
+    FILE,
     HAS_PIECES,
     KEYED_BY_NAMES,
     MAY_BE_A_REPOSITORY,
     NAMES,
+    OTHER,
     PIECES,
     SAID,
+    kind_of,
 )
 from .listed import Listed
 from .opened import Opened
@@ -45,6 +48,7 @@ class Known:
     def __init__(self, entries: _entries.Entries, listed: Listed, homes: Tuple[str, ...]):
         self.entries, self.listed, self.homes = entries, listed, homes
         self.edges = Edges(entries, homes)
+        self.marked: _names.Marked = {}
 
 
 class Mask:
@@ -63,6 +67,15 @@ class Mask:
     def homes(self) -> Tuple[str, ...]:
         return self._known.homes
 
+    @property
+    def marked(self) -> _names.Marked:
+        """Which names that were shown have a mark."""
+        return self._known.marked
+
+    def after(self, opened: Opened) -> "Mask":
+        """A mask for the answer of a call that put ``opened`` back."""
+        return Mask(self._known, opened)
+
     def form(self, name: str) -> Optional[str]:
         """What the stand-in ``name``, without brackets, stands for."""
         return self._known.listed.form(name)
@@ -79,6 +92,18 @@ class Mask:
         package wrote it, so what has a "_" in it or stands in quotes is a name too."""
         hits = self._hits(text, names, piece, said)
         return self._shown(text, hits, 0, len(text)) if hits else text
+
+    def name(self, name: str, kind: str, repository: bool = False) -> str:
+        """All of a ``name``, or an id, so that it finds its own when it is given to a tool
+        (:mod:`mempalace.personal.names`). ``kind`` is one of :mod:`mempalace.personal.fields`, and
+        ``repository`` says that an owner in it is to be read."""
+        hits = self._hits(name, not repository, False)
+        seen = self._shown(name, hits, 0, len(name)) if hits else name
+        if seen == name:
+            return name
+        if kind == FILE:
+            return seen
+        return _names.shown(self, name, seen, kind)
 
     def first(self, text: str, length: int, piece: bool = False) -> str:
         """What the first ``length`` characters of ``text`` become. A value that the cut falls in is
@@ -150,18 +175,20 @@ class Mask:
     def value(self, value: Any) -> Any:
         """``value`` with every string in it read, each as the key it is under says
         (:mod:`mempalace.personal.fields`); the same object when nothing changed."""
-        return self._under("", value, piece=False, named_keys=False)
+        return self._under("", value, piece=False, named_keys="")
 
-    def _under(self, key: str, value: Any, piece: bool, named_keys: bool) -> Any:
+    def _under(self, key: str, value: Any, piece: bool, named_keys: str) -> Any:
+        """``named_keys`` says which kind of names the keys of a record in ``value`` are, if any."""
         if isinstance(value, str):
-            names = key in NAMES and not (key in MAY_BE_A_REPOSITORY and "/" in value)
-            return self.text(value, names, piece=piece and key in PIECES, said=key in SAID)
+            if key in NAMES:
+                return self.name(value, kind_of(key), key in MAY_BE_A_REPOSITORY and "/" in value)
+            return self.text(value, piece=piece and key in PIECES, said=key in SAID)
         if isinstance(value, dict):
-            return self._record(value, named_keys or key in KEYED_BY_NAMES)
+            return self._record(value, named_keys or KEYED_BY_NAMES.get(key, ""))
         if isinstance(value, (list, tuple)):
             # A record in a list has fields, whatever the list is called.
             out = [
-                self._record(item, False)
+                self._record(item, "")
                 if isinstance(item, dict)
                 else self._under(key, item, piece, named_keys)
                 for item in value
@@ -172,16 +199,17 @@ class Mask:
             return tuple(out) if isinstance(value, tuple) else out
         return value
 
-    def _record(self, value: Dict[Any, Any], named_keys: bool) -> Any:
+    def _record(self, value: Dict[Any, Any], named_keys: str) -> Any:
         piece = not HAS_PIECES.isdisjoint(value) or ("wing" in value and "room" in value)
         out, names = {}, {}
         for key, item in value.items():
             is_text = isinstance(key, str)
             if is_text and (named_keys or key not in FIELDS):
-                shown = self.text(key, names=True)
+                shown = self.name(key, named_keys or OTHER)
                 if shown is not key:
                     names[key] = shown
-            out[key] = self._under(key if is_text else "", item, piece, named_keys)
+            under = OTHER if named_keys else ""
+            out[key] = self._under(key if is_text else "", item, piece, under)
         if names:
             names = keys_apart(value, names)
             return {names.get(key, key): item for key, item in out.items()}

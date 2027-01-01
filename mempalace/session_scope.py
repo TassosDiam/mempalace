@@ -127,7 +127,8 @@ class Scope:
             agent = arguments.get("agent_name")
             if name != _DIARY_READ:
                 return self._ask_for_a_wing(request, keys[0], send)
-            if not isinstance(agent, str):
+            agent = _as_stored(agent) if isinstance(agent, str) else None
+            if agent is None:
                 return send(request)
             names = filters = (f"wing_{normalize_wing_name(agent)}",)
         if name not in _BY_ALIAS:
@@ -240,6 +241,15 @@ class Scope:
                         del match["content"]
                         cut = True
         return cut
+
+
+def _as_stored(agent: str) -> Optional[str]:
+    """The name of an agent that is given as an answer showed it; ``None`` when only the palace can
+    say which one it is. Its diary is then read in every wing that it wrote in."""
+    from .redact_gates import reveal_arguments
+
+    opened, why = reveal_arguments(_DIARY_READ, {"agent_name": agent}, {"name": "agent_name"})
+    return opened["agent_name"] if why is None else None
 
 
 def described(response, texts: dict):

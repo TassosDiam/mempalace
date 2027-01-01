@@ -259,16 +259,18 @@ def test_one_that_closes_only_after_another_is_no_way_to_make_it_slow(cfg):
 @pytest.mark.parametrize(
     "tool, arguments, key, opened",
     [
-        ("mempalace_list_rooms", {"wing": "[PERSON_1]"}, "wing", "Kostas Vren"),
-        ("mempalace_list_rooms", {"wing": "[PERSON_1.2]_notes"}, "wing", "Kostas_notes"),
-        ("mempalace_list_rooms", {"wing": "[PERSON_3]"}, "wing", "Mark"),
+        ("mempalace_list_rooms", {"wing": "[PERSON_1]"}, "wing", "kostas_vren"),
+        ("mempalace_list_rooms", {"wing": "[PERSON_1.2]_notes"}, "wing", "kostas_notes"),
+        ("mempalace_list_rooms", {"wing": "[PERSON_3]"}, "wing", "mark"),
+        ("mempalace_list_rooms", {"wing": "=[PERSON_1]"}, "wing", "=kostas_vren"),
+        ("mempalace_list_drawers", {"room": "[PERSON_1]"}, "room", "Kostas Vren"),
         ("mempalace_kg_query", {"entity": "[PERSON_5]"}, "entity", "Ξένια Δρακοζύγου"),
         ("mempalace_kg_query", {"entity": "PERSON_1"}, "entity", "Kostas Vren"),
         ("mempalace_kg_query", {"entity": "PERSON_1.2"}, "entity", "Kostas"),
         ("mempalace_kg_query", {"entity": "PERSON_9"}, "entity", "PERSON_9"),
         ("mempalace_kg_query", {"entity": "MY_PERSON_1"}, "entity", "MY_PERSON_1"),
         ("mempalace_list_rooms", {"wing": "PERSON_1"}, "wing", "PERSON_1"),
-        ("mempalace_list_rooms", {"wing": "planning [PERSON_4]"}, "wing", "planning Ann"),
+        ("mempalace_list_rooms", {"wing": "planning [PERSON_4]"}, "wing", "planning_ann"),
         ("mempalace_list_rooms", {"wing": "[RFC_003] draft"}, "wing", "[RFC_003] draft"),
         ("mempalace_event_list", {"stream": "project/[HOST_1]"}, "stream", "project/harbour-box"),
     ],
@@ -306,14 +308,23 @@ def test_a_control_character_in_a_name_without_one_is_for_the_tool_to_judge():
     "tool, arguments",
     [
         ("mempalace_get_drawer", {"drawer_id": "drawer_[PERSON_1]_desk_0a1b2c3d"}),
-        ("mempalace_get_drawers", {"drawer_ids": ["drawer_a", "drawer_[PERSON_1]_desk_0a1b"]}),
+        ("mempalace_get_drawers", {"drawer_ids": ["drawer_a", "drawer_[PERSON_1]_a_0a1b2c3d"]}),
         ("mempalace_delete_drawer", {"drawer_id": "drawer_[PERSON_1]_desk_0a1b2c3d"}),
-        ("mempalace_search", {"query": "a", "source_of_drawer": "drawer_[PERSON_1]_desk"}),
+        ("mempalace_search", {"query": "a", "source_of_drawer": "drawer_[PERSON_1]_a_0a1b2c3d_1"}),
         ("mempalace_event_list", {"correlation_id": "task_ask_[PERSON_1]_0a1b2c3d"}),
     ],
 )
-def test_an_id_is_not_looked_for_by_what_it_is_shown_as(tool, arguments):
-    assert "is an id, and [PERSON_1]" in _why(tool, arguments)
+def test_an_id_that_nothing_has_stops_the_call(tool, arguments):
+    assert "is an id that was hidden from agents, and nothing that is stored" in _why(
+        tool, arguments
+    )
+
+
+def test_an_id_that_somebody_made_up_is_taken_as_a_name_is():
+    given = {"correlation_id": "[PERSON_1.2]-review"}
+    assert validate_tool_arguments("mempalace_event_list", given) == {
+        "correlation_id": "Kostas-review"
+    }
 
 
 def test_the_place_of_a_file_is_opened(cfg):
@@ -405,7 +416,7 @@ def test_the_fields_of_an_object_are_opened_as_each_says():
     }
     assert validate_tool_arguments("mempalace_checkpoint", given) == {
         "items": [
-            {"wing": "Kostas", "room": "general", "content": "ask x[PERSON_1]y, Kostas Vren"},
+            {"wing": "kostas", "room": "general", "content": "ask x[PERSON_1]y, Kostas Vren"},
             {"wing": "shop", "room": "harbour-box", "content": "b"},
         ],
         "diary": {"agent_name": "Kostas Vren", "entry": "met Kostas", "topic": "harbour-box"},

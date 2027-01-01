@@ -51,8 +51,22 @@ class SessionWings:
         return tuple(n if SHARED_WINGS.isdisjoint(wing_aliases(n)) else f"={n}" for n in self.names)
 
     def holds(self, stored) -> bool:
-        """Whether a wing of the palace is one that :meth:`filters` finds."""
-        return isinstance(stored, str) and stored in wing_aliases(self, (stored,))
+        """Whether a wing of the palace is one that :meth:`filters` finds. ``stored`` can come from
+        an answer, with a name in it hidden."""
+        if not isinstance(stored, str):
+            return False
+        return stored in wing_aliases(self, (stored,)) or self._are_shown_as(stored)
+
+    def _are_shown_as(self, shown: str) -> bool:
+        if "[" not in shown:
+            return False
+        from .redact import SecretPatternsUnavailable
+        from .redact_gates import names_as_shown
+
+        try:
+            return any(names_as_shown({"wing": n})["wing"] == shown for n in wing_aliases(self))
+        except SecretPatternsUnavailable:
+            return False  # and nothing of the answer is shown
 
     def among(self, stored) -> SessionWings:
         """Those that the palace has, whose wings are ``stored``."""
