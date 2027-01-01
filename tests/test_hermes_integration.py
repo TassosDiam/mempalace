@@ -1133,22 +1133,7 @@ def hidden_names(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "tool, arguments",
-    [
-        ("mempalace_kg_add", {"subject": "[PERSON_1]", "predicate": "is", "object": "here"}),
-        ("mempalace_diary_write", {"entry": "met [PERSON_1]"}),
-        ("mempalace_add_drawer", {"wing": "w", "room": "r", "content": "met [PERSON_1]"}),
-    ],
-)
-def test_a_tool_that_writes_refuses_the_stand_in_of_a_name(
-    initialized_provider, hidden_names, tool, arguments
-):
-    answer = json.loads(initialized_provider.handle_tool_call(tool, arguments))
-    assert "nothing was stored" in answer["error"]
-
-
-@pytest.mark.parametrize(
-    "content, said", [("met Kostas", "the call ran"), ("met [PERSON_1]", "nothing was stored")]
+    "content, said", [("met Kostas", "the call ran"), ("met [PERSON_1]", "The call was not run")]
 )
 def test_what_a_write_became_is_said_also_when_the_list_of_names_is_lost(
     initialized_provider, hidden_names, content, said
@@ -1170,23 +1155,6 @@ def test_a_tool_that_reads_takes_the_stand_in_of_a_name(initialized_provider, hi
     asked = {"entity": "[PERSON_1]"}
     answer = json.loads(initialized_provider.handle_tool_call("mempalace_kg_query", asked))
     assert "error" not in answer
-
-
-def test_a_memory_with_the_stand_in_of_a_name_is_left_out_and_logged(
-    initialized_provider, hidden_names, palace_path, caplog
-):
-    from mempalace.knowledge_graph import KnowledgeGraph
-
-    with caplog.at_level("WARNING"):
-        initialized_provider.on_memory_write("add", "memory", "ask [PERSON_1] first")
-    initialized_provider.on_memory_write("add", "memory", "ask first")
-    initialized_provider._worker_queue.join()
-    assert "nothing was stored" in caplog.text
-    kg = KnowledgeGraph(db_path=str(Path(palace_path) / "knowledge_graph.sqlite3"))
-    try:
-        assert [r["object"] for r in kg.query_entity("hermes")] == ["ask first"]
-    finally:
-        kg.close()
 
 
 def test_tool_search_sanitizes_the_query_and_says_so(provider, integration_module, monkeypatch):

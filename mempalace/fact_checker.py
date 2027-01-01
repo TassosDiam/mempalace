@@ -347,7 +347,7 @@ if __name__ == "__main__":
     import sys
 
     from .egress import install_guard
-    from .personal.terminal import hide_alone
+    from .personal.terminal import hide_alone, opened_alone
 
     install_guard()
     hide_alone()
@@ -376,6 +376,7 @@ if __name__ == "__main__":
     else:
         parser.error("Provide text as argument or use --stdin.")
 
+    text_in = opened_alone("fact_checker", {"text": text_in, "palace": args.palace})["text"]
     found = check_text(text_in, palace_path=args.palace)
     if found:
         print(json.dumps(found, indent=2))

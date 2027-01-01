@@ -23,14 +23,15 @@ def _check_shown() -> None:
     check_output()
 
 
-def _refuse_stand_ins(*given) -> None:
-    """Raise ``ValueError`` when something that a command is to store holds the stand-in of a hidden
-    name: an agent that read one in an answer runs these commands too."""
-    from ..redact_gates import why_not_stored
+def _names_put_back(text: str, holds: str = "text") -> str:
+    """A text that a command read from a file, as its arguments are: with the real words in the place
+    of the stand-ins that an agent wrote. ``holds`` is "exact" for one that is kept as it is."""
+    from ..redact_gates import reveal_arguments
 
-    why = why_not_stored(given)
+    opened, why = reveal_arguments("", {"text": text}, {holds: "text"}, writes=True)
     if why:
         raise ValueError(why)
+    return opened["text"]
 
 
 def _error_text(exc) -> str:

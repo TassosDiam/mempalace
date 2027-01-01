@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 from _old_palace import unknown_fields
 
-from mempalace import cli, mcp_server
+from mempalace import cli, mcp_light_server, mcp_server
 from mempalace.logstream import LOGSTREAM_DB_FILENAME, Logstream
 from mempalace.personal import entries, palace_record, terminal
 
@@ -28,7 +28,6 @@ LIST = {
     "HOST_1": ("harbour-box",),
     "USER_1": ("=zoeuser",),
 }
-STAND_IN = "stands for a value that is hidden from agents"
 
 
 @pytest.fixture(autouse=True)
@@ -65,52 +64,15 @@ def run(monkeypatch, capsysbinary):
     return command
 
 
+NOTE = ("--type", "note.posted", "--stream", "project/shop", "--room", "general")
+NOTE += ("--from-agent", "a")
+
+
 def _stream(cfg):
     return Logstream(db_path=str(cfg.palace / LOGSTREAM_DB_FILENAME))
 
 
-# ── A stand-in that is given to the terminal ─────────────────────────────
-
-NOTE = ("logstream", "append", "--type", "note.posted", "--stream", "project/shop")
-NOTE += ("--room", "general")
-WRITES = {
-    "append": (*NOTE, "--from-agent", "a", "--body", "ask [PERSON_1]"),
-    "append, a name": (*NOTE, "--from-agent", "[PERSON_1]", "--body", "x"),
-    "append, metadata": (*NOTE, "--from-agent", "a", "--metadata", '{"by": "[PERSON_1]"}'),
-    "append, a file": (*NOTE, "--from-agent", "a", "--body-file", "FILE"),
-    "ack": ("logstream", "ack", "EVENT", "--from-agent", "b", "--body", "told [PERSON_1]"),
-    "artifact": ("artifact", "put", "--kind", "note", "--created-by", "a", "--content", "[HOST_1]"),
-    "artifact, a file": ("artifact", "put", "--kind", "n", "--created-by", "a", "--file", "FILE"),
-    "artifact, stdin": ("artifact", "put", "--kind", "note", "--created-by", "a"),
-    "task": ("task", "create", "--project", "shop", "--from-agent", "a", "--to-agent", "b-claude")
-    + ("--goal", "Ask [PERSON_1]", "--done", "x", "--branch", "main", "--base-commit", "a" * 40),
-    "mine": ("mine", "FOLDER", "--wing", "[PERSON_1]"),
-}
-
-
-@pytest.mark.parametrize("command", WRITES)
-@pytest.mark.parametrize("on", [True, False])
-def test_a_command_that_writes_refuses_a_stand_in(cfg, run, monkeypatch, command, on):
-    file, folder = cfg.all / "note.md", cfg.all / "project"
-    file.write_text("by [PERSON_1]\n")
-    folder.mkdir()
-    with _stream(cfg) as stream:
-        event = stream.append_event(
-            type="note.posted", stream="project/shop", room="general", from_agent="a", body="x"
-        )
-    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "1" if on else "0")
-    places = {"FILE": file, "FOLDER": folder, "EVENT": event["id"]}
-    done = run(*(places.get(word, word) for word in WRITES[command]), stdin="by [PERSON_1]\n")
-    assert (STAND_IN in done.err) is on, done.err
-    if on:
-        assert done.code == 1
-        with _stream(cfg) as stream:
-            assert len(stream.list_events(limit=10)) == 1
-
-
-def test_a_command_that_reads_takes_one(cfg, run):
-    done = run("logstream", "list", "--stream", "[PERSON_1]")
-    assert done.code == 0 and STAND_IN not in done.err
+# ── Which list a command uses ────────────────────────────────────────────
 
 
 def test_the_palace_of_the_command_counts_for_the_list(cfg, run):
@@ -210,7 +172,7 @@ LOST = {
 def test_with_no_list_a_command_stops_before_it_does_anything(cfg, run, lost):
     palace_record.remember(str(cfg.palace), LIST)
     LOST[lost](cfg)
-    done = run(*NOTE, "--from-agent", "a", "--body", "x")
+    done = run("logstream", "append", *NOTE, "--body", "x")
     assert done.code == 1 and done.out == "" and "the command stopped there" in done.err
     assert "personal" in done.err and not (cfg.palace / LOGSTREAM_DB_FILENAME).exists()
 
@@ -582,18 +544,18 @@ def test_the_pieces_of_a_file_that_a_model_reads_have_no_part_of_a_name(cfg, mon
     assert "The lantern of [PERSON_1" in sent[0] and "hangs there" in sent[0]
 
 
-def test_what_a_model_says_of_a_hidden_name_is_not_filed_in_a_closet(cfg, monkeypatch):
+def test_what_a_model_says_of_no_name_is_not_filed_in_a_closet(cfg, monkeypatch):
     _drawers(cfg, "The lantern of Kostas hangs there.")
-    said = {"topics": ["a lantern", "[PERSON_1.2] and it"], "quotes": ["of [PERSON_1]"]}
+    said = {"topics": ["a lantern", "[PERSON_7] and it"], "quotes": ["of x[PERSON_1]x"]}
     done, _, stored = _closets_by(monkeypatch, cfg, {**said, "summary": "A lantern hangs."})
     assert done["processed"] == 1
     assert "a lantern|" in stored and "A lantern hangs.|" in stored and "[PERSON" not in stored
 
 
-def test_a_closet_stays_when_all_that_a_model_says_is_of_hidden_names(cfg, monkeypatch):
+def test_a_closet_stays_when_nothing_that_a_model_says_can_be_filed(cfg, monkeypatch):
     _drawers(cfg, "The lantern of Kostas hangs there.")
     assert "a lantern|" in _closets_by(monkeypatch, cfg, {"topics": ["a lantern"]})[2]
-    done, _, stored = _closets_by(monkeypatch, cfg, {"topics": ["[PERSON_1.2]"]})
+    done, _, stored = _closets_by(monkeypatch, cfg, {"topics": ["[PERSON_7]"]})
     assert (done["processed"], done["failed"]) == (0, 1) and "a lantern|" in stored
 
 
@@ -608,58 +570,18 @@ class _Model:
         return SimpleNamespace(text=json.dumps(self.answers.pop(0)))
 
 
-def test_a_fact_that_a_model_wrote_with_a_hidden_name_is_left_out_of_the_plan():
+def test_a_fact_that_a_model_wrote_of_no_name_is_left_out_of_the_plan():
     from mempalace import kg_normalize
 
     row = {"predicate": "hung_by", "valid_from": None, "subject": "lantern"}
     facts = [{**row, "id": "1", "object": "Kostas Vren"}, {**row, "id": "2", "object": "a hook"}]
-    answer = {"predicate": "relates_to", "object": "hung by [PERSON_1]"}
+    answer = {"predicate": "relates_to", "object": "hung by [PERSON_7]"}
     model = _Model(
         {"facts": [{**answer, "index": 1}, {**answer, "index": 2, "object": "hung by a hook"}]}
     )
     plan = kg_normalize.plan_normalize(facts, model, ["relates_to"])
     assert "Kostas" not in model.prompts[0] and "object='[PERSON_1]'" in model.prompts[0]
     assert [row["id"] for row in plan["facts"]] == ["2"] and plan["rejected"] == 1
-
-
-SAMPLES = [{"id": f"d{n}", "room": "kostas-notes", "excerpt": "a lantern"} for n in range(3)]
-ROOM = {"name": "lanterns", "description": "Lanterns that hang", "keywords": ["lantern"]}
-
-
-@pytest.mark.parametrize(
-    "room",
-    [
-        {**ROOM, "name": "[PERSON_1]-notes"},
-        {**ROOM, "description": "What [PERSON_1] hangs"},
-        {**ROOM, "keywords": ["[PERSON_1.2]"]},
-    ],
-)
-def test_a_room_that_a_model_called_by_a_hidden_name_is_refused(room):
-    from mempalace import rooms
-
-    with pytest.raises(ValueError, match="stands for a value that is hidden"):
-        rooms.propose_rooms("shop", SAMPLES, _Model({"rooms": [ROOM, room]}))
-
-
-def test_an_excerpt_goes_to_a_room_by_the_name_the_model_was_shown():
-    from mempalace import rooms
-
-    names = "kostas-notes", "harbour-box-plans", "harbour.box-plans"
-    found = rooms.RoomSet.from_dict({"wing": "shop", "rooms": [{**ROOM, "name": n} for n in names]})
-    prompt = rooms._assign_user_prompt("shop", found, SAMPLES)
-    assert "kostas" not in prompt and "harbour" not in prompt
-    notes, *plans = re.findall(r"^  (\S+): ", prompt, re.M)
-    assert notes.startswith("[PERSON_1.2]-notes~") and len({*plans}) == 2
-
-    def filed(room):
-        for spec in found.rooms:
-            spec.exemplars = []
-        rooms._record_exemplars(found, SAMPLES, [{"excerpt": 1, "room": room}])
-        return [spec.name for spec in found.rooms if spec.exemplars]
-
-    for said in (notes, "[PERSON_1.2]-notes", "kostas-notes"):
-        assert filed(said) == ["kostas-notes"]
-    assert [filed(said) for said in plans] == [["harbour-box-plans"], ["harbour.box-plans"]]
 
 
 def test_what_is_read_around_a_hit_has_no_part_of_a_name():
@@ -702,11 +624,11 @@ def test_init_asks_a_model_about_stand_ins_and_files_the_names(monkeypatch):
     assert "[PERSON_1.2]  (currently" in sent and "named '[PERSON_1]'" in sent
     filed = {e["name"]: e for bucket in found.merged.values() for e in bucket}
     assert found.reclassified == 2 and filed["Kostas"]["type"] == "project"
-    assert filed["Kostas"]["signals"] == ["LLM: project"]
+    assert filed["Kostas"]["signals"] == ["LLM: project \u2014 Kostas Vren is one"]
     assert filed["Lantern"]["signals"] == ["LLM: topic \u2014 it hangs"]
 
 
-def test_what_a_model_says_of_where_a_text_is_from_files_no_stand_in():
+def test_a_model_is_asked_with_stand_ins_where_a_text_is_from():
     from mempalace import corpus_origin
 
     answer = {"is_ai_dialogue_corpus": True, "confidence": 0.9, "user_name": "[PERSON_1]"}
@@ -717,5 +639,38 @@ def test_what_a_model_says_of_where_a_text_is_from_files_no_stand_in():
         ["Kostas Vren asks " + "x" * 777 + " harbour-box"], model
     )
     assert "[PERSON_1] asks" in model.prompts[0] and "harb" not in model.prompts[0]
-    assert (found.user_name, found.agent_persona_names) == (None, ["Atlas"])
-    assert found.evidence == ["it has turns"]
+    assert (found.user_name, found.agent_persona_names) == ("Kostas Vren", ["Atlas", "Kostas"])
+    assert found.evidence == ["it has turns", "Kostas Vren asks"]
+
+
+# ── What an agent is told about stand-ins ────────────────────────────────
+
+RULE = "Names like [PERSON_1] stand for real values that are hidden from you."
+
+
+def _told(server):
+    asked = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+    handle = {"full": mcp_server.handle_request, "light": mcp_light_server.handle_light_request}
+    return handle[server](asked)["result"]["instructions"]
+
+
+@pytest.mark.parametrize("server", ["full", "light"])
+def test_a_client_that_connects_is_told_of_stand_ins_only_when_it_will_see_some(
+    server, monkeypatch
+):
+    told = _told(server)
+    assert RULE in told and "write [PERSON_n]." in told
+    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "0")
+    assert "PERSON" not in _told(server) and told.startswith(_told(server))
+
+
+def test_a_client_is_told_of_stand_ins_also_when_the_list_cannot_be_read(cfg):
+    cfg.list.write_text("{")
+    assert RULE in _told("full")
+
+
+def test_the_wake_up_starts_with_it(cfg, run, monkeypatch):
+    said = run("wake-up").out
+    assert said.index(RULE) < said.index("## L0") and said.count(RULE) == 1
+    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "0")
+    assert "PERSON" not in run("wake-up").out

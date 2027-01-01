@@ -38,7 +38,9 @@ No vendor lock-in. No hidden dependency on any specific provider. Zero deps
 added to pyproject — uses stdlib urllib.
 """
 
+import bisect
 import contextlib
+import itertools
 import json
 import os
 import time
@@ -66,10 +68,10 @@ from .palace import (
 from .redact import naming_the_cause
 from .redact_gates import (
     check_output,
+    model_answers,
     output_excerpt,
     output_piece,
     output_value,
-    stand_in_in,
 )
 from .search_util import palace_wing_aliases
 from .secret_env import read_secret_env
@@ -180,7 +182,8 @@ def _call_llm(cfg: LLMConfig, source_file: str, wing: str, room: str, content: s
         lang_instruction = ""
 
     # Secrets are hidden before the text is cut and the prompt is built, for every endpoint.
-    shown = output_value({"source_file": paths.file_name(source_file), "wing": wing, "room": room})
+    names = {"source_file": paths.file_name(source_file), "wing": wing, "room": room}
+    shown = output_value(names, marks=False)
     prompt = PROMPT_TEMPLATE.format(
         source_file=shown["source_file"][:100],
         wing=shown["wing"],
@@ -245,20 +248,24 @@ def _call_llm(cfg: LLMConfig, source_file: str, wing: str, room: str, content: s
     return None, usage_totals
 
 
-def _parsed_to_closet_lines(parsed, drawer_ids, entities_str):
-    """Convert LLM's JSON output to closet pointer lines."""
-    lines = []
-    drawer_ref = ",".join(drawer_ids[:3])
+def _parsed_to_closet_lines(parsed, drawer_ids, entities_str, read=()):
+    """Convert LLM's JSON output to closet pointer lines.
 
-    for topic in parsed.get("topics", [])[:15]:
-        lines.append(f"{topic}|{entities_str}|→{drawer_ref}")
-    for quote in parsed.get("quotes", [])[:5]:
-        lines.append(f"{quote}|{entities_str}|→{drawer_ref}")
+    ``read`` is the stored text that the LLM was given with its names hidden. A closet is searched by
+    the names, so they are put back, and a line where one cannot be is left out.
+    """
+    opened = model_answers(*read)
+    said = [opened(f"{topic}") for topic in parsed.get("topics", [])[:15]]
+    said += [opened(f"{quote}") for quote in parsed.get("quotes", [])[:5]]
     summary = parsed.get("summary", "")
     if summary:
-        lines.append(f"{summary[:200]}|{entities_str}|→{drawer_ref}")
+        said.append(opened(summary, 200))
+    drawer_ref = ",".join(drawer_ids[:3])
+    return [f"{text}|{entities_str}|→{drawer_ref}" for text in said if text is not None]
 
-    return lines
+
+def _said_nothing(parsed) -> bool:
+    return not any(parsed.get(part) for part in ("topics", "quotes", "summary"))
 
 
 def regenerate_closets(
@@ -370,7 +377,8 @@ def _regenerate_closets_owned(
 
     for i, source in enumerate(sources, 1):
         data = by_source[source]
-        content = "\n\n".join(map(output_piece, data["content"]))
+        pieces = [output_piece(piece) for piece in data["content"]]
+        content = "\n\n".join(pieces)
         meta = data["meta"]
         w = meta.get("wing", "")
         r = meta.get("room", "")
@@ -391,11 +399,11 @@ def _regenerate_closets_owned(
             print(f"  [{i}/{len(sources)}] [FAIL] {name} - LLM failed")
             continue
 
-        lines = _parsed_to_closet_lines(parsed, data["drawer_ids"], entities)
-        named = len(lines)
-        # The model read the stand-in of a hidden name, and a closet is searched by the name.
-        lines = [line for line in lines if stand_in_in(line) is None]
-        if named and not lines:
+        # Only as much of a long file as the model was given.
+        sent = bisect.bisect_left([*itertools.accumulate(map(len, pieces))], MAX_CONTENT_CHARS)
+        read = data["content"][: sent + 1]
+        lines = _parsed_to_closet_lines(parsed, data["drawer_ids"], entities, read)
+        if not lines and not _said_nothing(parsed):
             failed += 1
             print(f"  [{i}/{len(sources)}] [FAIL] {name} - all it said is of hidden names")
             continue
@@ -448,7 +456,7 @@ if __name__ == "__main__":
 
     from ._freed_memory import overwrite_freed_memory
     from .egress import install_guard
-    from .personal.terminal import hide_alone
+    from .personal.terminal import hide_alone, opened_alone
 
     install_guard()
     hide_alone()
@@ -485,6 +493,7 @@ if __name__ == "__main__":
         help="Allow a non-local endpoint to receive drawer content",
     )
     args = parser.parse_args()
+    vars(args).update(opened_alone("closet_llm", vars(args)))
 
     cfg = LLMConfig(
         endpoint=args.endpoint,

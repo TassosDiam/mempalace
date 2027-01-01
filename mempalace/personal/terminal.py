@@ -11,14 +11,14 @@ from __future__ import annotations
 import contextlib
 import sys
 import traceback
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional, Tuple
+
+from . import commands
 
 if TYPE_CHECKING:
     from .mask import Mask
+    from .opened import Opened
 
-# ``personal`` prints to the user alone, and says so itself. What a hook says does not pass
-# ``sys.stdout``, and is read by :func:`of_a_hook`.
-_NOT_HERE = {"hook", "personal"}
 # Without a list these say what is wrong with it, or that is said by what they start.
 _RUN_WITH_NO_LIST = {"serve", "status", "wake-up"}
 # The hooks start these, and a session that they do not keep can be gone before the list is back. So
@@ -58,6 +58,11 @@ class Screen:
         self.flush()
         return self._out.buffer
 
+    def also_hide(self, opened: "Opened") -> None:
+        """From now on also what is in ``opened``, which the command put back."""
+        if self._mask is not None:
+            self._mask = self._mask.after(opened)
+
     def _give(self) -> None:
         text = "".join(self._held)
         self._held.clear()
@@ -71,8 +76,11 @@ class Screen:
 def hide(command: str) -> None:
     """From now on hide names in what ``command`` prints, where they are to be hidden. Raises
     :class:`~mempalace.redact.PersonalListUnavailable` when it is not known which, for a command that
-    would not say so itself: then it has done nothing yet."""
-    if command in _NOT_HERE:
+    would not say so itself: then it has done nothing yet.
+
+    ``personal`` prints to the user alone, and says so itself. What a hook says does not pass
+    ``sys.stdout``, and is read by :func:`of_a_hook`."""
+    if command in commands.NEVER:
         return
     from .. import paths
     from ..redact import PersonalListUnavailable, why_unavailable
@@ -106,6 +114,59 @@ def hide_alone() -> None:
         hide("python -m")
     except SecretPatternsUnavailable as exc:
         raise SystemExit(f"mempalace: {why_unavailable(exc)}; the command stopped there") from None
+
+
+@contextlib.contextmanager
+def opened(
+    command: str, given: Dict[str, Any], backend: Optional[str] = None
+) -> Iterator[Tuple[Dict[str, Any], Optional[str]]]:
+    """For what ``command`` does in the block: the arguments ``given`` to it with the names in them
+    put back, and why it is not to run, else None. They are hidden again in what it prints, and at
+    the end it says what was taken as it is written. :func:`hide` comes first."""
+    from ..redact_gates import one_call, personal_enabled
+
+    if command in commands.NEVER or not personal_enabled():
+        yield given, None
+        return
+    if not commands.is_opened(command):
+        # It can be one that answers calls of its own, and each of those has to be one.
+        yield commands.put_back(command, given, backend)
+        return
+    from .opened import Opened
+
+    with one_call() as call:
+        call.opened = Opened()
+        for stream in (sys.stdout, sys.stderr):
+            if isinstance(stream, Screen):
+                stream.also_hide(call.opened)
+        found = commands.put_back(command, given, backend)
+        try:
+            yield found
+        except SystemExit as stopped:
+            if not stopped.code:
+                _say_kept(call.kept)
+            raise
+        _say_kept(call.kept)
+
+
+def _say_kept(kept: Iterable[str]) -> None:
+    names = ", ".join(kept)
+    if names:
+        why = "nothing was put in the place of this, so it was taken as it is written"
+        print(f"mempalace: {why}: {names}", file=sys.stderr)
+
+
+_ALONE: List[Any] = []  # the block of a module that is run alone, which has no end
+
+
+def opened_alone(module: str, given: Dict[str, Any]) -> Dict[str, Any]:
+    """What ``module``, which is run alone, was given, as :func:`opened` gives it, until it ends."""
+    block = opened(f"python -m {module}", given)
+    _ALONE.append(block)
+    found, why = block.__enter__()
+    if why:
+        raise SystemExit(f"mempalace: {why}")
+    return found
 
 
 def of_a_hook(said: Dict[str, Any]) -> Dict[str, Any]:

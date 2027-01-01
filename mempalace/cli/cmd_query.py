@@ -6,7 +6,7 @@ if __name__ != "mempalace.cli":
 def cmd_search(args):
     from ..query_sanitizer import sanitize_query, sanitizer_report
     from ..redact import SecretPatternsUnavailable, why_unavailable
-    from ..redact_gates import redact_tool_arguments
+    from ..redact_gates import redact_tool_arguments, reveal_query
 
     palace_path = os.path.expanduser(args.palace) if args.palace else MempalaceConfig().palace_path
     # The whole query passes the secret detector before anything reads it (the
@@ -26,6 +26,8 @@ def cmd_search(args):
             f"{report['clean_length']} chars; searching for: {args.query}",
             file=sys.stderr,
         )
+    # Last, as in the tool: what is said of the question is of the one that was asked.
+    args.query = reveal_query(args.query)
     for wing in _wings_to_look_in(args, palace_path, "searched"):
         args.wing = wing
         _search_one_wing(args, palace_path)

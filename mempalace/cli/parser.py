@@ -1385,15 +1385,36 @@ def _run_command():
     args = parser.parse_args()
     _apply_backend_arg(args)
     _hide_names(args)
+    command = args.command or ""
+    command = commands.called(command, getattr(args, f"{command}_action", None))
+    with terminal.opened(command, vars(args), _backend_arg(args)) as (given, why):
+        if why:
+            _logstream_fail(why, getattr(args, "json", False))
+        vars(args).update(given)
+        helps = {
+            "": parser,
+            "hook": p_hook,
+            "instructions": p_instructions,
+            "palace": p_palace,
+            "logstream": p_logstream,
+            "task": p_task,
+            "artifact": p_artifact,
+            "daemon": p_daemon,
+        }
+        _run_parsed(args, {name: shown.print_help for name, shown in helps.items()})
 
+
+def _run_parsed(args, print_help) -> None:
+    """Run the command of ``args``. ``print_help`` has what shows the help of a command that was
+    given none of its own."""
     if not args.command:
-        parser.print_help()
+        print_help[""]()
         return
 
     # Handle two-level subcommands
     if args.command == "hook":
         if not getattr(args, "hook_action", None):
-            p_hook.print_help()
+            print_help["hook"]()
             return
         cmd_hook(args)
         return
@@ -1401,7 +1422,7 @@ def _run_command():
     if args.command == "instructions":
         name = getattr(args, "instructions_name", None)
         if not name:
-            p_instructions.print_help()
+            print_help["instructions"]()
             return
         args.name = name
         cmd_instructions(args)
@@ -1411,33 +1432,33 @@ def _run_command():
         if getattr(args, "palace_action", None) == "set-embedder":
             cmd_palace_set_embedder(args)
         else:
-            p_palace.print_help()
+            print_help["palace"]()
         return
 
     if args.command == "logstream":
         if not getattr(args, "logstream_action", None):
-            p_logstream.print_help()
+            print_help["logstream"]()
             return
         cmd_logstream(args)
         return
 
     if args.command == "task":
         if not getattr(args, "task_action", None):
-            p_task.print_help()
+            print_help["task"]()
             return
         cmd_task(args)
         return
 
     if args.command == "artifact":
         if not getattr(args, "artifact_action", None):
-            p_artifact.print_help()
+            print_help["artifact"]()
             return
         cmd_artifact(args)
         return
 
     if args.command == "daemon":
         if not getattr(args, "daemon_action", None):
-            p_daemon.print_help()
+            print_help["daemon"]()
             return
         cmd_daemon(args)
         return

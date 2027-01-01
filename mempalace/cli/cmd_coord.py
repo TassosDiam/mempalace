@@ -75,8 +75,9 @@ def _write_stdout_exact(content: str) -> None:
     buffer.flush()
 
 
-def _read_text_arg(inline, file_arg, default=""):
-    """Resolve inline text vs --*-file (with '-' meaning stdin).
+def _read_text_arg(inline, file_arg, default="", holds="text"):
+    """Resolve inline text vs --*-file (with '-' meaning stdin). ``holds`` is that of
+    :func:`_names_put_back`; an inline text has its names already.
 
     File and stdin reads are byte-exact (see :func:`_read_stdin_exact`):
     the logstream's contract is verbatim content, so line endings must
@@ -86,8 +87,9 @@ def _read_text_arg(inline, file_arg, default=""):
         raise ValueError("pass inline text or a file, not both")
     if file_arg is not None:
         if file_arg == "-":
-            return _read_stdin_exact()
-        return Path(os.path.expanduser(file_arg)).read_bytes().decode("utf-8")
+            return _names_put_back(_read_stdin_exact(), holds)
+        text = Path(os.path.expanduser(file_arg)).read_bytes().decode("utf-8")
+        return _names_put_back(text, holds)
     if inline is not None:
         return inline
     return default
@@ -473,7 +475,6 @@ def cmd_logstream(args):
         if args.logstream_action == "append":
             try:
                 body = _read_text_arg(args.body, args.body_file)
-                _refuse_stand_ins(vars(args), body)
                 event = ls.append_event(
                     type=args.type,
                     stream=args.stream,
@@ -542,7 +543,6 @@ def cmd_logstream(args):
             _logstream_sync(ls, args, as_json)
         elif args.logstream_action == "ack":
             try:
-                _refuse_stand_ins(vars(args))
                 event = ls.ack_event(
                     args.event_id,
                     from_agent=args.from_agent,
@@ -627,7 +627,6 @@ def cmd_task(args):
             try:
                 goal = _read_text_arg(args.goal, args.goal_file)
                 done = _read_text_arg(args.done, args.done_file)
-                _refuse_stand_ins(vars(args), goal, done)
                 result = create_task(
                     ls,
                     project=args.project,
@@ -791,10 +790,9 @@ def cmd_artifact(args):
     try:
         if args.artifact_action == "put":
             try:
-                content = _read_text_arg(args.content, args.file, default=None)
+                content = _read_text_arg(args.content, args.file, default=None, holds="exact")
                 if content is None:
-                    content = _read_stdin_exact()
-                _refuse_stand_ins(vars(args), content)
+                    content = _names_put_back(_read_stdin_exact(), "exact")
                 artifact = ls.put_artifact(
                     kind=args.kind,
                     content=content,

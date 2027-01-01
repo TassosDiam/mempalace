@@ -29,7 +29,7 @@ from typing import Iterable, Optional
 from .config import MempalaceConfig
 from .fsio import atomic_write_json
 from .llm_client import parse_json_reply
-from .redact_gates import output_value, stand_in_in
+from .redact_gates import model_answers, output_value, stand_in_in, why_not_stored
 from .timeutil import utc_now_iso, utc_now_z
 
 NORMALIZE_SCHEMA_VERSION = 1
@@ -83,14 +83,26 @@ def off_vocabulary_facts(kg, vocabulary: Iterable[str]) -> list[dict]:
 
 def _user_prompt(facts: list[dict], vocabulary: Iterable[str]) -> str:
     """The prompt has no secret in it. The plan keeps the facts as they are stored: by them the
-    rewrite finds its row."""
-    facts = output_value(facts)
+    rewrite finds its row. ``facts`` are as the model may read them (:func:`_shown`)."""
     lines = ["ALLOWED predicates: " + ", ".join(vocabulary), "", f"Facts ({len(facts)}):"]
     for i, f in enumerate(facts, 1):
         lines.append(
             f"{i}. subject={f['subject']!r} predicate={f['predicate']!r} object={f['object']!r}"
         )
     return "\n".join(lines)
+
+
+def _shown(facts: list[dict]) -> list[dict]:
+    """``facts`` with what is hidden from a model hidden, in the same order."""
+    return output_value(facts, marks=False)
+
+
+def _object(said: str, fact: dict, shown: dict) -> Optional[str]:
+    """What the model wrote for the object of ``fact``, which it read as ``shown``, with the names of
+    the graph in it; None where a stand-in cannot be put back."""
+    if said == shown["object"]:
+        return fact["object"]  # a name can be written in ways that a sentence cannot
+    return model_answers(*(str(fact[part]) for part in ("subject", "predicate", "object")))(said)
 
 
 def _humanize_prefix(obj: str, old_predicate: str) -> str:
@@ -107,8 +119,8 @@ def plan_normalize(
     """Ask the LLM for a rewrite of every off-vocabulary fact.
 
     Rows whose proposed predicate is not in the vocabulary, or whose object
-    has the stand-in of a hidden name, are dropped from the plan and counted
-    in ``rejected``; the user can add them by hand.
+    has the stand-in of a hidden name that cannot be put back, are dropped from
+    the plan and counted in ``rejected``; the user can add them by hand.
     """
     vocabulary = tuple(vocabulary)
     if not facts:
@@ -119,8 +131,9 @@ def plan_normalize(
             "facts": [],
             "rejected": 0,
         }
+    shown = _shown(facts)
     response = provider.classify(
-        _PLAN_SYSTEM, _user_prompt(facts, vocabulary), json_mode=True, think=False
+        _PLAN_SYSTEM, _user_prompt(shown, vocabulary), json_mode=True, think=False
     )
     data = parse_json_reply(response.text, expect=(dict, list))
     proposals = data.get("facts") if isinstance(data, dict) else data
@@ -141,8 +154,9 @@ def plan_normalize(
     for i, f in enumerate(facts, 1):
         p = by_index.get(i)
         predicate = str((p or {}).get("predicate") or "").strip().lower().replace(" ", "_")
-        obj = _humanize_prefix(str((p or {}).get("object") or "").strip(), f["predicate"])
-        if not p or predicate not in allowed or not obj or stand_in_in(obj) is not None:
+        obj = _object(str((p or {}).get("object") or "").strip(), f, shown[i - 1])
+        obj = _humanize_prefix(obj or "", f["predicate"])
+        if not p or predicate not in allowed or not obj:
             rejected += 1
             continue
         rows.append(
@@ -193,6 +207,12 @@ def load_normalize_plan(config: MempalaceConfig) -> dict:
                 raise ValueError(f"plan row is missing {key!r}: {row}")
         if str(row["predicate"]).lower() not in allowed:
             raise ValueError(f"predicate {row['predicate']!r} is not in the vocabulary")
+        # An agent that edits the file writes what it was shown. One that was stored so can stay.
+        left = str(row["object"])
+        while (found := stand_in_in(left)) is not None:
+            if found not in str(row["old_object"]):
+                raise ValueError(why_not_stored(found))
+            left = left.replace(found, "")
     return plan
 
 

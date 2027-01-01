@@ -11,9 +11,6 @@ import pytest
 
 from mempalace import output_filter, paths, redact, redact_gates as gates
 from mempalace.personal import entries, palace_record
-from mempalace.tool_capabilities import READ_TOOLS, TOOL_CAPABILITIES
-
-OTHER_TOOLS = sorted(set(TOOL_CAPABILITIES) - READ_TOOLS)
 
 LIST = {
     "PERSON_1": ("Kostas Vren", "Kostas"),
@@ -343,7 +340,7 @@ def test_with_the_switch_off_a_stand_in_is_a_text(off):
     assert gates.stand_in_in("ask [PERSON_1]") is None
 
 
-# ── A write, where nothing can put the name back ─────────────────────────
+# ── A call that a stand-in stops ─────────────────────────────────────────
 
 
 def _call(name, arguments, door=None):
@@ -355,18 +352,6 @@ def _call(name, arguments, door=None):
 
 
 ARGUMENTS = {"wing": "shop", "room": "general", "content": "ask [PERSON_1] first"}
-
-
-@pytest.mark.parametrize("tool", OTHER_TOOLS)
-def test_who_cannot_put_it_back_refuses_it_for_every_tool_that_writes(tool):
-    """As Hermes, which runs the tools itself."""
-    why = gates.why_call_refused(tool, {"a name of no argument": {"deep": ["by [HOST_1]"]}})
-    assert "[HOST_1] stands for a value" in why and "nothing was stored" in why
-
-
-@pytest.mark.parametrize("tool", sorted(READ_TOOLS))
-def test_and_takes_it_for_one_that_reads(tool):
-    assert gates.why_call_refused(tool, {"query": "by [HOST_1]"}) is None
 
 
 @pytest.mark.parametrize(

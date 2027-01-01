@@ -298,7 +298,7 @@ if __name__ == "__main__":
 
     from ._freed_memory import overwrite_freed_memory
     from .egress import install_guard
-    from .personal.terminal import hide_alone
+    from .personal.terminal import hide_alone, opened_alone
 
     install_guard()
     hide_alone()
@@ -309,6 +309,7 @@ if __name__ == "__main__":
     parser.add_argument("--wing", default="diary")
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
+    vars(args).update(opened_alone("diary_ingest", vars(args)))
 
     from .redact import naming_the_cause
 

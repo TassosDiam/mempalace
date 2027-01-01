@@ -3749,7 +3749,7 @@ def _apply_max_seq_id_plan(
 if __name__ == "__main__":
     from ._freed_memory import overwrite_freed_memory
     from .egress import install_guard
-    from .personal.terminal import hide_alone
+    from .personal.terminal import hide_alone, opened_alone
 
     install_guard()
     hide_alone()
@@ -3760,6 +3760,7 @@ if __name__ == "__main__":
     p.add_argument("--wing", default=None, help="Scan only this wing")
     p.add_argument("--confirm", action="store_true", help="Actually delete corrupt IDs")
     args = p.parse_args()
+    vars(args).update(opened_alone("repair", vars(args)))
 
     path = os.path.expanduser(args.palace) if args.palace else None
 

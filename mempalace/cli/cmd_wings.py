@@ -27,6 +27,7 @@ def cmd_wings(args):
     )
     config = MempalaceConfig(palace_path=palace_path)
     wing = args.wing
+    named = _shown_as("wing", wing)
     from ..palace import get_collection
     from ..palace_graph import sqlite_grouped_counts_reader
 
@@ -40,7 +41,7 @@ def cmd_wings(args):
     def report(plan):
         projects = plan["projects"]
         print(
-            f"  {wing}: {len(projects)} source projects, "
+            f"  {named}: {len(projects)} source projects, "
             f"{sum(p['drawers'] for p in projects.values())} drawers with a project key, "
             f"{plan['unresolved']} without one (stay)."
         )
@@ -58,14 +59,14 @@ def cmd_wings(args):
             # overwrite the plan the interrupted split is following, edited
             # targets included, so the rest would split by different targets.
             print(
-                f"  A split of {wing} was interrupted. Its plan at "
+                f"  A split of {named} was interrupted. Its plan at "
                 f"{split_plan_path(config, wing)} is kept as is; re-run with --yes to finish it."
             )
             return
         col = get_collection(palace_path, create=False, read_only=True)
         plan = plan_split(col, wing, existing_wings())
         if not plan["projects"]:
-            print(f"  No drawer in {wing} carries a project key; nothing to split.")
+            print(f"  No drawer in {named} carries a project key; nothing to split.")
             return
         path = save_split_plan(config, plan)
         report(plan)
@@ -76,7 +77,7 @@ def cmd_wings(args):
         plan = load_split_plan(config, wing)
     except FileNotFoundError:
         print(
-            f"  No plan for {wing}. Run without --yes first to create {split_plan_path(config, wing)}."
+            f"  No plan for {named}. Run without --yes first to create {split_plan_path(config, wing)}."
         )
         sys.exit(1)
     except ValueError as exc:
@@ -124,6 +125,6 @@ def cmd_wings(args):
     print(
         f"\n  Moved {result['moved']} drawers into {len(result['per_target'])} wings and "
         f"{result['closets_moved']} closets; {result['skipped']} skipped; "
-        f"{result['hallways_dropped']} hallway records of {wing} dropped "
+        f"{result['hallways_dropped']} hallway records of {named} dropped "
         f"(run `mempalace hallways --rebuild`)."
     )

@@ -89,7 +89,8 @@ class _StandIn(NamedTuple):
 class Arguments:
     """The way back for the arguments of one call. ``opened`` is what it opened, each stand-in with
     words that it stood for, and ``kept`` what stays as it is written. ``stored`` gives where a name
-    is looked for that its stand-in does not say."""
+    is looked for that its stand-in does not say, and ``in_a_drawer`` says that a text is stored as
+    all of a drawer."""
 
     def __init__(
         self,
@@ -97,6 +98,7 @@ class Arguments:
         writes: bool,
         mask: Optional[_mask.Mask] = None,
         stored: Optional[Callable[[], "Stored"]] = None,
+        in_a_drawer: bool = True,
     ):
         self._kinds = {
             name: kind for kind, names in holds.items() if kind != FIELDS for name in names.split()
@@ -105,6 +107,7 @@ class Arguments:
         self._read = mask is not None
         self._known = mask  # stays None where the list cannot be used
         self._stored, self._looks = stored, None
+        self._in_a_drawer = in_a_drawer
         self.opened: Dict[Tuple[str, str], None] = {}
         self.names: Set[str] = set()  # the stand-ins in ``opened`` that were a name, or in one
         self.kept: Dict[str, None] = {}
@@ -250,14 +253,21 @@ class Arguments:
             why = f"is put over a text that cannot be read ({type(exc).__name__})"
             raise NotOpened(f"'{where}' {why}") from None
         before = Before(self._mask, was)  # without one all of them are new
-        links = before.links(text)
-        # What was stored as a stand-in stays one.
-        stays = [one for one in found if one.start in links and not links[one.start].is_hidden]
-        self._keep(stays)
         if text == before.shown:  # as it was, whatever a check would say of it
+            links = before.links(text)
+            self._keep(one for one in found if not links[one.start].is_hidden)
             hidden = (mark for mark in links.values() if mark.is_hidden and mark.shown != HOME)
             self.opened.update(((mark.shown, mark.words), None) for mark in hidden)
             return before.text
+        return self.put_in(text, before)
+
+    def put_in(self, text: str, before: Before) -> str:
+        """``text`` with what was stored in the place of each stand-in that was shown in ``before``,
+        and the words of the list in the place of any other."""
+        found, links = self._stand_ins(text), before.links(text)
+        # What was stored as a stand-in stays one.
+        stays = [one for one in found if one.start in links and not links[one.start].is_hidden]
+        self._keep(stays)
         there = {start: mark for start, mark in links.items() if mark.is_hidden}
         found = [one for one in found if one.start not in links]
         found += [
@@ -385,7 +395,7 @@ class Arguments:
         left = _apart(text, found)
         for _ in range(_ROUNDS if left else 0):
             # What is read in a drawer can end in a part of a name, and that is hidden there.
-            piece = any(one.there for one in left)
+            piece = self._in_a_drawer and any(one.there for one in left)
             good, as_before = self._hidden(text, left, names, str, "", piece)
             as_before.update(one for one in left if one.beside)
             # An error can hold it as it is in quotes, where a line break is a letter.

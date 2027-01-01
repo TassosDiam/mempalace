@@ -29,9 +29,16 @@ from typing import Optional
 
 from . import paths
 from .config import MAX_NAME_LENGTH, MempalaceConfig
+from .mcp_instructions import STAND_IN_RULE
 from .metadata_types import is_bookkeeping
 from .redact import SecretPatternsUnavailable, why_unavailable
-from .redact_gates import output_excerpt, output_unavailable, output_value
+from .redact_gates import (
+    output_excerpt,
+    output_unavailable,
+    output_value,
+    personal_enabled,
+    reveal_query,
+)
 from .search_util import (
     _distance_to_similarity,
     _first_or_empty,
@@ -920,7 +927,8 @@ class MemoryStack:
             return f"## MemPalace — {output_unavailable(why_unavailable(exc))}"
 
     def _wake_up(self, wing: str = None) -> str:
-        parts = []
+        # What the names in the rest of it are comes before them.
+        parts = [STAND_IN_RULE, ""] if personal_enabled() else []
 
         # L0 is the identity layer.
         parts.append(self.l0.render())
@@ -990,7 +998,7 @@ if __name__ == "__main__":
 
     from ._freed_memory import overwrite_freed_memory
     from .egress import install_guard
-    from .personal.terminal import hide_alone
+    from .personal.terminal import hide_alone, opened_alone
 
     install_guard()
     hide_alone()
@@ -1024,6 +1032,7 @@ if __name__ == "__main__":
         elif not arg.startswith("--"):
             positional.append(arg)
 
+    flags = opened_alone("layers", flags)
     palace_path = flags.get("palace")
     stack = MemoryStack(palace_path=palace_path)
 
@@ -1048,7 +1057,7 @@ if __name__ == "__main__":
             sys.exit(1)
         wing = flags.get("wing")
         room = flags.get("room")
-        text = stack.search(query, wing=wing, room=room)
+        text = stack.search(reveal_query(query), wing=wing, room=room)
         print(text)
 
     elif cmd == "status":

@@ -42,15 +42,20 @@ def _refuse_mismatched_resume(config, wing, recorded, current):
     """Stop a retry whose plan would differ from the interrupted apply's."""
     from ..rooms import pending_apply_path
 
-    print(f"  An interrupted apply for {wing} is pending, planned with different options.")
+    named = _shown_as("wing", wing)
+    print(f"  An interrupted apply for {named} is pending, planned with different options.")
     if recorded.get("room_set_sha256") != current.get("room_set_sha256"):
         print("  The room set has changed since that apply started.")
     else:
         rooms = recorded.get("from_rooms")
-        from_flag = " --from all" if rooms is None else f" --from {','.join(rooms)}"
+        from_flag = (
+            " --from all"
+            if rooms is None
+            else f" --from {','.join(_shown_as('room', room) for room in rooms)}"
+        )
         print(
             "  Finish it first with the same options:\n"
-            f"    mempalace rooms apply --wing {wing} --threshold {recorded.get('threshold')}"
+            f"    mempalace rooms apply --wing {named} --threshold {recorded.get('threshold')}"
             f"{from_flag} --yes"
         )
     print(
@@ -108,6 +113,7 @@ def cmd_rooms(args):
     )
     config = MempalaceConfig(palace_path=palace_path)
     wing = args.wing
+    named = _shown_as("wing", wing)  # so that it is found again in the command that is said
     from ..palace import get_collection
 
     if action == "propose":
@@ -115,10 +121,10 @@ def cmd_rooms(args):
         col = get_collection(palace_path, create=False, read_only=True)
         samples = sample_drawers(col, wing, n=args.sample, seed=args.seed)
         if not samples:
-            print(f"  No drawers in wing {wing!r} at {palace_path}.")
+            print(f"  No drawers in wing {named!r} at {palace_path}.")
             sys.exit(1)
         print(
-            f"  Sampled {len(samples)} drawers from {wing}; asking {provider.name}/{provider.model}..."
+            f"  Sampled {len(samples)} drawers from {named}; asking {provider.name}/{provider.model}..."
         )
         try:
             room_set = propose_rooms(
@@ -132,18 +138,18 @@ def cmd_rooms(args):
             print(f"  Proposal failed: {_error_text(exc)}")
             sys.exit(1)
         path = save_room_set(config, room_set)
-        print(f"\n  Proposed {len(room_set.rooms)} rooms for {wing}:")
+        print(f"\n  Proposed {len(room_set.rooms)} rooms for {named}:")
         for r in room_set.rooms:
             shown = _shown({"room": r.name, "description": r.description})
             exemplars = f"({len(r.exemplars):>2} exemplars)"
             print(f"    {shown['room']:<28} {exemplars} {shown['description']}")
-        print(f"\n  Saved to {path}. Edit it, then: mempalace rooms apply --wing {wing}")
+        print(f"\n  Saved to {path}. Edit it, then: mempalace rooms apply --wing {named}")
         return
 
     try:
         room_set = load_room_set(config, wing)
     except FileNotFoundError:
-        print(f"  No room set for {wing}. Run: mempalace rooms propose --wing {wing}")
+        print(f"  No room set for {named}. Run: mempalace rooms propose --wing {named}")
         sys.exit(1)
     except ValueError as exc:
         print(f"  Room set at {room_set_path(config, wing)} is invalid: {_error_text(exc)}")
@@ -173,7 +179,7 @@ def cmd_rooms(args):
         scope_label = "all rooms" if from_rooms is None else ", ".join(sorted(from_rooms))
         print(f"  Reclassifying drawers currently in: {scope_label}")
         print(
-            f"  {wing}: {s['total']} drawers; {s['changed']} would move, {s['kept']} stay, "
+            f"  {named}: {s['total']} drawers; {s['changed']} would move, {s['kept']} stay, "
             f"{s['below_threshold']} below threshold {threshold:.2f} (kept), "
             f"{s['no_embedding']} without embeddings (kept)."
         )

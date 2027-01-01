@@ -26,6 +26,7 @@ from .spans import HOME
 if TYPE_CHECKING:
     from .mask import Mask
 
+BETWEEN = "\n\n"  # two texts that were read together
 _LINE = "\n"  # the start and the end of a line, however many are empty
 _TOKEN = re.compile(rf"{_entries.STAND_IN.pattern}|\w+|\n\s*|[^\w\s]")
 # What follows a ``~`` in the path of a file, as far as it is compared.
@@ -99,20 +100,26 @@ class _Alike:
 
 
 class Before:
-    """``text`` is what is stored in a drawer, and ``shown`` what an agent that reads it sees."""
+    """``text`` is what is stored in a drawer, and ``shown`` what an agent that reads it sees. A model
+    can have read several at once, one below the other."""
 
-    def __init__(self, mask: "Mask", text: str):
+    def __init__(self, mask: "Mask", *texts: str):
         with _redact.reading():
             # A secret is not put back: it would be taken out again when it is stored.
-            self.text = redact_value({"content": text})["content"]
-        shown, at, length, hidden = [], 0, 0, {}
-        for hit in mask.found(self.text, names=False, piece=True):
-            stand_in = HOME if hit.name == HOME else f"[{hit.name}]"
-            shown += self.text[at : hit.start], stand_in
-            length += hit.start - at
-            hidden[length] = self.text[hit.start : hit.end]
-            at, length = hit.end, length + len(stand_in)
-        self.shown = "".join((*shown, self.text[at:]))
+            texts = tuple(redact_value({"content": text})["content"] for text in texts)
+        self.text = BETWEEN.join(texts)
+        shown, length, hidden = [], 0, {}
+        for text in texts:
+            at = 0
+            for hit in mask.found(text, names=False, piece=True):
+                stand_in = HOME if hit.name == HOME else f"[{hit.name}]"
+                shown += text[at : hit.start], stand_in
+                length += hit.start - at
+                hidden[length] = text[hit.start : hit.end]
+                at, length = hit.end, length + len(stand_in)
+            shown += text[at:], BETWEEN
+            length += len(text) - at + len(BETWEEN)
+        self.shown = "".join(shown[:-1])
         self._seen = _seen(self.shown)
         self.marks = [
             Mark(start, token, hidden.get(start, token)) for start, token, _, _ in self._seen

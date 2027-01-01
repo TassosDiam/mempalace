@@ -57,6 +57,7 @@ class Mask:
 
     def __init__(self, known: Known, opened: Optional[Opened] = None):
         self._known, self._opened = known, opened
+        self.marks = True  # behind the names that take one; for whoever gives a name to a tool
         self.hidden = 0
 
     @property
@@ -101,7 +102,7 @@ class Mask:
         seen = self._shown(name, hits, 0, len(name)) if hits else name
         if seen == name:
             return name
-        if kind == FILE:
+        if kind == FILE or not self.marks:
             return seen
         return _names.shown(self, name, seen, kind)
 

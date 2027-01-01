@@ -964,13 +964,14 @@ def check_output() -> None:
 
 
 @_fail_closed
-def output_value(value, personal: bool = True):
+def output_value(value, personal: bool = True, marks: bool = True):
     """Stored text on its way out, or what an answer is made of: the strings of ``value`` redacted
     as :func:`redact_value` does, and then the personal data in them; the same object when nothing
     changed. It needs no ``redaction.key`` (:func:`~mempalace.redact.reading`).
 
     ``personal`` is false for what another machine of the user reads, as a peer that is to find this
-    one by its address."""
+    one by its address. ``marks`` is false for a model, which gives no name of what it reads to a
+    tool (:mod:`mempalace.personal.names`)."""
     if not output_enabled():
         return value
     mask = _mask() if personal else None
@@ -982,6 +983,7 @@ def output_value(value, personal: bool = True):
     else:
         _count_hidden(value, out)
     if mask is not None:
+        mask.marks = marks
         out = mask.value(out)
         _count_personal(mask)
     return out
@@ -1054,6 +1056,31 @@ def without_names(text: str, length: Optional[int] = None, piece: bool = False) 
 
 
 @_fail_closed
+def model_answers(*read: str) -> Callable[..., Optional[str]]:
+    """What opens the answers of a model that was given ``read``, stored texts, with the names in them
+    hidden (:mod:`mempalace.personal.answers`). It takes what was said, and how many characters of it
+    are kept at most. What it gives is to be stored; None is for an answer that cannot be."""
+    mask = _mask()
+    if mask is None:
+        return lambda said, length=None: said[:length]
+    from .personal.answers import Answers
+
+    return _fail_closed(Answers(mask, read))
+
+
+@_fail_closed
+def called_by_stand_in(name: str, read: str) -> Optional[str]:
+    """The stand-in in ``read``, what a model was given, that it called something ``name`` by, with
+    its brackets or without them; ``None`` where there is none, or names are not hidden."""
+    if not personal_enabled():
+        return None
+    from .personal import answers, entries
+
+    known = entries.current().entries
+    return answers.called_by(name, [found[0] for found in entries.stand_ins(read, known)])
+
+
+@_fail_closed
 def names_as_shown(record: dict) -> dict:
     """``record``, names and ids under the keys of an answer, with the personal data in them hidden
     and nothing else. For a line that is given to an agent and not shown: it can give a stand-in
@@ -1105,19 +1132,21 @@ def output_tail(text: str, shown: int) -> str:
 
 @_fail_closed
 def reveal_arguments(
-    tool_name: str, arguments, holds: Dict[str, str], stored=None
+    tool_name: str, arguments, holds: Dict[str, str], stored=None, writes: Optional[bool] = None
 ) -> Tuple[Any, Optional[str]]:
     """The arguments of an MCP tool with the real words in the place of stand-ins, and why the call
     is not to be run, else ``None`` (:mod:`mempalace.personal.reveal`). ``holds`` is what the tool
     says of its arguments, and ``stored`` gives the names and ids of its palace
-    (:class:`mempalace.personal.stored.Stored`).
+    (:class:`mempalace.personal.stored.Stored`). ``writes`` is for what is no tool.
 
     Comes before :func:`redact_tool_arguments`, so that the detector reads what will be stored."""
     if not arguments or not personal_enabled():
         return arguments, None
     from .personal import reveal
 
-    way = reveal.Arguments(holds, writes=tool_name not in READ_TOOLS, stored=stored)
+    if writes is None:
+        writes = tool_name not in READ_TOOLS
+    way = reveal.Arguments(holds, writes=writes, stored=stored)
     try:
         opened = way.of(arguments)
     except reveal.NotOpened as exc:
@@ -1192,15 +1221,9 @@ def why_not_stored(value) -> Optional[str]:
     if found is None:
         return None
     return (
-        f"{found} stands for a value that is hidden from agents, and this version cannot put the "
-        "value back, so nothing was stored. Leave it out, or let the user write it"
+        f"{found} stands for a value that is hidden from agents, and nothing puts the value back "
+        "here, so nothing was stored. Leave it out, or let the user write it"
     )
-
-
-def why_call_refused(tool_name: str, arguments) -> Optional[str]:
-    """:func:`why_not_stored` for a caller that runs a tool without
-    :func:`reveal_arguments`. A tool that only reads takes a stand-in."""
-    return None if tool_name in READ_TOOLS else why_not_stored(arguments)
 
 
 # ── Store gate: collections ──────────────────────────────────────────────

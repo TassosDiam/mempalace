@@ -105,18 +105,25 @@ def _result(result, read, hidden):
     return {"content": blocks, **rest}
 
 
-def _with_kept(result, call):
-    """``result`` and what :class:`~mempalace.redact_gates.Call` says was taken as it is written, once,
-    where the tool took anything."""
-    if not call.kept or not isinstance(result, dict) or "content" not in result:
-        return result
-    said = _first_object(result)
-    if said.get("error") or said.get("success") is False:
-        return result
+def kept_as_text(said, call) -> dict:
+    """What :class:`~mempalace.redact_gates.Call` says was taken as it is written, for the answer
+    ``said`` of a tool that took it, once; empty where there is nothing to say."""
+    if not call.kept or said.get("error") or said.get("success") is False:
+        return {}
     kept, call.kept = list(call.kept), {}
     told = {KEPT_KEY: kept[:_KEPT_SHOWN], "hint": _KEPT_HINT}
     if len(kept) > _KEPT_SHOWN:
         told["more"] = len(kept) - _KEPT_SHOWN
+    return told
+
+
+def _with_kept(result, call):
+    """``result`` and the block of :func:`kept_as_text`."""
+    if not isinstance(result, dict) or "content" not in result:
+        return result
+    told = kept_as_text(_first_object(result), call)
+    if not told:
+        return result
     block = {"type": "text", "text": Clean(json.dumps(told))}
     return {**result, "content": [*result["content"], block]}
 

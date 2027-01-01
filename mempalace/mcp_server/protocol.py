@@ -920,8 +920,9 @@ def _text_of_drawer(drawer_id: str):
     return None if record is None else record["content"]
 
 
-def _stored_names():
-    """Where a name is looked for that an agent was shown with a part of it hidden."""
+def _stored_names(graph: str = None):
+    """Where a name is looked for that an agent was shown with a part of it hidden. ``graph`` is the
+    file of the facts where it is not the one of this server."""
     from ..palace import get_closets_collection
     from ..personal.stored import Stored
 
@@ -937,7 +938,7 @@ def _stored_names():
 
     return Stored(
         palace,
-        _resolve_kg_path(),
+        graph or _resolve_kg_path(),
         collections=None if _is_chroma_backend() else collections,
         config=_config,
         text=_text_of_drawer,
@@ -1173,7 +1174,7 @@ def _handle_request(request):
                 "protocolVersion": negotiated,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "mempalace", "version": __version__},
-                "instructions": MCP_SERVER_INSTRUCTIONS,
+                "instructions": with_stand_ins(MCP_SERVER_INSTRUCTIONS),
             },
         }
     if method == "ping":

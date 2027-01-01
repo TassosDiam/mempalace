@@ -42,8 +42,14 @@ from .fsio import atomic_write_json
 from .llm_client import parse_json_reply
 from .maintenance_paths import wing_artifact_path
 from .metadata_types import is_bookkeeping
-from .personal.names import parted
-from .redact_gates import output_excerpt, output_piece, output_value, why_not_stored
+from .redact_gates import (
+    called_by_stand_in,
+    model_answers,
+    output_excerpt,
+    output_piece,
+    output_value,
+    why_not_stored,
+)
 from .timeutil import utc_now_iso
 
 ROOM_SET_SCHEMA_VERSION = 1
@@ -166,7 +172,11 @@ def save_room_set(config: MempalaceConfig, room_set: RoomSet) -> str:
 def load_room_set(config: MempalaceConfig, wing: str) -> RoomSet:
     path = room_set_path(config, wing)
     with open(path, encoding="utf-8") as f:
-        return RoomSet.from_dict(json.load(f), normalize_names=False)
+        data = json.load(f)
+    refused = why_not_stored(data.get("rooms"))  # an agent that edits it writes what it was shown
+    if refused:
+        raise ValueError(refused)
+    return RoomSet.from_dict(data, normalize_names=False)
 
 
 # ── sampling ─────────────────────────────────────────────────────────────────
@@ -240,7 +250,7 @@ _PROPOSE_SYSTEM = (
 
 def _for_model(wing: str, value):
     """The wing's name and ``value`` as a prompt may hold them: with their secrets hidden."""
-    shown = output_value({"wing": wing, "value": value})
+    shown = output_value({"wing": wing, "value": value}, marks=False)
     return shown["wing"], shown["value"]
 
 
@@ -277,9 +287,9 @@ def _parse_room_json_assignments(text: str) -> tuple[list[dict], list[dict]]:
 
 _ASSIGN_SYSTEM = (
     "You file excerpts into the rooms of a memory palace wing. You are given the "
-    "closed list of rooms and numbered excerpts. Put EVERY excerpt into exactly one "
-    "room from the list; never invent a room. Return ONLY JSON: "
-    '{"assignments": [{"excerpt": 1, "room": "slug"}, ...]}.'
+    "closed, numbered list of rooms and numbered excerpts. Put EVERY excerpt into exactly "
+    "one room from the list, by its number; never invent a room. Return ONLY JSON: "
+    '{"assignments": [{"excerpt": 1, "room": 2}, ...]}.'
 )
 
 
@@ -287,8 +297,8 @@ def _assign_user_prompt(wing: str, room_set: RoomSet, samples: list[dict]) -> st
     rooms = [{"room": r.name, "description": r.description} for r in room_set.rooms]
     wing, (rooms, samples) = _for_model(wing, [rooms, samples])
     lines = [f"Wing: {wing}", "Rooms:"]
-    for r in rooms:
-        lines.append(f"  {r['room']}: {r['description']}")
+    for i, r in enumerate(rooms, 1):
+        lines.append(f"  {i}. {r['room']}: {r['description']}")
     lines.append(f"Excerpts ({len(samples)}):")
     for i, s in enumerate(samples, 1):
         lines.append(f"--- excerpt {i} ---")
@@ -297,16 +307,16 @@ def _assign_user_prompt(wing: str, room_set: RoomSet, samples: list[dict]) -> st
 
 
 def _record_exemplars(room_set: RoomSet, samples: list[dict], assignments: list[dict]) -> int:
-    """Attach sampled drawer ids to the rooms the LLM assigned them to."""
+    """Attach sampled drawer ids to the rooms the LLM assigned them to.
+
+    It names a room of its own, or gives the number of one on the list it was given: there two rooms
+    can look the same, with the names in them hidden.
+    """
     by_name = {r.name: r for r in room_set.rooms}
-    # The model was shown the name of an existing room with what is hidden in it.
+    by_number = {str(i): r for i, r in enumerate(room_set.rooms, 1)}
     by_slug: dict[str, list[RoomSpec]] = {}
     for r in room_set.rooms:
-        shown = output_value({"room": r.name})["room"]
-        by_name.setdefault(shown, r)
-        # It can also leave out the mark behind it.
-        for slug in {slugify_room(r.name), slugify_room(parted(shown)[0])}:
-            by_slug.setdefault(slug, []).append(r)
+        by_slug.setdefault(slugify_room(r.name), []).append(r)
     attached = 0
     for a in assignments:
         if not isinstance(a, dict):
@@ -316,7 +326,7 @@ def _record_exemplars(room_set: RoomSet, samples: list[dict], assignments: list[
         except (TypeError, ValueError):
             continue
         name = str(a.get("room") or "")
-        room = by_name.get(name)
+        room = by_name.get(name) or by_number.get(name.strip())
         if room is None:
             matches = by_slug.get(slugify_room(name), [])
             room = matches[0] if len(matches) == 1 else None
@@ -385,14 +395,21 @@ def propose_rooms(
     """
     if not samples:
         raise ValueError(f"no drawers to sample in wing {wing!r}")
-    response = provider.classify(
-        _PROPOSE_SYSTEM, _propose_user_prompt(wing, samples, max_rooms), json_mode=True, think=False
-    )
+    prompt = _propose_user_prompt(wing, samples, max_rooms)
+    response = provider.classify(_PROPOSE_SYSTEM, prompt, json_mode=True, think=False)
     raw_rooms, assignments = _parse_room_json(response.text)
-    refused = why_not_stored(raw_rooms)
-    if refused:
-        raise ValueError(f"the LLM named a room by what it was shown: {refused}")
+    raw_rooms = [room for room in raw_rooms if isinstance(room, dict)]
+    for name in (str(room.get("name") or "") for room in raw_rooms):
+        stand_in = called_by_stand_in(name, prompt)
+        refused = why_not_stored(stand_in or name)
+        if refused:
+            raise ValueError(f"the LLM named a room {name!r}, by what it was shown: {refused}")
     room_set = RoomSet.from_dict({"wing": wing, "rooms": raw_rooms[:max_rooms]})
+    # An excerpt goes to a room by what is said of it here, so that has the real names.
+    opened = model_answers()
+    for room in room_set.rooms:
+        room.description = opened(room.description) or ""
+        room.keywords = [word for word in map(opened, room.keywords) if word]
     if existing:
         snap_to_existing(room_set, existing)
     # The follow-up call runs unless the first answer labelled most of the

@@ -94,15 +94,18 @@ from mempalace.layers import (
     shown_names,
     shown_snippet,
 )
-from mempalace.output_filter import Clean, not_shown, numbers_only
+from mempalace.mcp_instructions import STAND_IN_RULE
+from mempalace.output_filter import Clean, kept_as_text, not_shown, numbers_only
 from mempalace.palace import MineAlreadyRunning, get_collection
 from mempalace.query_sanitizer import sanitize_query, sanitizer_report
 from mempalace.redact import SecretPatternsUnavailable, why_unavailable
 from mempalace.redact_gates import (
+    one_call,
     output_unavailable,
     output_value,
-    why_call_refused,
-    why_not_stored,
+    personal_enabled,
+    reveal_arguments,
+    reveal_query,
 )
 from mempalace.search_util import build_where_filter
 from mempalace.searcher import search_memories
@@ -634,6 +637,18 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
     },
 ]
 
+# What the arguments hold of each tool above whose arguments are not those of the tool of the same
+# name in ``mempalace.mcp_server``, in the words of ``holds`` there. It stays out of the schemas: those
+# go to the model.
+_HOLDS: Dict[str, Dict[str, str]] = {
+    "mempalace_search": {"query": "query", "name": "wing room", "plain": "n_results"},
+    "mempalace_kg_query": {"name": "entity", "plain": "since"},
+    "mempalace_kg_timeline": {"name": "entity"},
+    "mempalace_diary_write": {"text": "entry"},
+    "mempalace_diary_read": {"plain": "n"},
+    "mempalace_create_tunnel": {"name": "wing_a room_a wing_b room_b", "text": "description"},
+}
+
 
 # ---------------------------------------------------------------------------
 # Provider
@@ -884,9 +899,11 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
     def system_prompt_block(self) -> str:
         if self._cron_skipped or not self._initialized:
             return ""
-        if not self._identity and not self._wake_up_cache:
+        # The agent can also be shown a stand-in by a tool, or before a turn.
+        told = [STAND_IN_RULE] if personal_enabled() else []
+        if not self._identity and not self._wake_up_cache and not told:
             return ""
-        parts = ["# MemPalace context"]
+        parts = ["# MemPalace context", *told]
         try:
             if self._identity:
                 parts.append(output_value(self._identity))
@@ -901,22 +918,22 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
             return ""
         try:
             n = max(1, min(int(self._config.get("n_prefetch", 3)), 20))
-            result = search_memories(
-                query,
-                palace_path=self._palace_path,
-                wing=self._own_wings(),
-                n_results=n,
-            )
-            hits = result.get("results", []) if isinstance(result, dict) else []
-            if not hits:
-                return ""
             lines = []
-            for r in hits:
-                shown = output_value({key: r.get(key) or "" for key in ("wing", "room", "text")})
-                tag = f"[{shown['wing']}/{shown['room']}] " if shown["wing"] else ""
-                text = shown["text"].strip()
-                if text:
-                    lines.append(f"{tag}{text}")
+            with one_call():
+                result = search_memories(
+                    reveal_query(query),
+                    palace_path=self._palace_path,
+                    wing=self._own_wings(),
+                    n_results=n,
+                )
+                hits = result.get("results", []) if isinstance(result, dict) else []
+                for r in hits:
+                    shown = {key: r.get(key) or "" for key in ("wing", "room", "text")}
+                    shown = output_value(shown)
+                    tag = f"[{shown['wing']}/{shown['room']}] " if shown["wing"] else ""
+                    text = shown["text"].strip()
+                    if text:
+                        lines.append(f"{tag}{text}")
             if not lines:
                 return ""
             return fence_stored_memory("## MemPalace — relevant context", "\n\n".join(lines))
@@ -1033,10 +1050,16 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
             or self._why_not_stored()
         ):
             return
-        why = why_not_stored(content)
+        # The agent wrote it with a tool, so a stand-in in it is a name that it was shown.
+        with one_call() as call:
+            opened, why = self._opened("memory", {"content": content}, {"text": "content"})
         if why:
             logger.warning("MemPalace left out an entry of the memory tool: %s", why)
             return
+        if call.kept:
+            kept = ", ".join(call.kept)
+            logger.warning("MemPalace kept an entry of the memory tool as it is written: %s", kept)
+        content = opened["content"]
         try:
             self._worker_queue.put_nowait(
                 (
@@ -1075,9 +1098,15 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
     def handle_tool_call(self, tool_name: str, args: Dict[str, Any], **kwargs: Any) -> str:
         """The tool's answer as JSON, with the secrets of stored text hidden: every answer and
         every error leaves here."""
-        answer = self._run_tool(tool_name, args)
+        with one_call() as call:
+            return self._answer(tool_name, self._run_tool(tool_name, args), call)
+
+    def _answer(self, tool_name: str, answer: Any, call: Any) -> str:
         try:
-            return json.dumps(output_value(answer))
+            shown = output_value(answer)
+            if isinstance(shown, dict):
+                shown = {**kept_as_text(shown, call), **shown}
+            return json.dumps(shown)
         except SecretPatternsUnavailable as exc:
             if isinstance(answer, dict) and isinstance(answer.get("error"), Clean):
                 return json.dumps(answer)  # it was refused, and why
@@ -1089,6 +1118,30 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
             return json.dumps(numbers_only(answer, why))
         return json.dumps({"error": not_shown(answer, why)})
 
+    def _opened(
+        self, tool_name: str, args: Dict[str, Any], holds: Optional[Dict[str, str]] = None
+    ) -> tuple[Dict[str, Any], str]:
+        """``args`` with the names that their stand-ins stand for, and why the call is not to run,
+        or ""."""
+        holds = holds or _HOLDS.get(tool_name)
+        if not args or not personal_enabled():
+            return args, ""
+        if holds is None:
+            from mempalace.mcp_server import TOOLS
+
+            holds = TOOLS.get(tool_name, {}).get("holds", {})
+
+        def stored():
+            from mempalace.mcp_server import _stored_names
+
+            return _stored_names(self._kg_db_path())
+
+        try:
+            opened, why = reveal_arguments(tool_name, args, holds, stored)
+        except SecretPatternsUnavailable as exc:
+            return args, f"{why_unavailable(exc)}; the call was not run"
+        return opened, why or ""
+
     def _run_tool(self, tool_name: str, args: Dict[str, Any]) -> Any:
         if self._cron_skipped:
             return {"error": "MemPalace not active (cron context)."}
@@ -1097,10 +1150,9 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
         why = tool_name in MUTATING_TOOLS and self._why_not_stored()
         if why:
             return {"error": f"Not stored: {why}."}
-        why = why_call_refused(tool_name, args)
+        args, why = self._opened(tool_name, args or {})
         if why:
             return {"error": Clean(why)}
-        args = args or {}
         try:
             if tool_name == "mempalace_search":
                 return self._tool_search(
@@ -1510,7 +1562,7 @@ class MempalaceProvider(MemoryProvider):  # type: ignore[misc]
         n = max(1, min(int(n_results or 5), 50))
         sanitized = sanitize_query(query)
         data = search_memories(
-            sanitized["clean_query"],
+            reveal_query(sanitized["clean_query"]),
             palace_path=self._palace_path,
             wing=wing or "",
             room=room or "",

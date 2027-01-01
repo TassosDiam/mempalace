@@ -33,6 +33,7 @@ from typing import Iterable, Optional
 from .config import MempalaceConfig, normalize_wing_name, sanitize_name
 from .fsio import atomic_write_json, atomic_write_text
 from .maintenance_paths import wing_artifact_path
+from .redact_gates import why_not_stored
 from .timeutil import utc_now_iso
 
 SPLIT_SCHEMA_VERSION = 1
@@ -228,6 +229,9 @@ def load_split_plan(config: MempalaceConfig, wing: str) -> dict:
         target = entry.get("target") if isinstance(entry, dict) else None
         if not target:
             raise ValueError(f"project {key!r} has no target wing")
+        refused = why_not_stored(target)  # an agent that edits the file writes what it was shown
+        if refused:
+            raise ValueError(refused)
         entry["target"] = sanitize_name(str(target), "wing")
     return plan
 

@@ -147,22 +147,21 @@ def _parse_response(text: str, expected_names: list[str]) -> dict[str, tuple[str
         lbl = label.strip().upper()
         if lbl not in VALID_LABELS:
             lbl = "AMBIGUOUS"
-        name_to_label[canonical] = (lbl, _redacted_reason(reason.strip())[:120])
+        name_to_label[canonical] = (lbl, _kept_reason(reason.strip()))
     return name_to_label
 
 
-def _redacted_reason(reason: str) -> str:
-    """A model's reason as it may be printed and kept: a model can repeat a secret it read.
+def _kept_reason(reason: str) -> str:
+    """A model's reason as it may be kept: a model can repeat a secret it read.
 
-    Redacted before it is cut, and dropped when the detector cannot run or it
-    is about a hidden name.
+    Redacted and its hidden names put back before it is cut, and dropped when
+    the detector cannot run or a name cannot be put back.
     """
     from mempalace import redact_gates
     from mempalace.redact import SecretPatternsUnavailable
 
     try:
-        reason = redact_gates.redact_text(reason)
-        return "" if redact_gates.stand_in_in(reason) else reason
+        return redact_gates.model_answers()(redact_gates.redact_text(reason), 120) or ""
     except SecretPatternsUnavailable:
         return ""
 

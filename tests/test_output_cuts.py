@@ -150,8 +150,7 @@ CUTS = {
     "closet_llm.py": {
         _NAME: ["os.path.basename(source)[:30]"],
         _SHOWN: ["shown['source_file'][:100]"],
-        _LIST: ["sources[:sample]"],
-        _MODEL: ["summary[:200]"],
+        _LIST: ["data['content'][:sent + 1]", "sources[:sample]"],
     },
     "config.py": {
         _NAME: ["header[:16]", "shown[:40]", "slug[:120]"],
@@ -294,6 +293,9 @@ CUTS = {
             "wings[i + 1:]",
         ],
     },
+    "personal/answers.py": {
+        "a model wrote it, and no name in it is cut": ["out[:length]"],
+    },
     "personal/edit.py": {
         _BYTES: ["forms[:place - 1]", "forms[place:]"],
     },
@@ -312,6 +314,7 @@ CUTS = {
     "redact_gates.py": {
         "these are the functions that cut after they have read": [
             "command[:shown]",
+            "said[:length]",
             "text[-shown:]",
             "text[:end]",
             "text[:length]",

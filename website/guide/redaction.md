@@ -60,7 +60,9 @@ The number tells the entries apart, and the digit after the dot says which form 
 
 - **An agent can use a stand-in as the name.** In a question, in the name of a wing or an agent, and in a text to store, MemPalace puts the real words back. What is stored holds the name, and the answer shows the stand-in again.
 - **Some stay as they are written.** In `x[PERSON_1]y` the name would be shown, so the stand-in is stored, and the answer lists it under `kept_as_text`. Where that would change what a call means, as in an id or in a new text for a drawer that exists, the call is refused and the message says why.
-- **Names come back only from your own list.** What a hook stores from a conversation stays word for word. The commands that store what you type and the Hermes plugin refuse a text with a stand-in in it.
+- **The same holds in the terminal and in Hermes.** `mempalace search "where is [PERSON_1]" --wing "[PERSON_1]"` looks for the name, and `mempalace logstream append` stores it. A folder of yours that is really called `[PERSON_1]` stays that folder.
+- **A model that helps with your palace reads stand-ins too.** What it says of them is kept with the real words: in a closet, in the plan of `mempalace kg normalize`, and in what `mempalace rooms propose` says of a room. A room that it names after a stand-in is refused.
+- **Names come back only from your own list.** What a hook stores from a conversation stays word for word.
 - **A patch is refused too** when names in it are hidden, since it would not apply. `mempalace artifact get ID --out FILE` writes it to a file as it was stored.
 - **Another machine of yours gets the real words** when it asks for the agent logstream.
 - **Without the list nothing is shown.** When `personal.json` is missing, damaged or has fewer entries than the palace was used with, no stored text is shown and the message says what to do. Your sessions are still stored.

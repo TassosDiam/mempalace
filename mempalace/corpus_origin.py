@@ -338,7 +338,7 @@ def detect_origin_llm(samples: list[str], provider) -> CorpusOriginResult:
     on any LLM error or malformed response — never raises.
     """
     # Build the user prompt: concise excerpts, capped so we stay cheap
-    from .redact_gates import stand_in_in, without_names
+    from .redact_gates import model_answers, without_names
 
     max_excerpt_chars = 800
     excerpts = "\n\n---\n\n".join(
@@ -370,9 +370,12 @@ def detect_origin_llm(samples: list[str], provider) -> CorpusOriginResult:
             evidence=["LLM response was not valid JSON (fallback to default stance)"],
         )
 
-    # What it says of a hidden name is not kept: nothing here turns a stand-in back.
+    # It read stand-ins for the hidden names. What it says of one that cannot be put back is not kept.
+    opened = model_answers(*samples[:20])
+
     def kept(said):
-        return [item for item in said or [] if stand_in_in(item) is None]
+        items = [opened(item) for item in said or [] if isinstance(item, str)]
+        return [item for item in items if item is not None]
 
     # Pull fields defensively. If the LLM leaked the user_name into
     # agent_persona_names despite the prompt telling it not to, filter it out.
