@@ -28,6 +28,7 @@ Commands:
     mempalace audit                       Score how well organized the palace is
     mempalace privacy check               Count what redaction would do to your transcripts
     mempalace privacy scan                Count the secrets a palace already holds
+    mempalace personal init               Start your list of names to hide
 
 Examples:
     mempalace init ~/projects/my_app
@@ -92,6 +93,7 @@ _FRAGMENTS = (
     "cmd_query.py",
     "cmd_audit.py",
     "cmd_privacy.py",
+    "cmd_personal.py",
     "cmd_rooms.py",
     "cmd_wings.py",
     "cmd_kg.py",

@@ -167,7 +167,7 @@ mempal_config_dir() {
         *) xdg="$HOME/.config/mempalace" ;;
     esac
     if [ -f "$legacy/palace/chroma.sqlite3" ] && ! mempal_holds_settings "$xdg" \
-        && [ ! -f "$xdg/redaction.key" ]; then
+        && [ ! -f "$xdg/redaction.key" ] && [ ! -f "$xdg/personal.json" ]; then
         printf '%s\n' "$legacy"
         return
     fi

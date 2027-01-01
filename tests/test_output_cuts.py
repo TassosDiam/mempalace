@@ -98,7 +98,10 @@ NOT_SHOWN = {
     "palace/": "the same",
     "privacy_check/": "a report of counts, whose tests look for every value it has read",
     **dict.fromkeys(
-        ("capture.py", "privacy.py", "redact.py", "query_parser.py", "query_sanitizer.py"),
+        (
+            *("capture.py", "privacy.py", "redact.py", "query_parser.py", "query_sanitizer.py"),
+            *("personal/listed.py", "personal/reading.py", "personal/spans.py"),
+        ),
         "they look for what is to be hidden, or for what is asked",
     ),
     **dict.fromkeys(
@@ -284,6 +287,9 @@ CUTS = {
             "wings[i + 1:]",
             "wings[i + 1:]",
         ],
+    },
+    "personal/edit.py": {
+        _BYTES: ["forms[:place - 1]", "forms[place:]"],
     },
     "redact_gates.py": {
         "these are the functions that cut after they have read": [

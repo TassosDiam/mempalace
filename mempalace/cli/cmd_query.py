@@ -285,6 +285,12 @@ def cmd_status(args):
     for redaction in (off_notice() or problem_notice(), output_off_notice()):
         if redaction:
             print(f"\n  Note: {redaction}")
+    from ..personal import status as personal_status
+
+    listed, note = personal_status.line(palace_path), personal_status.note(palace_path)
+    for text in (listed, note and f"Note: {note}"):
+        if text:
+            print(f"\n  {text}")
     if os.path.isdir(palace_path):
         from ..logsync import kept_back_line, refusals_line
         from ..privacy_check import last_scan

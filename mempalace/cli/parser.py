@@ -867,6 +867,47 @@ def _run_command():
         help="Processes to read with (default: half the cores)",
     )
     p_privacy_scan.add_argument("--json", action="store_true", help="Print the report as JSON")
+    p_personal = sub.add_parser(
+        "personal", help="Your list of names, accounts and machines to hide from agents"
+    )
+    personal_sub = p_personal.add_subparsers(dest="personal_action")
+    p_personal_init = personal_sub.add_parser(
+        "init", help="Suggest what this machine knows about you, and ask for each"
+    )
+    p_personal_init.add_argument(
+        "--ssh", action="store_true", help="Also suggest the addresses in ~/.ssh/config"
+    )
+    p_personal_init.add_argument(
+        "--tailscale",
+        action="store_true",
+        help="Also suggest the names of your machines, as `tailscale status` gives them",
+    )
+    p_personal_add = personal_sub.add_parser(
+        "add",
+        help="Add a name; without one it is asked for, so that your shell does not keep it",
+        description="Add a form that a person or a thing is written in. Case, accents and the "
+        'endings of Greek names do not count; with "=" before it a form is found only as it is '
+        "spelled, for a name that is also a word. Another spelling, such as a nickname or Latin "
+        "letters for a Greek name, is a form of its own.",
+    )
+    p_personal_add.add_argument(
+        "entry",
+        metavar="KIND|ENTRY",
+        help="A kind for a new entry (person, account, user, host, client, or a word of your "
+        "own), or an entry such as PERSON_1 for another form of it. An account stays visible in "
+        "owner/repository",
+    )
+    p_personal_add.add_argument("forms", nargs="*", metavar="FORM", help="How it is written")
+    p_personal_remove = personal_sub.add_parser(
+        "remove", help="Empty an entry (PERSON_1) or take out one form (PERSON_1.2)"
+    )
+    p_personal_remove.add_argument("entry", metavar="ENTRY")
+    p_personal_list = personal_sub.add_parser(
+        "list", help="Show the entries and how many forms each has"
+    )
+    p_personal_list.add_argument(
+        "--show", action="store_true", help="Also show what they stand for, in your own terminal"
+    )
     p_rooms = sub.add_parser(
         "rooms", help="Propose a closed room set for a wing with an LLM, then assign drawers to it"
     )
@@ -1403,6 +1444,7 @@ def _run_command():
         "hallways": cmd_hallways,
         "audit": cmd_audit,
         "privacy": cmd_privacy,
+        "personal": cmd_personal,
         "rooms": cmd_rooms,
         "wings": cmd_wings,
         "kg": cmd_kg,

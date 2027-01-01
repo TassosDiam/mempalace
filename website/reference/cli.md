@@ -157,7 +157,7 @@ mempalace compress --config entities.json
 
 ## `mempalace status`
 
-Show what's been filed — drawer count, wing/room breakdown. It also says which [`convo.capture`](/guide/mining#what-is-stored) applies and, for each folder in [`exclude_projects`](/guide/mining#projects-that-are-never-stored), how many files of sessions on this machine it keeps out. That count reads all of them, so with a list the command takes a few seconds more. One line says when [`mempalace privacy scan`](#mempalace-privacy-scan) last ran on this palace, by which rules, and what it found. Another says whether this process overwrites the memory it frees. ChromaDB saves the unused part of an index file as it found it in memory, and without that it can hold text of another palace that the same process had open. It works on Linux with glibc's allocator, in every MemPalace command and server; an application that loads MemPalace as a library keeps its own setting. The part `Network` lists [each connection to another machine](/guide/network#seeing-what-connects), what goes there and which setting names it, and names other copies of MemPalace on this machine. It looks up no name.
+Show what's been filed — drawer count, wing/room breakdown. It also says which [`convo.capture`](/guide/mining#what-is-stored) applies and, for each folder in [`exclude_projects`](/guide/mining#projects-that-are-never-stored), how many files of sessions on this machine it keeps out. That count reads all of them, so with a list the command takes a few seconds more. One line says when [`mempalace privacy scan`](#mempalace-privacy-scan) last ran on this palace, by which rules, and what it found. Another says whether this process overwrites the memory it frees. ChromaDB saves the unused part of an index file as it found it in memory, and without that it can hold text of another palace that the same process had open. It works on Linux with glibc's allocator, in every MemPalace command and server; an application that loads MemPalace as a library keeps its own setting. The part `Network` lists [each connection to another machine](/guide/network#seeing-what-connects), what goes there and which setting names it, and names other copies of MemPalace on this machine. It looks up no name. A line says how many entries your [personal list](#mempalace-personal) has and whether `redact_personal` is on, and a note says when the list is damaged or shorter than the one this palace was used with.
 
 ```bash
 mempalace status
@@ -235,6 +235,43 @@ Change the secret itself first, where it is used. Then take it out of the file i
 5. Run the scan of step 1 again.
 
 The knowledge graph, the events and the write log have no delete, so the scan goes on to show a value there.
+
+## `mempalace personal`
+
+Keep a list of the names you want hidden from agents: people, clients, accounts, servers. **This version keeps the list and does not hide them yet.**
+
+```bash
+mempalace personal init                  # suggest what this machine knows about you
+mempalace personal add person            # a new entry; asks for the name
+mempalace personal add PERSON_1          # another form of the same person
+mempalace personal list                  # the entries and how many forms each has
+mempalace personal list --show           # also the names, in your own terminal
+mempalace personal remove PERSON_1.2     # take out one form, or a whole entry with PERSON_1
+```
+
+The list is `personal.json`, beside `config.json`, and only you can read it. Keep a copy of it with your backups.
+
+| Command | Description |
+|---------|-------------|
+| `init` | Suggest your name, accounts and machine, and the people you named to MemPalace, and ask for each. It connects to nothing |
+| `init --ssh` | Also suggest the addresses in `~/.ssh/config` |
+| `init --tailscale` | Also suggest the names of your machines, as `tailscale status` gives them |
+| `add KIND` | Make an entry. The kind is a word such as `person`, `account`, `user`, `host` or `client` |
+| `add ENTRY` | Add a form to an entry |
+| `remove ENTRY` | Empty an entry, or take out one form. Its number is not given to another |
+| `list` | Show the entries. `--show` also prints what they stand for |
+
+A name after `add KIND` or `add ENTRY` is taken too, but then your shell keeps it in its history.
+
+How a form is found in a text:
+
+- Case and accents do not count, and a blank in the form is also `_`, `-` or `.`.
+- A Greek name is found in its other cases too.
+- A form with `=` before it is found only as it is spelled, for a name that is also a word: `"=zoe"`.
+- Anything else is a form of its own, such as a nickname or the name in Latin letters.
+- An `account` stays visible in `owner/repository`, where an agent needs it.
+
+`init` and `list --show` print names, so they do not run for an agent. The other commands never repeat a name.
 
 ## `mempalace export`
 

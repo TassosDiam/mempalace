@@ -113,7 +113,7 @@ _HOME_FOLDERS = {
     "watch": "mining state",
     "wal": "write log",
 }
-_HOME_DESIGN = ("config.json", paths.REDACTION_KEY_FILENAME)
+_HOME_DESIGN = ("config.json", paths.REDACTION_KEY_FILENAME, paths.PERSONAL_LIST_FILENAME)
 _HOME_LOCKS = ("locks", "*.lock")
 _BY_PALACE = ("daemon", "server")  # folders with one for each palace, named by its key
 _PALACE_KEY = re.compile(r"[0-9a-f]{24}")

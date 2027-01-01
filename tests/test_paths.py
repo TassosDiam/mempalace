@@ -105,7 +105,7 @@ def _touch(directory, *names):
 
 
 STORE = "palace/chroma.sqlite3"
-XDG_SETTINGS = ("config.json", "people_map.json", "redaction.key")
+XDG_SETTINGS = ("config.json", "people_map.json", "redaction.key", "personal.json")
 
 
 @pytest.mark.parametrize("name", XDG_SETTINGS)

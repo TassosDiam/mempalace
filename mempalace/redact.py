@@ -1353,12 +1353,12 @@ class _Settings(NamedTuple):
     shapes_anywhere: bool = False
 
 
-def config_switch(config: Dict[str, Any], key: str) -> bool:
+def config_switch(config: Dict[str, Any], key: str, default: bool = True) -> bool:
     """A protective switch in ``config.json``: on unless it holds the JSON value ``false``.
 
     The words the environment accepts do not count here: ``"off"``, ``0`` or ``"false"``
     leave it on, with one warning, so only a deliberate ``false`` turns redaction off.
-    A missing key or ``null`` is the default, on, without a warning."""
+    A missing key or ``null`` is the default, without a warning."""
     value = config.get(key)
     if isinstance(value, bool):
         return value
@@ -1368,9 +1368,13 @@ def config_switch(config: Dict[str, Any], key: str) -> bool:
         shown = repr(value)
         if first_time("config_switch", key, shown):
             logger.warning(
-                "%s in config.json is %s, not true or false; it stays on", key, shown[:40]
+                "%s in config.json is %s, not true or false; it %s on",
+                key,
+                shown[:40],
+                "stays" if default else "counts as",
             )
-    return True
+        return True
+    return default
 
 
 def _string_list(config: Dict[str, Any], key: str) -> Tuple[str, ...]:

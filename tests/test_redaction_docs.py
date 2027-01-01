@@ -35,7 +35,9 @@ def _settings() -> set:
         for name in ("redact.py", "redact_gates.py", "config.py")
     )
     return set(
-        re.findall(r'"((?:redact_(?:secrets|output|private_spans)|secret_[a-z_]+))"', source)
+        re.findall(
+            r'"((?:redact_(?:secrets|output|private_spans|personal)|secret_[a-z_]+))"', source
+        )
     )
 
 

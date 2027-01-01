@@ -69,6 +69,7 @@ They go in [`config.json`](/guide/configuration#global-config):
 | `redact_secrets` | `true` | Replace secrets before text is stored |
 | `redact_output` | `true` | Hide secrets in stored text when it is shown |
 | `redact_private_spans` | `true` | Replace `<private>` text before it is stored |
+| `redact_personal` | `false` | Hide the names in your [personal list](/reference/cli#mempalace-personal) when stored text is shown. This version only reads the setting and hides none of them yet |
 | `secret_patterns` | `[]` | Your own patterns, as Python regular expressions. Write the form of a secret, never a secret. Keep to a prefix and a set of characters, without numbered group references. Write a flag as `(?i:…)` |
 | `secret_rules_off` | `[]` | Rules to turn off, by the names [below](#rules) |
 | `secret_shapes` | `"hinted"` | `"hinted"` takes a long random run only near a word such as `key` or `token`. `"all"` takes every one, also digests and names in code |
@@ -78,13 +79,14 @@ They go in [`config.json`](/guide/configuration#global-config):
 
 A change counts from the next text on, also in a server that is running. What is already stored stays as it is.
 
-Three variables win over the file. They take `0`, `false`, `no` or `off`:
+Four variables win over the file. They take `0`, `false`, `no` or `off`, and `1`, `true`, `yes` or `on`:
 
 | Variable | Setting |
 |----------|---------|
 | `MEMPALACE_REDACT_SECRETS` | `redact_secrets` |
 | `MEMPALACE_REDACT_OUTPUT` | `redact_output` |
 | `MEMPALACE_REDACT_PRIVATE_SPANS` | `redact_private_spans` |
+| `MEMPALACE_REDACT_PERSONAL` | `redact_personal` |
 
 To see one stored text as it is, turn the output filter off for one command, in your own terminal:
 
@@ -122,7 +124,7 @@ Your machine takes secrets out before it sends text to a hub, and hides them in 
 
 - **A password alone.** `kettle9orchard` in a sentence looks like any other word. It goes only beside a name such as `password`, in a URL, in a login such as `curl -u`, or between `<private>` tags.
 - **A number in a data field.** `{"pin": 4821}` stays, `{"pin": "4821"}` does not.
-- **Personal data.** Names, e-mail addresses, phone numbers and card numbers stay. Where stored text can go is a setting of its own, see [Network Access](/guide/network).
+- **Personal data.** Names, e-mail addresses, phone numbers and card numbers stay, also those in your [personal list](/reference/cli#mempalace-personal): this version does not hide them yet. Where stored text can go is a setting of its own, see [Network Access](/guide/network).
 - **What the assistant already read.** The output of a tool went to the provider of your model during the session. MemPalace changes only what it stores and shows.
 - **Long secrets that are already stored.** A key longer than one drawer, stored before redaction, can still be shown in parts. `mempalace privacy scan` finds those.
 - **Logs of errors.** `hook.log` and the other logs of hooks and servers get no stored text, but an error can quote what caused it. When a Cursor or Antigravity hook cannot parse its input, it keeps the first 4,096 bytes as they came, in `cursor_last_input.log` or `antigravity_last_input.log` under `~/.mempalace/hook_state`. Only you can read those files.

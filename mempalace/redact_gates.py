@@ -79,14 +79,15 @@ from .version import __version__
 
 
 class _Switch:
-    """A setting that is on unless the variable or ``config.json`` turns it off.
+    """A setting that is on unless the variable or ``config.json`` turns it off; with ``default``
+    false, one that is off until either turns it on.
 
-    The variable takes the usual flag words; one it does not know leaves the setting on, with
+    The variable takes the usual flag words; with one it does not know the setting is on, with
     the warning every flag gives, and the config is not read. The config takes only a JSON
     boolean (:func:`~mempalace.redact.config_switch`)."""
 
-    def __init__(self, variable: str, key: str):
-        self.variable, self.key = variable, key
+    def __init__(self, variable: str, key: str, default: bool = True):
+        self.variable, self.key, self.default = variable, key, default
         self._lock = threading.Lock()
         self._cached: Tuple[Any, bool] = (None, True)
 
@@ -104,14 +105,16 @@ class _Switch:
         if cached != signature:
             from .config import MempalaceConfig
 
-            on = _redact.config_switch(MempalaceConfig()._file_config, self.key)
+            on = _redact.config_switch(MempalaceConfig()._file_config, self.key, self.default)
             with self._lock:
                 self._cached = signature, on
-        return on, "" if on else f"{self.key} is false in config.json"
+        why = f"{self.key} is {'false' if self.default else 'not true'} in config.json"
+        return on, "" if on else why
 
 
 _SECRETS = _Switch("MEMPALACE_REDACT_SECRETS", "redact_secrets")
 _OUTPUT = _Switch("MEMPALACE_REDACT_OUTPUT", "redact_output")
+_PERSONAL = _Switch("MEMPALACE_REDACT_PERSONAL", "redact_personal", default=False)
 
 
 def enabled() -> bool:
@@ -123,6 +126,13 @@ def enabled() -> bool:
 def output_enabled() -> bool:
     """Whether stored text is redacted when it is shown."""
     return _OUTPUT.read()[0]
+
+
+def personal_enabled() -> bool:
+    """Whether the names in the personal list are to be hidden in what is shown
+    (:mod:`mempalace.personal`). No gate asks this yet. With the output filter off, stored text is
+    shown as it is, names too."""
+    return output_enabled() and _PERSONAL.read()[0]
 
 
 def off_notice() -> Optional[str]:

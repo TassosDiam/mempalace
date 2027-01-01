@@ -34,9 +34,10 @@ the palace in that folder, instead of yours.
 | `convo.keep_tool_output` | `[]` | Tools whose output is stored with `messages` too, such as `["Agent"]`. |
 | `exclude_projects` | `[]` | Folders of the projects nothing is stored of, see [Projects That Are Never Stored](/guide/mining#projects-that-are-never-stored). |
 | `search_scope` | `project` | Where a session looks when it names no wing: `project`, the wings of the project it is in, or `all`, see [Where a Search Looks](/guide/searching#where-a-search-looks). |
-| `redact_secrets` | `true` | Replace secrets with a placeholder before text is stored. This row and the next seven are described in [Secret Redaction](/guide/redaction#settings). |
+| `redact_secrets` | `true` | Replace secrets with a placeholder before text is stored. This row and the next eight are described in [Secret Redaction](/guide/redaction#settings). |
 | `redact_output` | `true` | Hide secrets in stored text when it is shown. |
 | `redact_private_spans` | `true` | Replace what is between `<private>` and `</private>` before it is stored. |
+| `redact_personal` | `false` | Hide the names in your [personal list](/reference/cli#mempalace-personal) when stored text is shown. It hides none of them yet. |
 | `secret_patterns` | `[]` | Your own patterns of secrets, as regular expressions. |
 | `secret_rules_off` | `[]` | Rules to turn off, by name. |
 | `secret_shapes` | `"hinted"` | Whether long random runs go only near a word such as `key`, or everywhere (`"all"`). |
@@ -388,6 +389,7 @@ python -m mempalace.mcp_server --palace /custom/palace
 | `MEMPALACE_REDACT_SECRETS` | Override `redact_secrets` (`0` stores secrets as they are), see [Secret Redaction](/guide/redaction#settings) |
 | `MEMPALACE_REDACT_OUTPUT` | Override `redact_output` (`0` shows stored text as it is) |
 | `MEMPALACE_REDACT_PRIVATE_SPANS` | Override `redact_private_spans` |
+| `MEMPALACE_REDACT_PERSONAL` | Override `redact_personal` |
 | `MEMPALACE_EGRESS_POLICY` | Makes `egress_policy` stricter for one shell or service, never looser, see [Network Access](/guide/network#the-levels) |
 | `MEMPALACE_MINE_ALLOWED_ROOTS` | Override `mine_allowed_roots`: absolute paths separated by `:` (`;` on Windows) |
 | `MEMPALACE_MAX_BACKUPS` | Override `max_backups` retention count (`0` disables pruning) |
