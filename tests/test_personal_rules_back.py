@@ -5,10 +5,11 @@ showed it knows what it stands for."""
 import contextlib
 import io
 import json
+import re
 import sys
 
 import pytest
-from _old_palace import BY_FORM, _call, hidden_names, names_in, settings  # noqa: F401
+from _old_palace import BY_FORM, WITH_A_WORD, _call, hidden_names, names_in, settings  # noqa: F401
 from test_personal_answers import palace  # noqa: F401
 
 from mempalace import hub_client, mcp_server, redact_gates
@@ -16,7 +17,7 @@ from mempalace.mcp_server import StandInRefused, validate_tool_arguments
 from mempalace.personal import entries, given, mask, rules
 
 WHERE = {"wing": "shop", "room": "general"}
-VALUES = {kind: value for kind, (value, _) in BY_FORM.items()}
+VALUES = {kind: value for kind, (value, _) in {**BY_FORM, **WITH_A_WORD}.items()}
 MAIL, IP = VALUES["EMAIL"], VALUES["IP"]
 NOBODY = "[EMAIL_00000000]"
 
@@ -71,11 +72,12 @@ def test_a_text_is_stored_with_the_value_that_was_shown(monkeypatch, kind):
 
 @pytest.mark.parametrize("kind", VALUES)
 def test_an_entity_is_the_one_it_stands_for(monkeypatch, kind):
+    """What is known with a word keeps it in the name of an entity too."""
     name = mask.current().text(VALUES[kind])
     fact = {"subject": name, "predicate": "belongs_to", "object": "the inn"}
     assert "error" not in _said(_call("mempalace_kg_add", fact))
     assert VALUES[kind] in _raw(monkeypatch, "mempalace_kg_query", {"entity": VALUES[kind]})
-    for asked in (name, name.strip("[]")):
+    for asked in (name, re.sub(r"[\[\]]", "", name)):
         answer = _call("mempalace_kg_query", {"entity": asked})
         assert "the inn" in json.dumps(answer) and names_in(answer) == []
 

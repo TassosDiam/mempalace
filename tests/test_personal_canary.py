@@ -9,6 +9,7 @@ import pytest
 from _old_palace import (  # noqa: F401
     BY_FORM,
     LISTED,
+    WITH_A_WORD,
     _call,
     hidden_names,
     names_in,
@@ -83,6 +84,7 @@ def _stand_ins():
     """Those of the list, and the ones that were shown for what no list has."""
     shown = mask.current()
     given = [shown.text(value) for value, _ in BY_FORM.values()]
+    given += [shown.text(value).split()[-1] for value, _ in WITH_A_WORD.values()]
     assert all(one.startswith("[") and one.endswith("]") for one in given)
     return [one for pair in itertools.zip_longest(given, STAND_INS) for one in pair if one]
 

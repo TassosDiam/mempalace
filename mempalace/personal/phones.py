@@ -1,8 +1,9 @@
 """A phone number that is written with its country code, of any country: ``+49 30 901820``.
 
 Without the code each country has its own form, and a row of digits that looks so is most often
-something else. So that is looked for only in a name, where a tool can have taken the "+" away, and
-for the countries in ``_FORMS``.
+something else. So that needs a word beside it (:mod:`mempalace.personal.countries`). What has the
+code and no "+" is looked for in a name, where a tool can have taken it away, and for the countries
+in ``_FORMS``.
 
 As in :mod:`mempalace.personal.contact`, each function gives where in a text they stand, and ``names``
 says that the tools can have written it.
@@ -84,7 +85,7 @@ def phones(text: str, names: bool) -> Places:
             yield start, end
     for form in _FORMS.values() if names else ():
         for m in form.finditer(text):
-            if not _is_made_up(re.sub(r"[^0-9]", "", m.group())):
+            if not is_made_up(re.sub(r"[^0-9]", "", m.group())):
                 yield m.span()
 
 
@@ -111,7 +112,7 @@ def _ends(text: str, start: int, zeros: bool) -> Iterator[int]:
         digits = _digits(written)
         if len(digits) not in _USUAL[m[1]] or len(m[1]) + len(digits) < _LEAST:
             continue
-        if _is_a_decimal(written) or _is_made_up(digits) or _is_an_example(m[1], digits):
+        if is_a_decimal(written) or is_made_up(digits) or _is_an_example(m[1], digits):
             continue
         if not (zeros and _NO_END.match(text, end)):
             yield end
@@ -123,12 +124,12 @@ def _digits(written: str) -> str:
     return "".join(filter(str.isdigit, written))
 
 
-def _is_a_decimal(written: str) -> bool:
+def is_a_decimal(written: str) -> bool:
     """Whether one "." is all that is between the digits: "+49.1234567", "+12.3456789"."""
     return "." in written and written.replace(".", "", 1).isdigit()
 
 
-def _is_made_up(digits: str) -> bool:
+def is_made_up(digits: str) -> bool:
     """Digits that stand for any number: the same one or two again and again, or counting up or down."""
     last = digits[-8:]
     if last[2:] == last[:-2] or len(set(last[-7:])) == 1:
@@ -168,7 +169,7 @@ def cut_phones(text: str) -> Places:
         m = _ENDS.match(text, start)
         if m is None or _NO_BEGINNING.search(text, max(0, start - 2), start):
             continue
-        if len(_digits(m[2])) < max(_USUAL[m[1]]) and not _is_a_decimal(m[2]):
+        if len(_digits(m[2])) < max(_USUAL[m[1]]) and not is_a_decimal(m[2]):
             yield start, len(text)
             break
     for form in _FORMS.values():

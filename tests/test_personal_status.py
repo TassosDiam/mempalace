@@ -214,12 +214,19 @@ def test_the_status_says_what_is_wrong_with_the_list(palace, capsys, cfg, monkey
     assert "Kostas" not in said and str(tmp_path) not in said
 
 
+WORDED = "afm, amka, idcard, passport, plate, birth, place"
+
+
 def test_the_status_says_what_is_hidden_without_a_list(palace, capsys, cfg):
     said = _status(palace, capsys)
-    assert "  Hidden by their form, in no list: email, ip, mac, phone, iban, card\n" in said
+    assert (
+        f"  Hidden by their form, in no list: email, ip, mac, phone, iban, card, {WORDED}\n" in said
+    )
     (cfg / "config.json").write_text('{"personal_rules_off": ["mac", "ip"]}')
     said = _status(palace, capsys)
-    assert "in no list: email, phone, iban, card; personal_rules_off turns off ip, mac\n" in said
+    assert f"card, {WORDED}; personal_rules_off turns off ip, mac\n" in said
+    (cfg / "config.json").write_text('{"personal_countries": []}')
+    assert "email, ip, mac, phone, iban, card, birth, place\n" in _status(palace, capsys)
 
 
 def test_the_status_says_nothing_of_it_with_the_switch_off(monkeypatch):
@@ -231,7 +238,9 @@ def test_the_status_says_what_is_wrong_with_the_setting(palace, capsys, cfg):
     (cfg / "config.json").write_text('{"personal_rules_off": ["adress"]}')
     said = _status(palace, capsys)
     assert "Note: Personal_rules_off" not in said
-    assert "Note: personal_rules_off in config.json is not a list with names of card, " in said
+    assert "Note: personal_rules_off in config.json is not a list with names of afm, " in said
+    (cfg / "config.json").write_text('{"personal_countries": ["Greece"]}')
+    assert "Note: personal_countries in config.json is not a list" in _status(palace, capsys)
     assert "Until then no stored text is shown" in said
     assert "adress" not in said and "Hidden by their form" not in said
 

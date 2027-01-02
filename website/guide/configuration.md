@@ -34,11 +34,12 @@ the palace in that folder, instead of yours.
 | `convo.keep_tool_output` | `[]` | Tools whose output is stored with `messages` too, such as `["Agent"]`. |
 | `exclude_projects` | `[]` | Folders of the projects nothing is stored of, see [Projects That Are Never Stored](/guide/mining#projects-that-are-never-stored). |
 | `search_scope` | `project` | Where a session looks when it names no wing: `project`, the wings of the project it is in, or `all`, see [Where a Search Looks](/guide/searching#where-a-search-looks). |
-| `redact_secrets` | `true` | Replace secrets with a placeholder before text is stored. This row and the next eight are described in [Secret Redaction](/guide/redaction#settings). |
+| `redact_secrets` | `true` | Replace secrets with a placeholder before text is stored. This row and the next nine are described in [Secret Redaction](/guide/redaction#settings). |
 | `redact_output` | `true` | Hide secrets in stored text when it is shown. |
 | `redact_private_spans` | `true` | Replace what is between `<private>` and `</private>` before it is stored. |
 | `redact_personal` | `true` | Hide the names in your [personal list](/reference/cli#mempalace-personal) and your home folder [when stored text is shown](/guide/redaction#personal-data). |
-| `personal_rules_off` | `[]` | Kinds of personal data to show although their form says what they are: `email`, `ip`, `mac`, `phone`, `iban`, `card`, see [Personal Data](/guide/redaction#personal-data). |
+| `personal_rules_off` | `[]` | Kinds of personal data to show although their form says what they are, such as `email` or `birth`, see [Personal Data](/guide/redaction#personal-data). |
+| `personal_countries` | all | Countries whose own forms of personal data are looked for, as `["GR"]`, see [Personal Data](/guide/redaction#personal-data). |
 | `secret_patterns` | `[]` | Your own patterns of secrets, as regular expressions. |
 | `secret_rules_off` | `[]` | Rules to turn off, by name. |
 | `secret_shapes` | `"hinted"` | Whether long random runs go only near a word such as `key`, or everywhere (`"all"`). |

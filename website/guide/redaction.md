@@ -68,12 +68,21 @@ Some personal data does have a form, and is hidden without a list:
 | `phone` | `call +44 20 7946 0958` | `call [PHONE_0be51c9d]` |
 | `iban` | `to GR16 0110 1250 0000 0001 2300 695` | `to [IBAN_e2a6180b]` |
 | `card` | `paid with 4539 1488 0343 6467` | `paid with [CARD_5d3c7f14]` |
+| `afm` | `ΑΦΜ 094019245` | `ΑΦΜ [AFM_a90c27e1]` |
+| `amka` | `ΑΜΚΑ 01017012343` | `ΑΜΚΑ [AMKA_41be0d96]` |
+| `idcard` | `ταυτότητα ΑΒ 123987` | `ταυτότητα [IDCARD_7e02c5fb]` |
+| `passport` | `passport AK1239875` | `passport [PASSPORT_93d1fa08]` |
+| `plate` | `plate IZX-4821` | `plate [PLATE_c6507b3e]` |
+| `birth` | `born 12/03/1984` | `born [BIRTH_28fa4d17]` |
+| `place` | `gps 37.98381, 23.72754` | `gps [PLACE_f4b86a92]` |
 
 The digits are made of the value with a [key that only your machine has](#when-it-cannot-work), so the same address looks the same everywhere. `"personal_rules_off": ["ip"]` in `config.json` turns single rules off.
 
 - **What belongs to nobody stays:** `no-reply@` and `git@` addresses, private networks such as `192.168.1.5`, the addresses of Tailscale, `8.8.8.8`, the version of a program, and the MAC that a container made up.
-- **What needs a word to be known stays too.** A phone is found with the code of its country, as `+44` or `0044`, and with as many digits as numbers have there. An IBAN and a card are found when their check digits are right. Put any other number in your list.
-- **Where a drawer begins or ends inside a value**, the part that is there is hidden when it is long enough to be known: ten digits of a card in its groups, three numbers of an IP. What is before the `@` of an address or behind it, or the end of a phone without its country code, can be seen there.
+- **The first six need no word beside them.** A phone is found with the code of its country, as `+44` or `0044`, and with as many digits as numbers have there. An IBAN and a card are found when their check digits are right.
+- **The others, and a phone without the code, need a word that says what they are:** up to 40 characters before, on the same line, as in `ΑΦΜ`, `"phone": "…"` or `born on`. The same value is then hidden in all of that text. Put any other number in your list.
+- **Each country has its own forms.** `"personal_countries": ["GR"]` in `config.json` says which are looked for, and `[]` none. Without it all that MemPalace knows are, and now that is Greece: a phone without the code, `afm`, `amka`, `idcard`, `passport` and `plate`. The other kinds are of no country.
+- **Where a drawer begins or ends inside a value**, the part that is there is hidden when it is long enough to be known: ten digits of a card in its groups, three numbers of an IP. What is before the `@` of an address or behind it, or the end of a phone without its country code, can be seen there, and so can the end of a number that needs a word.
 
 `redact_personal` is on by default, and without a list these and the home folder are hidden. `"redact_personal": false` in `config.json` shows the names again, and `MEMPALACE_REDACT_PERSONAL=0` does so for one command or one server.
 
@@ -118,6 +127,7 @@ They go in [`config.json`](/guide/configuration#global-config):
 | `redact_private_spans` | `true` | Replace `<private>` text before it is stored |
 | `redact_personal` | `true` | Hide the names in your [personal list](/reference/cli#mempalace-personal) and your home folder when stored text is shown, see [Personal Data](#personal-data). `redact_output: false` turns this off too |
 | `personal_rules_off` | `[]` | Kinds of personal data to show, by the names [above](#personal-data): `["ip", "mac"]` |
+| `personal_countries` | all | Countries whose [own forms](#personal-data) of personal data are looked for: `["GR"]` |
 | `secret_patterns` | `[]` | Your own patterns, as Python regular expressions. Write the form of a secret, never a secret. Keep to a prefix and a set of characters, without numbered group references. Write a flag as `(?i:…)` |
 | `secret_rules_off` | `[]` | Rules to turn off, by the names [below](#rules) |
 | `secret_shapes` | `"hinted"` | `"hinted"` takes a long random run only near a word such as `key` or `token`. `"all"` takes every one, also digests and names in code |
@@ -157,7 +167,7 @@ To see what the rules take out of your own sessions before you store them, run [
 
 ## When It Cannot Work
 
-A pattern that does not compile, an unknown name in `secret_rules_off` or `personal_rules_off`, or a `config.json` that does not parse stops every write and every search. The message names the setting to fix. Nothing is stored or shown unread. `mempalace status` still answers and says what is wrong. Once the setting is fixed, a session that is open goes on.
+A pattern that does not compile, an unknown name in `secret_rules_off`, `personal_rules_off` or `personal_countries`, or a `config.json` that does not parse stops every write and every search. The message names the setting to fix. Nothing is stored or shown unread. `mempalace status` still answers and says what is wrong. Once the setting is fixed, a session that is open goes on.
 
 The key for the digits is in `redaction.key`, beside `config.json`. MemPalace makes it, and only you can read it. Keep it out of backups that others can read. If it is damaged, nothing is stored until you repair or remove it, while reading works and the placeholders have no digits. A new key gives other digits for the same secret.
 

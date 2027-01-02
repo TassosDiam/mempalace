@@ -74,13 +74,23 @@ BY_FORM = {
     "IBAN": ("GR16 0110 1250 0000 0001 2300 695", r"0110[\W_]?1250"),
     "CARD": ("4539 1488 0343 6467", r"1488[\W_]?0343"),
 }
-_LEFT_OF_ONE = re.compile("|".join(left for _, left in BY_FORM.values()))
+# What is known with the word that stands before it here.
+WITH_A_WORD = {
+    "AFM": ("ΑΦΜ 094019245", r"094019245"),
+    "AMKA": ("ΑΜΚΑ 01017012343", r"010170[\W_]?12343"),
+    "IDCARD": ("ταυτότητα ΑΒ-739182", r"(?i:αβ)[\W_]?739182"),
+    "PASSPORT": ("passport AK7391824", r"(?i:ak)7391824"),
+    "PLATE": ("plate IZX-4827", r"(?i:izx)[\W_]?4827"),
+    "BIRTH": ("born 12/03/1984", r"12[\W_]03[\W_]1984"),
+    "PLACE": ("gps 37.98381, 23.72754", r"37\.98381"),
+}
+_LEFT_OF_ONE = re.compile("|".join(left for _, left in (*BY_FORM.values(), *WITH_A_WORD.values())))
 NAMES = "names"  # a kind of text beside those of KINDS
 EACH = (*KINDS, NAMES)
 NAMED = (
     "Kzostas Vrendolak and Ξένια Δρακοζύγου of Zyblonkraft (pluvnik@zyrqof.example, "
     "+30 694 555 0187) keep /home/jqzorva/quaymazt_box/zwixplum on quaymazt-box, 10.77.3.41; "
-    + ", ".join(value for value, _ in BY_FORM.values())
+    + ", ".join(value for value, _ in (*BY_FORM.values(), *WITH_A_WORD.values()))
 )
 _LETTERS = "kzostas vrendolak ξενια δρακοζυγου zyblonkraft quaymazt pluvnik zyrqof zwixplum jqzorva"
 _PIECES = {word[i : i + 4] for word in _LETTERS.split() for i in range(len(word) - 3)}
@@ -90,7 +100,7 @@ _START_OF_IP = re.compile(r"(?<![:\d])10\.77(?!\d)")  # not the seconds of a tim
 
 def names_in(text):
     """The pieces of listed values in ``text``, four letters long, whatever their case and accents, and
-    what is left of one of :data:`BY_FORM`."""
+    what is left of one of :data:`BY_FORM` and :data:`WITH_A_WORD`."""
     text = text if isinstance(text, str) else json.dumps(text, ensure_ascii=False)
     plain = unicodedata.normalize("NFD", text.casefold())
     plain = "".join(c for c in plain if not unicodedata.combining(c))

@@ -2,8 +2,10 @@
 
 Every kind has a function that finds it: how somebody is reached is in
 :mod:`mempalace.personal.contact` and :mod:`mempalace.personal.phones`, and the numbers of a bank in
-:mod:`mempalace.personal.numbers`.
-This is the one way to all of them. ``personal_rules_off`` in ``config.json`` turns single kinds off.
+:mod:`mempalace.personal.numbers`. What needs a word beside it is in :mod:`mempalace.personal.worded`,
+and has the form of one country in :mod:`mempalace.personal.countries`.
+This is the one way to all of them. In ``config.json`` ``personal_rules_off`` turns single kinds off,
+and ``personal_countries`` says of which countries the forms are looked for.
 
 A value is shown as its kind and eight digits, ``[EMAIL_c5658306]``. They are made of the value as it
 is written, with the key of this machine, so one value has one stand-in in the whole palace, and
@@ -21,12 +23,13 @@ import threading
 from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple
 
 from .. import redact as _redact
-from . import contact, given, numbers, phones
+from . import contact, countries, given, numbers, phones, worded
 from .edges import OF_WORDS
 from .reading import Reading, readings
 from .spans import Hit
 
 SETTING = "personal_rules_off"
+COUNTRIES_SETTING = "personal_countries"
 
 # Each by the name that the setting takes. Of two that find the same the first one stays.
 RULES: Dict[str, Callable[[str, bool], contact.Places]] = {
@@ -46,9 +49,12 @@ _CUT: Dict[str, Callable[[str], contact.Places]] = {
     "iban": numbers.cut_ibans,
     "card": numbers.cut_cards,
 }
+# What is known with a word beside it. A phone is here too, without the code of its country.
+FORMS: Tuple[worded.Form, ...] = (*countries.FORMS, *worded.FORMS)
+KINDS = tuple(dict.fromkeys((*RULES, *(form.kind for form in FORMS))))
 _REACH = 2_000  # how much of a text can hold such a part, every letter of which is written as six
 
-_KINDS = "|".join(name.upper() for name in RULES)
+_KINDS = "|".join(name.upper() for name in KINDS)
 BARE = rf"\[(?:{_KINDS})\]"  # what stands for a value where there is no key
 _BARE = re.compile(_KINDS)
 _NAME = re.compile(rf"({_KINDS})_[0-9a-f]{{8}}")
@@ -60,6 +66,7 @@ WITHOUT_BRACKETS = rf"(?:(?:{_KINDS})_[0-9a-f]{{8}}|[A-Z]+_[0-9]+(?:\.[0-9]+)?)"
 _RANK = 2  # a whole form of the list that is as wide says more
 
 Called = Callable[[str, str], str]
+Names = Tuple[str, ...]
 
 
 def is_one(name: str) -> bool:
@@ -102,9 +109,9 @@ _cached: Tuple[Any, FrozenSet[str]] = (None, frozenset())
 
 
 def off() -> FrozenSet[str]:
-    """The kinds that ``personal_rules_off`` turns off, read again when ``config.json`` changes.
-    Raises :class:`~mempalace.redact.PersonalListUnavailable` for a name that is none: who wrote it
-    would else not hear that it turns nothing off."""
+    """What the settings turn off: kinds, and countries by their code. They are read again when
+    ``config.json`` changes. Raises :class:`~mempalace.redact.PersonalListUnavailable` for a name that
+    is none: who wrote it would else not hear that it turns nothing off."""
     global _cached
     signature = _redact.config_signature()
     with _lock:
@@ -112,19 +119,29 @@ def off() -> FrozenSet[str]:
     if known is None or known != signature:
         from ..config import MempalaceConfig
 
-        said = MempalaceConfig()._file_config.get(SETTING)
-        names = _checked([] if said is None else said)
+        said = MempalaceConfig()._file_config
+        names = _checked(said, SETTING, KINDS, ())
+        every = tuple(countries.COUNTRIES)
+        names |= frozenset(every) - _checked(said, COUNTRIES_SETTING, every, every)
         with _lock:
             _cached = signature, names
     return names
 
 
-def _checked(said: Any) -> FrozenSet[str]:
-    if isinstance(said, list) and all(isinstance(name, str) and name in RULES for name in said):
-        return frozenset(said)
+def _checked(said: Dict[str, Any], setting: str, known: Names, default: Names) -> FrozenSet[str]:
+    names = said.get(setting)
+    if names is None:
+        return frozenset(default)
+    if isinstance(names, list) and all(isinstance(name, str) and name in known for name in names):
+        return frozenset(names)
     raise _redact.PersonalListUnavailable(
-        f"{SETTING} in config.json is not a list with names of {', '.join(sorted(RULES))}"
+        f"{setting} in config.json is not a list with names of {', '.join(sorted(known))}"
     )
+
+
+def forms(but: FrozenSet[str]) -> Iterator[worded.Form]:
+    """Those that are looked for when ``but`` is :func:`off`."""
+    return (form for form in FORMS if form.kind not in but and form.country not in but)
 
 
 # ── Finding ──────────────────────────────────────────────────────────────
@@ -137,13 +154,17 @@ def hits(
     called: Called,
     but: FrozenSet[str] = frozenset(),
 ) -> Iterator[Hit]:
-    """Every value in ``text`` of each kind ``but`` those, also where two overlap. ``reads`` are its
-    :func:`~mempalace.personal.reading.readings`."""
+    """Every value in ``text`` of each kind and country ``but`` those, also where two overlap.
+    ``reads`` are its :func:`~mempalace.personal.reading.readings`."""
     found: List[Hit] = []
     for rule, find in RULES.items():
         if rule not in but:
             within = functools.partial(find, names=names)
             found += _found(text, 0, rule, reads, within, called, _RANK)
+    near = [worded.around_numbers(read) for read in reads]
+    for form in forms(but) if any(read for read, _ in near) else ():
+        within = functools.partial(worded.places, form)
+        found += _found(text, 0, form.kind, near, within, called, _RANK)
     return _each_with_one_end(found)
 
 
@@ -174,6 +195,11 @@ def cut_hits(text: str, called: Called, but: FrozenSet[str] = frozenset()) -> It
             for hit in _found(text, shift, rule, reads, find, called, OF_WORDS):
                 # Where the part was cut from the piece is no edge.
                 if hit.start == 0 or hit.end == len(text):
+                    yield hit
+        for form in forms(but):
+            within = functools.partial(worded.cut_places, form)
+            for hit in _found(text, shift, form.kind, reads, within, called, OF_WORDS):
+                if hit.start < worded.AWAY or hit.end == len(text):
                     yield hit
 
 

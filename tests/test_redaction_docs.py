@@ -73,7 +73,7 @@ def test_every_rule_is_listed_and_no_other():
 def test_every_kind_of_personal_data_is_shown_as_the_page_says(tmp_path, monkeypatch):
     monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(tmp_path))
     rows = _table(_guide(), "| Rule | Stored | Shown |")
-    assert [name for name, _, _ in rows] == list(rules.RULES)
+    assert [name for name, _, _ in rows] == list(rules.KINDS)
     for name, stored, shown in rows:
         digits = re.compile(r"_[0-9a-f]{8}\]")
         assert digits.sub("]", mask.current().text(stored)) == digits.sub("]", shown)
