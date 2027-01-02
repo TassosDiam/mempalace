@@ -2,7 +2,7 @@
 
 Detailed parameter schemas for all 47 MCP tools.
 
-Secrets are replaced before a tool stores text, and hidden in what a tool answers, see [Secret Redaction](/guide/redaction). When something was hidden, the answer has a second block in `content` with the number of values: `{ redacted_on_read, hint }`.
+Secrets are replaced before a tool stores text, and hidden in what a tool answers, see [Secret Redaction](/guide/redaction). When something was hidden, the answer has a second block in `content` with the number of values: `{ redacted_on_read, hint }`. Your home folder is shown as `~`, and the names in your [personal list](/guide/redaction#personal-data) as stand-ins such as `[PERSON_1]`, which an agent can use in place of the names. They are not in that number.
 
 ## Palace — Read Tools
 
@@ -749,7 +749,7 @@ Fetch an artifact by id — exact content plus `sha256` for verification.
 
 **Returns:** `{ artifact: { id, kind, sha256, size_bytes, content, created_by, created_at, metadata }[, redacted] }` (or `{ error }` if not found)
 
-`redacted` is there only when secrets in the content are hidden. The content is then not the stored one: it does not match `sha256`, and a patch may not apply.
+`redacted` is there only when secrets or personal data in the content are hidden. The content is then not the stored one: it does not match `sha256`, and a patch may not apply.
 
 ---
 

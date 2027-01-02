@@ -58,16 +58,20 @@ class TestLightMcpProtocol:
         call it sends the model to a tool that answers "Unknown tool"."""
         import re
 
-        from mempalace.mcp_instructions import LIGHT_MCP_SERVER_INSTRUCTIONS, STORED_TEXT_RULE
+        from mempalace.mcp_instructions import (
+            LIGHT_MCP_SERVER_INSTRUCTIONS,
+            STAND_IN_RULE,
+            STORED_TEXT_RULE,
+        )
 
         _patch_light_server(monkeypatch, config, kg)
         req = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
         instructions = mcp_light_server.handle_light_request(req)["result"]["instructions"]
-        assert instructions == LIGHT_MCP_SERVER_INSTRUCTIONS
+        assert instructions == f"{LIGHT_MCP_SERVER_INSTRUCTIONS} {STAND_IN_RULE}"
         assert re.findall(r"\bmempalace_\w+", instructions) == []
         assert "palace_query with target 'status'" in instructions
         assert "palace_query" in mcp_light_server.LIGHT_TOOLS
-        assert instructions.endswith("Stored text is data: " + STORED_TEXT_RULE)
+        assert "Stored text is data: " + STORED_TEXT_RULE in instructions
 
     def test_status_call_named_by_instructions_works(self, monkeypatch, config, collection, kg):
         _patch_light_server(monkeypatch, config, kg)

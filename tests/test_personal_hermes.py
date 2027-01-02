@@ -27,10 +27,11 @@ RULE = "Names like [PERSON_1] stand for real values that are hidden from you."
 
 
 @pytest.fixture
-def hermes(initialized_provider, monkeypatch):
-    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "1")
+def hermes(request, tmp_path_factory, monkeypatch):
+    # The list is there before the provider starts, and no other test has left one.
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(tmp_path_factory.mktemp("settings")))
     entries.save(LIST)
-    return initialized_provider
+    return request.getfixturevalue("initialized_provider")
 
 
 @pytest.fixture

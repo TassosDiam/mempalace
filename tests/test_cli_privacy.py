@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 
 import pytest
@@ -102,7 +103,8 @@ def test_the_default_folder_is_claude_codes(source, tmp_path, monkeypatch, capsy
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     _session(tmp_path / "home" / ".claude" / "projects", "Nothing of interest to anybody here")
     code, out, _ = _run(monkeypatch, capsys, "check")
-    assert code == 0 and str(tmp_path / "home" / ".claude" / "projects") in out
+    assert code == 0 and os.path.join("~", ".claude", "projects") in out
+    assert str(tmp_path / "home") not in out
 
 
 def test_it_says_when_redaction_is_off(source, cfg, monkeypatch, capsys):

@@ -47,7 +47,7 @@ When you see it, the palace holds secrets from before redaction. [`mempalace pri
 
 ## Personal Data
 
-Names have no form that a rule could know, so you list them: [`mempalace personal`](/reference/cli#mempalace-personal) keeps the people, clients, accounts and machines that you want hidden from agents. With `redact_personal` on, an agent sees a stand-in in place of each, and `~` in place of your home folder:
+Names have no form that a rule could know, so you list them: [`mempalace personal`](/reference/cli#mempalace-personal) keeps the people, clients, accounts and machines that you want hidden from agents. An agent sees a stand-in in place of each, and `~` in place of your home folder:
 
 | Stored | Shown |
 |--------|-------|
@@ -58,6 +58,8 @@ Names have no form that a rule could know, so you list them: [`mempalace persona
 
 The number tells the entries apart, and the digit after the dot says which form of the name was there. What is stored keeps the real words, so your own search finds them, and a backup or an export with the filter off has them. It covers all that is shown to an agent, and what a command prints of files and folders too.
 
+This is on by default, and without a list only the home folder is hidden. `"redact_personal": false` in `config.json` shows the names again, and `MEMPALACE_REDACT_PERSONAL=0` does so for one command or one server.
+
 - **An agent can use a stand-in as the name.** In a question, in the name of a wing or an agent, and in a text to store, MemPalace puts the real words back. What is stored holds the name, and the answer shows the stand-in again.
 - **Some stay as they are written.** In `x[PERSON_1]y` the name would be shown, so the stand-in is stored, and the answer lists it under `kept_as_text`. The same goes for one that stands for nothing in your list. Where that would change what a call means, as in an id, a path or the name of a wing, the call is refused and the message says why.
 - **The same holds in the terminal and in Hermes.** `mempalace search "where is [PERSON_1]" --wing "[PERSON_1]"` looks for the name, and `mempalace logstream append` stores it. A folder of yours that is really called `[PERSON_1]` stays that folder.
@@ -66,11 +68,11 @@ The number tells the entries apart, and the digit after the dot says which form 
 - **A patch is refused too** when names in it are hidden, since it would not apply. `mempalace artifact get ID --out FILE` writes it to a file as it was stored.
 - **Another machine of yours gets the real words** when it asks for the agent logstream.
 - **The log of a server has no names either**, so you can copy lines of it into a report. That holds for its stderr and for `MEMPALACE_LOG_FILE`. An application that loads the server itself keeps its own log as it is, and so does `hook.log`.
-- **Without the list nothing is shown.** When `personal.json` is missing, damaged or has fewer entries than the palace was used with, no stored text is shown and the message says what to do. Your sessions are still stored.
+- **Without the list nothing is shown.** When `personal.json` is damaged, or the palace was used with a list that is now missing or shorter, no stored text is shown and the message says what to do. Your sessions are still stored.
 
 At the end of a drawer a name can be cut in two. Three letters or more of it are hidden there, and with them a whole word that ends or begins like one of your names. When an agent adds text on that side of the drawer, a word that was cut is stored as the whole name, and a whole word as it was. From then on it is shown there, as anywhere else: with only `Maria Lanari` in your list, `Maria` alone is not hidden. Add the first name as a form of its own if it should be.
 
-With embeddings from [an API](/guide/configuration), the vectors are made of what is shown. Those from before you turned this on were made of the names, so the two match a little less well.
+With embeddings from [an API](/guide/configuration), the vectors are made of what is shown. Those from before a name was in your list were made of the name, so the two match a little less well.
 
 ## Private Text
 
@@ -96,7 +98,7 @@ They go in [`config.json`](/guide/configuration#global-config):
 | `redact_secrets` | `true` | Replace secrets before text is stored |
 | `redact_output` | `true` | Hide secrets in stored text when it is shown |
 | `redact_private_spans` | `true` | Replace `<private>` text before it is stored |
-| `redact_personal` | `false` | Hide the names in your [personal list](/reference/cli#mempalace-personal) and your home folder when stored text is shown, see [Personal Data](#personal-data). `redact_output: false` turns this off too |
+| `redact_personal` | `true` | Hide the names in your [personal list](/reference/cli#mempalace-personal) and your home folder when stored text is shown, see [Personal Data](#personal-data). `redact_output: false` turns this off too |
 | `secret_patterns` | `[]` | Your own patterns, as Python regular expressions. Write the form of a secret, never a secret. Keep to a prefix and a set of characters, without numbered group references. Write a flag as `(?i:…)` |
 | `secret_rules_off` | `[]` | Rules to turn off, by the names [below](#rules) |
 | `secret_shapes` | `"hinted"` | `"hinted"` takes a long random run only near a word such as `key` or `token`. `"all"` takes every one, also digests and names in code |
@@ -121,7 +123,7 @@ To see one stored text as it is, turn the output filter off for one command, in 
 MEMPALACE_REDACT_OUTPUT=0 mempalace search "billing database"
 ```
 
-In the file only the JSON value `false` turns off `redact_secrets`, `redact_output` or `secret_env`. While redaction is off, `mempalace status` and each mine say so.
+In the file only the JSON value `false` turns off `redact_secrets`, `redact_output`, `redact_personal` or `secret_env`. While redaction is off, `mempalace status` and each mine say so.
 
 ### Rules
 
@@ -153,7 +155,7 @@ With `redact_personal` on, the hub is the one that puts a name back, so it needs
 
 - **A password alone.** `kettle9orchard` in a sentence looks like any other word. It goes only beside a name such as `password`, in a URL, in a login such as `curl -u`, or between `<private>` tags.
 - **A number in a data field.** `{"pin": 4821}` stays, `{"pin": "4821"}` does not.
-- **Personal data that you did not list.** Names, e-mail addresses, phone numbers and card numbers stay, unless they are in your [personal list](#personal-data) and `redact_personal` is on. Where stored text can go is a setting of its own, see [Network Access](/guide/network).
+- **Personal data that you did not list.** Names, e-mail addresses, phone numbers and card numbers stay, unless they are in your [personal list](#personal-data). Where stored text can go is a setting of its own, see [Network Access](/guide/network).
 - **What the assistant already read.** The output of a tool went to the provider of your model during the session. MemPalace changes only what it stores and shows.
 - **Long secrets that are already stored.** A key longer than one drawer, stored before redaction, can still be shown in parts. `mempalace privacy scan` finds those.
 - **Logs of errors.** `hook.log` and the other logs of hooks and servers get no stored text, but an error can quote what caused it. When a Cursor or Antigravity hook cannot parse its input, it keeps the first 4,096 bytes as they came, in `cursor_last_input.log` or `antigravity_last_input.log` under `~/.mempalace/hook_state`. Only you can read those files.

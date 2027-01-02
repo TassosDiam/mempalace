@@ -238,7 +238,7 @@ The knowledge graph, the events and the write log have no delete, so the scan go
 
 ## `mempalace personal`
 
-Keep a list of the names you want hidden from agents: people, clients, accounts, servers. They are hidden while [`redact_personal`](/guide/redaction#personal-data) is on, which it is not by default.
+Keep a list of the names you want hidden from agents: people, clients, accounts, servers. They are hidden unless you turn [`redact_personal`](/guide/redaction#personal-data) off.
 
 ```bash
 mempalace personal init                  # suggest what this machine knows about you

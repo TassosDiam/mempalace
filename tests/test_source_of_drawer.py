@@ -341,17 +341,21 @@ LABELS = [
 
 
 @pytest.fixture
-def labelled(served):
+def labelled(served, monkeypatch):
     """Drawers filed by hand under one label, in three wings that have nothing to do with each other.
-    ``wing_api`` is also what the wing ``api`` finds, as the older spelling of its name."""
+    ``wing_api`` is also what the wing ``api`` finds, as the older spelling of its name.
+
+    They are from before names were hidden: since then ``~/`` in a path is the home folder."""
 
     def file(label):
-        return {
-            "one": _add("The harbour lantern was moved.", wing="api", source=label),
-            "one too": _add("The harbour lantern was lit.", wing="api", source=label),
-            "two": _add("The harbour lantern was sold.", wing="two", source=label),
-            "all": _add("The harbour lantern was lost.", wing="wing_api", source=label),
-        }
+        with monkeypatch.context() as before:
+            before.setenv("MEMPALACE_REDACT_PERSONAL", "0")
+            return {
+                "one": _add("The harbour lantern was moved.", wing="api", source=label),
+                "one too": _add("The harbour lantern was lit.", wing="api", source=label),
+                "two": _add("The harbour lantern was sold.", wing="two", source=label),
+                "all": _add("The harbour lantern was lost.", wing="wing_api", source=label),
+            }
 
     return file
 
@@ -371,10 +375,12 @@ def test_a_label_is_one_wing_s(labelled, label):
         assert found["filters"]["wing"] == wing and preview["wing"] == wing
         assert "a label" in preview["hint"]
     # By the label itself, or with a wing, it is the choice of who asks.
-    assert len(_ask("mempalace_search", source_file=label, **asked)["results"]) == 4
     found = _ask("mempalace_search", source_of_drawer=ids["one"], wing="two", **asked)
     assert [hit["drawer_id"] for hit in found["results"]] == [ids["two"]]
-    assert _ask("mempalace_delete_by_source", source_file=label)["match_count"] == 4
+    # Where names are hidden, one with ``~/`` is a file of the home folder, and no label.
+    count = 0 if label.startswith("~/") else 4
+    assert len(_ask("mempalace_search", source_file=label, **asked)["results"]) == count
+    assert _ask("mempalace_delete_by_source", source_file=label)["match_count"] == count
 
 
 def test_a_label_with_no_vectors(labelled, monkeypatch):

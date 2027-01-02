@@ -1669,10 +1669,11 @@ def test_mcp_command_uses_custom_palace_path_when_provided(monkeypatch, capsys):
     main()
 
     captured = capsys.readouterr()
-    expanded = str(Path("~/tmp/my palace").expanduser())
 
-    assert "mempalace-mcp --palace" in captured.out
-    assert expanded in captured.out
+    # An agent can run this too, and is not told the home folder. The servers open the ``~``.
+    shown = os.path.join("~", "tmp", "my palace") if os.name == "nt" else "~/tmp/my palace"
+    assert f"mempalace-mcp --palace '{shown}'" in captured.out
+    assert str(Path.home()) not in captured.out
     assert "claude mcp add mempalace -- mempalace-mcp --palace" in captured.out
     assert "codex mcp add mempalace -- mempalace-mcp --palace" in captured.out
     assert "claude mcp add mempalace-light -- mempalace-light-mcp --palace" in captured.out

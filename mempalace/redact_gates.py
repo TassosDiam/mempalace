@@ -42,8 +42,8 @@ switch of its own, ``redact_output`` and ``MEMPALACE_REDACT_OUTPUT``, with the r
 below, and works also while the gates are off. It changes what is shown, never what is stored.
 
 The user's own data, the names in their list and their home folder, is stored as it is and hidden
-in the same functions when it is shown, where ``redact_personal`` or ``MEMPALACE_REDACT_PERSONAL``
-says so and the filter is on (:func:`personal_enabled`, :mod:`mempalace.personal.mask`). A stand-in
+in the same functions when it is shown, unless ``redact_personal``, ``MEMPALACE_REDACT_PERSONAL`` or
+the filter is off (:func:`personal_enabled`, :mod:`mempalace.personal.mask`). A stand-in
 that an agent was shown is not what the user said, so in the arguments of a tool the real words are
 put back in its place (:func:`reveal_arguments`, :mod:`mempalace.personal.reveal`). Where nothing
 does that, a write that holds one is refused (:func:`why_not_stored`). An embedding endpoint and a
@@ -122,7 +122,7 @@ class _Switch:
 
 _SECRETS = _Switch("MEMPALACE_REDACT_SECRETS", "redact_secrets")
 _OUTPUT = _Switch("MEMPALACE_REDACT_OUTPUT", "redact_output")
-_PERSONAL = _Switch("MEMPALACE_REDACT_PERSONAL", "redact_personal", default=False)
+_PERSONAL = _Switch("MEMPALACE_REDACT_PERSONAL", "redact_personal", default=True)
 
 
 def enabled() -> bool:

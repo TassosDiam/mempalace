@@ -301,3 +301,16 @@ def test_flags_without_a_backend_leave_the_stale_library_baseline_alone(monkeypa
 
     assert mcp_server._STALE_LIBRARY_WATCHED_DISTS == ("mempalace", "chromadb")
     assert mcp_server._STARTUP_DIST_VERSIONS is baseline
+
+
+def test_the_palace_of_the_command_line_can_be_below_the_home_folder(monkeypatch, tmp_path):
+    """``mempalace mcp`` prints it with ``~``, and in quotes no shell opens that."""
+    from _mcp_server_helpers import _keep_server_command_line_state
+
+    from mempalace import mcp_server
+
+    _keep_server_command_line_state(monkeypatch)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    mcp_server._apply_server_flags(palace="~/my palace")
+    assert os.environ["MEMPALACE_PALACE_PATH"] == str(tmp_path / "my palace")

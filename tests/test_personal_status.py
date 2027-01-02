@@ -39,29 +39,33 @@ def palace(tmp_path):
 @pytest.mark.parametrize(
     "config, variable, on",
     [
-        ("{}", None, False),
-        ('{"redact_personal": null}', None, False),
+        (None, None, True),
+        ("{}", None, True),
+        ("{", None, True),  # nobody can read what was asked for
+        ('{"redact_personal": null}', None, True),
         ('{"redact_personal": false}', None, False),
         ('{"redact_personal": true}', None, True),
-        ('{"redact_personal": "yes"}', None, True),  # somebody wanted it on
+        ('{"redact_personal": "no"}', None, True),
         ('{"redact_personal": 0}', None, True),
         ("{}", "1", True),
-        ("{}", "ture", True),
-        ("{}", "", False),
+        ("{}", "flase", True),
+        ("{}", "", True),
+        ("{}", "0", False),
+        ('{"redact_personal": false}', "1", True),
         ('{"redact_personal": true}', "0", False),
         ('{"redact_personal": true, "redact_output": false}', None, False),
         ('{"redact_output": false}', "1", False),
     ],
 )
-def test_names_are_hidden_only_when_that_is_asked_for(cfg, monkeypatch, config, variable, on):
-    (cfg / "config.json").write_text(config)
+def test_names_are_hidden_unless_that_is_turned_off(cfg, monkeypatch, config, variable, on):
+    if config is not None:
+        (cfg / "config.json").write_text(config)
     if variable is not None:
         monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", variable)
     assert redact_gates.personal_enabled() is on
 
 
 def test_with_the_output_filter_off_names_are_shown_too(monkeypatch):
-    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "1")
     assert redact_gates.personal_enabled()
     monkeypatch.setenv("MEMPALACE_REDACT_OUTPUT", "0")
     assert not redact_gates.personal_enabled()
@@ -71,7 +75,7 @@ def test_a_value_that_is_no_switch_is_told_as_it_counts(cfg, caplog):
     (cfg / "config.json").write_text('{"redact_personal": "no"}')
     redact_gates.personal_enabled()
     (told,) = [r.getMessage() for r in caplog.records if "redact_personal" in r.getMessage()]
-    assert "counts as on" in told
+    assert "stays on" in told
 
 
 # ── What a palace remembers ──────────────────────────────────────────────
@@ -140,7 +144,7 @@ def test_the_status_says_how_many_entries_there_are(palace, capsys, monkeypatch,
     entries.save(LIST)
     said = _status(palace, capsys)
     assert "  Personal list: 2 entries in ~" in said  # the third one left
-    assert "redact_personal is off" in said
+    assert "redact_personal is on" in said
     assert "Kostas" not in said and "harbour" not in said
 
 

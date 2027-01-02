@@ -322,8 +322,10 @@ def settings(tmp_path, monkeypatch):
     folder = tmp_path / "settings"
     folder.mkdir()
     monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(folder))
-    for name in ("SECRETS", "OUTPUT", "PERSONAL"):
+    for name in ("SECRETS", "OUTPUT"):
         monkeypatch.delenv(f"MEMPALACE_REDACT_{name}", raising=False)
+    # The old palace was used with a list, and without it nothing would be shown.
+    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "0")
 
     def write(text=None, **values):
         (folder / "config.json").write_text(json.dumps(values) if text is None else text)
@@ -334,10 +336,10 @@ def settings(tmp_path, monkeypatch):
 
 @pytest.fixture
 def hidden_names(settings, monkeypatch):
-    """The personal list of these tests, with the switch on."""
+    """The personal list of these tests, with the switch as it is by default."""
     from mempalace.personal import entries, palace_record
 
-    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "1")
+    monkeypatch.delenv("MEMPALACE_REDACT_PERSONAL")
     monkeypatch.setattr(palace_record, "_given", {})
     entries.save(LISTED)
 

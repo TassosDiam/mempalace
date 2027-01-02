@@ -41,7 +41,7 @@ def cfg(tmp_path, monkeypatch):
 
 @pytest.fixture
 def off(monkeypatch):
-    monkeypatch.delenv("MEMPALACE_REDACT_PERSONAL")
+    monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "0")
 
 
 def _pieces(value, n):
