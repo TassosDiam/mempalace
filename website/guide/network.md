@@ -42,7 +42,7 @@ A value that is none of the three counts as `deny`, and so does a `config.json` 
 | Check for a new version | No text | `mempalace update` |
 | Agent that `mempalace task launch` starts | What it reads goes to its own provider. Only `ask` allows it | The command |
 
-Text is [redacted](/guide/redaction) before it is sent, unless you turned that off.
+Secrets are [taken out](/guide/redaction) of text before it is sent, unless you turned that off. [Personal data](/guide/personal-data#who-gets-what) is hidden from an embedding server and an LLM. A storage server, and a peer that asks for events, get it as it is stored.
 
 ## This Machine, Private Network, External
 

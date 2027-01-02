@@ -238,6 +238,9 @@ messages between machines.
   answers, but the hub shortens previews itself, and half a secret matches no
   rule. After an update of MemPalace, restart the hub too, and leave
   `redact_output` on there. See [Secret Redaction](/guide/redaction#with-a-shared-server).
+- **Personal data.** The hub hides the names in *its* list, `personal.json` beside its
+  `config.json`, from every client. A session of MemPalace sends nothing to a hub
+  with another list than its own. See [Personal Data](/guide/personal-data#with-a-shared-server).
 - **Which directories the hub mines.** A mine files every readable file under
   its source as drawers that search returns verbatim, so the source decides
   what a caller can read. `mempalace_mine` never mines MemPalace's own data:

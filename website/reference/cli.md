@@ -157,7 +157,7 @@ mempalace compress --config entities.json
 
 ## `mempalace status`
 
-Show what's been filed — drawer count, wing/room breakdown. It also says which [`convo.capture`](/guide/mining#what-is-stored) applies and, for each folder in [`exclude_projects`](/guide/mining#projects-that-are-never-stored), how many files of sessions on this machine it keeps out. That count reads all of them, so with a list the command takes a few seconds more. One line says when [`mempalace privacy scan`](#mempalace-privacy-scan) last ran on this palace, by which rules, and what it found. Another says whether this process overwrites the memory it frees. ChromaDB saves the unused part of an index file as it found it in memory, and without that it can hold text of another palace that the same process had open. It works on Linux with glibc's allocator, in every MemPalace command and server; an application that loads MemPalace as a library keeps its own setting. The part `Network` lists [each connection to another machine](/guide/network#seeing-what-connects), what goes there and which setting names it, and names other copies of MemPalace on this machine. It looks up no name. A line says how many entries your [personal list](#mempalace-personal) has and whether `redact_personal` is on, and a note says when the list is damaged or shorter than the one this palace was used with. The next line names the kinds of [personal data that are hidden without a list](/guide/redaction#personal-data), and those that `personal_rules_off` shows.
+Show what's been filed — drawer count, wing/room breakdown. It also says which [`convo.capture`](/guide/mining#what-is-stored) applies and, for each folder in [`exclude_projects`](/guide/mining#projects-that-are-never-stored), how many files of sessions on this machine it keeps out. That count reads all of them, so with a list the command takes a few seconds more. One line says when [`mempalace privacy scan`](#mempalace-privacy-scan) last ran on this palace, by which rules, and what it found. Another says whether this process overwrites the memory it frees. ChromaDB saves the unused part of an index file as it found it in memory, and without that it can hold text of another palace that the same process had open. It works on Linux with glibc's allocator, in every MemPalace command and server; an application that loads MemPalace as a library keeps its own setting. The part `Network` lists [each connection to another machine](/guide/network#seeing-what-connects), what goes there and which setting names it, and names other copies of MemPalace on this machine. It looks up no name. A line says how many entries your [personal list](#mempalace-personal) has and whether `redact_personal` is on, and a note says when the list is damaged or shorter than the one this palace was used with. The next line names the kinds of [personal data that are hidden without a list](/guide/personal-data#known-by-its-form), and those that `personal_rules_off` shows.
 
 ```bash
 mempalace status
@@ -238,7 +238,7 @@ The knowledge graph, the events and the write log have no delete, so the scan go
 
 ## `mempalace personal`
 
-Keep a list of the names you want hidden from agents: people, clients, accounts, servers. They are hidden unless you turn [`redact_personal`](/guide/redaction#personal-data) off.
+Keep a list of the names you want hidden from agents: people, clients, accounts, servers. An agent sees a stand-in such as `[PERSON_1]` in place of each, unless you turn `redact_personal` off. See [Personal Data](/guide/personal-data).
 
 ```bash
 mempalace personal init                  # suggest what this machine knows about you
@@ -285,7 +285,7 @@ mempalace export ~/palace-export
 mempalace --palace ~/other-palace export ./out
 ```
 
-The files leave the palace, so secrets in stored text are hidden in them, and the command says how many. A drawer's source is the name of its file, without the folders. See [Secret Redaction](/guide/redaction).
+The files leave the palace, so secrets in stored text are hidden in them, and the command says how many. [Personal data](/guide/personal-data) is hidden too, also in the names of the folders and files. A drawer's source is the name of its file, without the folders. See [Secret Redaction](/guide/redaction).
 
 | Option | Description |
 |--------|-------------|
@@ -547,4 +547,4 @@ mempalace artifact get art_... --out /tmp/handoff.patch
 
 An artifact stored before [redaction](/guide/redaction) can hold secrets, which are hidden when it is shown. `get` then stops with an error, because a patch with a placeholder in it could be applied without anyone noticing. `--allow-redacted` prints it anyway, with a warning: its size and SHA-256 are not those of the stored content.
 
-With [`redact_personal`](/guide/redaction#personal-data) on, `get` stops the same way when names in the content are hidden. When nothing else is, `--out FILE` writes the exact content, since the file stays on your machine.
+`get` stops the same way when [personal data](/guide/personal-data) in the content is hidden. When nothing else is, `--out FILE` writes the exact content, since the file stays on your machine.

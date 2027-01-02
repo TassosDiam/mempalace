@@ -638,6 +638,9 @@ can take several requests. A round asks again up to twelve times. When there is 
 [`redact_output`](/guide/redaction#settings) off nothing is withheld. When the detector
 cannot work, the peers get `503` and the hub's log says why.
 
+Names and other [personal data](/guide/personal-data#who-gets-what) are not withheld: a peer gets the real words,
+and its own list and settings say what its agents see.
+
 Put only machines that you trust in `peers.json`. What a peer sends is checked for secrets and for
 its form, not for whether it is true. A faulty or hostile one can give events in the name of
 another replica, and after one with a very high number nothing more of that replica is taken here,

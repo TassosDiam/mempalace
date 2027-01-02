@@ -13,7 +13,7 @@ from . import entries, palace_record, rules
 
 def switch() -> str:
     if personal_enabled():
-        return "redact_personal is on: agents see stand-ins, and no write that holds one is stored"
+        return "redact_personal is on: agents see stand-ins in place of the names"
     return "redact_personal is off: agents see the names"
 
 

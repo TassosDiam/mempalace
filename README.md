@@ -43,6 +43,10 @@ replaced with a placeholder before text is stored, and hidden again when it is
 shown. Both are on by default and work locally:
 [mempalaceofficial.com/guide/redaction](https://mempalaceofficial.com/guide/redaction.html).
 
+Names, e-mail addresses and the like stay in your palace as you wrote them. An
+agent sees stand-ins such as `[PERSON_1]` in their place:
+[mempalaceofficial.com/guide/personal-data](https://mempalaceofficial.com/guide/personal-data.html).
+
 Architecture, concepts, and mining flows:
 [mempalaceofficial.com/concepts/the-palace](https://mempalaceofficial.com/concepts/the-palace.html).
 

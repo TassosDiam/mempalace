@@ -55,6 +55,7 @@ export default withMermaid(
               { text: 'Mining Your Data', link: '/guide/mining' },
               { text: 'Searching Memories', link: '/guide/searching' },
               { text: 'Secret Redaction', link: '/guide/redaction' },
+              { text: 'Personal Data', link: '/guide/personal-data' },
               { text: 'Network Access', link: '/guide/network' },
               { text: 'MCP Integration', link: '/guide/mcp-integration' },
               { text: 'Claude Code Plugin', link: '/guide/claude-code' },

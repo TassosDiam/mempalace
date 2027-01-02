@@ -152,9 +152,13 @@ def test_the_status_says_how_many_entries_there_are(palace, capsys, monkeypatch,
 def test_the_status_says_what_the_switch_does(palace, monkeypatch, on):
     entries.save(LIST)
     monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "1" if on else "0")
-    line = status.line(palace)
-    assert ("redact_personal is on: agents see stand-ins" in line) is on
-    assert ("redact_personal is off: agents see the names" in line) is not on
+    said = status.line(palace).partition("; ")[2]
+    # Nothing of what an agent writes: that is stored, with the names put back.
+    shown = {
+        True: "redact_personal is on: agents see stand-ins in place of the names",
+        False: "redact_personal is off: agents see the names",
+    }
+    assert said == shown[on]
 
 
 @pytest.mark.parametrize("on", [False, True])

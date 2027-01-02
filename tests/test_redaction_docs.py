@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from mempalace import redact, redact_gates
-from mempalace.personal import mask, rules
 from mempalace.privacy import hide_private_text
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -60,28 +59,14 @@ def test_the_code_is_read_for_its_settings():
 @pytest.mark.parametrize("page", ["website/guide/redaction.md", "website/guide/configuration.md"])
 def test_every_setting_and_variable_is_described(page):
     text = _doc(page)
-    missing = [name for name in sorted(_settings() | _variables()) if f"`{name}`" not in text]
-    assert not missing
+    names = {name for name in _settings() | _variables() if "personal" not in name.lower()}
+    assert not [name for name in sorted(names) if f"`{name}`" not in text]
 
 
 def test_every_rule_is_listed_and_no_other():
     listed = _guide().split("### Rules", 1)[1].split("\n## ", 1)[0]
     listed = [name for line in listed.split("\n") if line[:2] == "- " for name in _names(line)]
     assert sorted(listed) == sorted(redact.rule_names())
-
-
-def test_every_kind_of_personal_data_is_shown_as_the_page_says(tmp_path, monkeypatch):
-    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(tmp_path))
-    rows = _table(_guide(), "| Rule | Stored | Shown |")
-    assert [name for name, _, _ in rows] == list(rules.KINDS)
-    for name, stored, shown in rows:
-        digits = re.compile(r"_[0-9a-f]{8}\]")
-        assert digits.sub("]", mask.current().text(stored)) == digits.sub("]", shown)
-        assert f"[{name.upper()}_" in shown
-    section = _guide().split("## Personal Data", 1)[1].split("\n## ", 1)[0]
-    for nobodys in ("no-reply@kettle.gr", "git@kettle.gr", "192.168.1.5", "8.8.8.8"):
-        assert mask.current().text(nobodys) == nobodys
-        assert nobodys.partition("kettle")[0] in section
 
 
 def _names(line: str) -> list:

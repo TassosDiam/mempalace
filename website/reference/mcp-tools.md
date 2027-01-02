@@ -2,7 +2,7 @@
 
 Detailed parameter schemas for all 47 MCP tools.
 
-Secrets are replaced before a tool stores text, and hidden in what a tool answers, see [Secret Redaction](/guide/redaction). When something was hidden, the answer has a second block in `content` with the number of values: `{ redacted_on_read, hint }`. Your home folder is shown as `~`, and the names in your [personal list](/guide/redaction#personal-data) as stand-ins such as `[PERSON_1]`, which an agent can use in place of the names. They are not in that number.
+Secrets are replaced before a tool stores text, and hidden in what a tool answers, see [Secret Redaction](/guide/redaction). When something was hidden, the answer has a second block in `content` with the number of values: `{ redacted_on_read, hint }`. [Personal data](/guide/personal-data) is shown as stand-ins such as `[PERSON_1]`, and your home folder as `~`. An agent can use them in place of the names, also as an argument. They are not in that number. When a stand-in that an agent wrote was stored as it is, a block `{ kept_as_text, hint }` lists it.
 
 ## Palace — Read Tools
 
@@ -289,7 +289,7 @@ Fetch a single drawer by ID — returns full content and metadata.
 
 **Returns:** `{ drawer_id, content, wing, room, metadata }` where `metadata.source_file`, when present, is the basename only — the absolute path written by the miners is reduced before the dict is returned to MCP clients.
 
-A drawer mined from a file with bytes that are not valid UTF-8 carries `metadata.source_encoding`. Responses show such a byte as U+FFFD, because some clients' JSON parsers reject the escape that would carry it; the palace keeps the byte. With `include_source_bytes: true` the response adds `source_bytes_base64`, the drawer text's exact source bytes. When a secret or [personal data](/guide/redaction#personal-data) in the text is hidden, they are the bytes of the text as shown, and `source_bytes_note` says so.
+A drawer mined from a file with bytes that are not valid UTF-8 carries `metadata.source_encoding`. Responses show such a byte as U+FFFD, because some clients' JSON parsers reject the escape that would carry it; the palace keeps the byte. With `include_source_bytes: true` the response adds `source_bytes_base64`, the drawer text's exact source bytes. When a secret or [personal data](/guide/personal-data) in the text is hidden, they are the bytes of the text as shown, and `source_bytes_note` says so.
 
 ---
 

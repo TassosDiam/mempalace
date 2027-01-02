@@ -26,6 +26,8 @@ results = search_memories(
 # }
 ```
 
+The results hold the text as it is stored, [personal data](/guide/personal-data) included. The MCP servers and the commands hide it, this function does not.
+
 ## Memory Stack
 
 The 4-layer memory system with a unified interface.
