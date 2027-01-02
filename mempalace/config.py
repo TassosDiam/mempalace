@@ -576,7 +576,7 @@ def _warn_unusable_config_once(config_file: Path, problem: str) -> None:
     if not first_time("config", "unusable", str(config_file), problem):
         return
     print(
-        f"  ! {config_file} {problem}; ignoring it and using default settings. "
+        f"  ! {paths.home_as_tilde(config_file)} {problem}; ignoring it and using default settings. "
         "Fix or remove it; the next settings write keeps it aside and starts a new one.",
         file=sys.stderr,
     )

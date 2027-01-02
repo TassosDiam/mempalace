@@ -8,6 +8,7 @@ be told: the CLI, MCP server, hooks and miners otherwise run on defaults
 """
 
 import json
+import os
 
 import pytest
 
@@ -95,6 +96,23 @@ def test_unparseable_config_warns_on_load(tmp_path, capsys):
 
     err = capsys.readouterr().err
     assert f"{config_file} does not parse; ignoring it" in err
+
+
+@pytest.mark.parametrize("text, problem", [("{", "does not parse"), ("[]", "is a JSON array")])
+def test_the_warning_does_not_name_the_home_folder(tmp_path, monkeypatch, capsys, text, problem):
+    """It is the line that goes into a report of a bug, and the folder is often a person's name."""
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    folder = tmp_path / ".config" / "mempalace"
+    folder.mkdir(parents=True)
+    (folder / "config.json").write_text(text, encoding="utf-8")
+
+    MempalaceConfig(config_dir=folder)
+
+    err = capsys.readouterr().err
+    shown = os.path.join("~", ".config", "mempalace", "config.json")
+    assert f"  ! {shown} {problem}" in err
+    assert str(tmp_path) not in err
 
 
 def test_object_config_is_quiet(tmp_path, capsys):

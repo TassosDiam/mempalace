@@ -268,6 +268,17 @@ def test_no_server_writes_a_name(cfg, name):
         assert "zero [PERSON_1.2]" in done.stdout and "out [PERSON_1.2]" in done.stdout
 
 
+@pytest.mark.parametrize("name", SERVERS)
+def test_a_damaged_config_does_not_name_the_home_folder(cfg, name):
+    """That it is damaged is said before the filter is in, or while the filter reads its switch."""
+    (cfg.folder / "config.json").write_text("{", encoding="utf-8")
+    home = str(cfg.folder.parent)
+    done = _start(name, cfg, HOME=home, USERPROFILE=home)
+    said = done.stderr + done.stdout
+    assert f"{os.path.join('~', cfg.folder.name, 'config.json')} does not parse" in said, said
+    assert home not in said and not _names(said)
+
+
 def test_with_the_switch_off_a_server_writes_what_it_did(cfg):
     done = _start("full", cfg, MEMPALACE_REDACT_PERSONAL="0")
     assert "one harbour-box\n" in done.stderr and "two Kostas Vren\n" in done.stderr
