@@ -1420,7 +1420,7 @@ def _with_source_bytes(payload: dict) -> dict:
     # The filter of the answer cannot see into base64, so what it would hide goes first. It reads a
     # drawer as a piece of a longer text.
     with counting_hidden(outside_too=True) as hidden:
-        content = output_value(output_piece(payload["content"]))
+        content = output_value(output_piece(payload["content"]), personal=False)
     if content != payload["content"]:
         payload["content"] = content
         payload["source_bytes_note"] = (

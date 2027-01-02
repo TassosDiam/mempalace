@@ -540,6 +540,61 @@ def test_what_every_drawer_shows_can_be_written_back(served, ask):
     assert list(_rows().values()) == texts
 
 
+# Two words of a text that are no name there, as the list has them with a "-". An answer hides them
+# where a tool says them of what it was given.
+NO_NAME = "The Harbour Box stands by harbour-box, and xharbour_boxy too"
+NO_NAME_SHOWN = "The Harbour Box stands by [HOST_1], and xharbour_boxy too"
+
+
+def _in_a_wing_with_a_name(text=NO_NAME, **meta):
+    """A drawer with a name in its id, which a call that gives the id opens."""
+    col = mcp_server._get_collection(create=True)
+    made = {"wing": "harbour-box", "room": "general", "chunk_index": 0, **meta}
+    col.upsert(ids=[f"drawer_harbour-box_general_{1:024x}"], documents=[text], metadatas=[made])
+    (listed,) = _said(_call("mempalace_list_drawers", {}))["drawers"]
+    assert listed["drawer_id"].startswith("drawer_[HOST_1]_general_")
+    return listed["drawer_id"]
+
+
+READERS = {
+    "by its id": lambda drawer: _said(_call("mempalace_get_drawer", {"drawer_id": drawer})),
+    "with others": lambda drawer: _said(_call("mempalace_get_drawers", {"drawer_ids": [drawer]}))[
+        "results"
+    ][0],
+    "light": lambda drawer: _said(_light("mempalace_get_drawer", {"drawer_id": drawer})),
+    "in a wing": lambda drawer: _said(
+        _call("mempalace_list_drawers", {"wing": "[HOST_1]", "include_content": True})
+    )["drawers"][0],
+}
+
+
+@pytest.mark.parametrize("read", READERS.values(), ids=READERS)
+def test_a_drawer_shows_the_same_text_whatever_the_call_opened(served, read):
+    drawer = _in_a_wing_with_a_name()
+    shown = read(drawer)["content"]
+    assert shown == NO_NAME_SHOWN == _shown(NO_NAME)
+    for text, stored in ((shown, NO_NAME), (shown + "\nA line.", NO_NAME + "\nA line.")):
+        _call("mempalace_update_drawer", {"drawer_id": drawer, "content": text})
+        assert list(_rows().values()) == [stored]
+
+
+def test_its_bytes_are_those_of_that_text(served):
+    drawer = _in_a_wing_with_a_name(source_encoding="windows-1252")
+    asked = {"drawer_id": drawer, "include_source_bytes": True}
+    said = _said(_call("mempalace_get_drawer", asked))
+    assert said["content"] == NO_NAME_SHOWN
+    assert base64.b64decode(said["source_bytes_base64"]).decode("windows-1252") == NO_NAME_SHOWN
+
+
+def test_what_a_tool_says_of_its_arguments_still_hides_them():
+    with gates.one_call() as call:
+        gates.reveal_arguments("mempalace_add_drawer", {"content": "[HOST_1]"}, {"text": "content"})
+        assert call.opened is not None
+        said = gates.output_value({"drawer_id": "d", "content": NO_NAME, "error": NO_NAME})
+    assert said["content"] == NO_NAME_SHOWN
+    assert said["error"] == "The [HOST_1] stands by [HOST_1], and x[HOST_1]y too"
+
+
 def test_a_drawer_in_many_pieces_is_written_back_as_a_whole(served):
     """A piece ends in the middle of a name."""
     text = "w" * 792 + " KOSTAS VREN and kostas_vren, " + "a lamp " * 100 + "of Μαρίας here"

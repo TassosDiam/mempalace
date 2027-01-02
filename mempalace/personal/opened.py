@@ -2,7 +2,9 @@
 
 An answer is read for the names in the list, each as a word of its own. What a tool says of its own
 arguments can hold one in another way: glued to other letters, or cut by a limit. So these words are
-looked for in those ways too, in the answer of this call alone.
+looked for in those ways too, in the answer of this call alone. Not in the text of a drawer, which has
+to be shown the same by every call: what an agent writes back is compared with that
+(:mod:`mempalace.personal.before`).
 
 Only long ones are. In "the channel c[PERSON_4]ot be read" the stand-in would say which name it is.
 """

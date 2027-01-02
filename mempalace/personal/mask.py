@@ -152,7 +152,8 @@ class Mask:
             found += known.edges.hits(text)
         for m in _redact._KEEP.finditer(text) if "[redacted " in text else ():
             found += known.edges.beside(text, *m.span())
-        if self._opened is not None:
+        # A drawer shows the same text whatever a call opened: an agent writes it back.
+        if self._opened is not None and not piece:
             found += self._opened.hits(text, reads, said)
         if not found:
             return found
