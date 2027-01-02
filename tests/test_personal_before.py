@@ -15,6 +15,7 @@ from _old_palace import _call, _close, _serve
 from mempalace import mcp_light_server as light, mcp_server, redact_gates as gates
 from mempalace.config import MempalaceConfig
 from mempalace.mcp_server import StandInRefused, validate_tool_arguments
+from mempalace.palace import get_closets_collection
 from mempalace.personal import before, entries, mask, palace_record, reveal
 
 LIST = {
@@ -587,6 +588,63 @@ def test_a_drawer_shows_the_same_text_whatever_the_call_opened(served, read):
     for text, stored in ((shown, NO_NAME), (shown + "\nA line.", NO_NAME + "\nA line.")):
         _call("mempalace_update_drawer", {"drawer_id": drawer, "content": text})
         assert list(_rows().values()) == [stored]
+
+
+# ── And so does the first part of a long one ─────────────────────────────
+
+LONG = f"ren saw it. {NO_NAME}" + ", beside a lamp" * 500
+LONG_SHOWN = f"[PERSON_1] saw it. {NO_NAME_SHOWN}, beside a lamp, beside"
+
+
+def _of_a_list(drawer, palace):
+    asked = {"wing": "[HOST_1]", "include_content": True}
+    return _said(_call("mempalace_list_drawers", asked))["drawers"][0]["content_preview"]
+
+
+def _of_a_duplicate(drawer, palace):
+    asked = {"content": f"[HOST_1] {LONG[:300]}", "threshold": 0.0}
+    return _said(_call("mempalace_check_duplicate", asked))["matches"][0]["content"]
+
+
+def _behind_a_tunnel(drawer, palace):
+    made = {"wing": "[HOST_1]", "room": "door", "content": "A plain note."}
+    assert _said(_call("mempalace_add_drawer", made))["success"]
+    ends = {"source_wing": "[HOST_1]", "source_room": "door", "target_wing": "[HOST_1]"}
+    ends.update(target_room="lamps", target_drawer_id=drawer)
+    assert "error" not in _said(_call("mempalace_create_tunnel", ends))
+    asked = {"wing": "[HOST_1]", "room": "door"}
+    return _said(_call("mempalace_follow_tunnels", asked))[0]["drawer_preview"]
+
+
+def _found(palace, field):
+    """What a search gives of the closet of a file, and of the drawers beside the one it found."""
+    meta = {"wing": "harbour_box", "room": "lamps", "source_file": "/srv/lamp.md"}
+    texts = ["a lantern of brass", LONG, LONG]
+    ids = [f"drawer_harbour-box_general_{n + 2:024x}" for n in range(3)]
+    metas = [{**meta, "chunk_index": n} for n in (1, 0, 2)]
+    mcp_server._get_collection(create=True).upsert(ids=ids, documents=texts, metadatas=metas)
+    closets = get_closets_collection(str(palace), create=True)
+    closets.upsert(ids=["closet_1"], documents=[f"{LONG}, a lantern of brass"], metadatas=[meta])
+    asked = {"query": "a lantern of brass", "wing": "[HOST_1]", "limit": 5}
+    hits = _said(_call("mempalace_search", asked))["results"]
+    (hit,) = [hit for hit in hits if hit["text"] == texts[0]]
+    return hit[field]
+
+
+PREVIEWS = {
+    "in a list": (_of_a_list, 200),
+    "of a duplicate": (_of_a_duplicate, 200),
+    "behind a tunnel": (_behind_a_tunnel, 300),
+    "of a closet": (lambda drawer, palace: _found(palace, "closet_preview"), 200),
+    "beside a result": (lambda drawer, palace: _found(palace, "context"), 10_000),
+}
+
+
+@pytest.mark.parametrize("show, length", PREVIEWS.values(), ids=PREVIEWS)
+def test_a_preview_shows_what_the_drawer_shows(served, show, length):
+    """Its first words are those of a drawer, where a part of a name is hidden too."""
+    shown = show(_in_a_wing_with_a_name(LONG, wing="harbour_box", room="lamps"), served)
+    assert shown.startswith(LONG_SHOWN) and len(shown) < length + 150
 
 
 def test_its_bytes_are_those_of_that_text(served):

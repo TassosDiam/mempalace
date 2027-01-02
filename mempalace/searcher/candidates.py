@@ -115,7 +115,7 @@ def _neighbor_context(indexed: list, matched: int) -> str:
 
     context = "\n\n".join(map(output_piece, neighbors))
     if len(context) > _MAX_HYDRATION_CHARS:
-        context = output_preview(context, _MAX_HYDRATION_CHARS) + (
+        context = output_preview(context, _MAX_HYDRATION_CHARS, piece=True) + (
             f"\n\n[...truncated. {len(indexed)} total drawers. "
             "Use mempalace_get_drawer for full content.]"
         )

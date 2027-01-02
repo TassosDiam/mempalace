@@ -180,7 +180,7 @@ def _closet_boosts(closets_col, *, query: str, n_results: int, where: dict) -> d
 def _closet_preview(document: str) -> str:
     from ..redact_gates import output_preview
 
-    return output_preview(document, 200)
+    return output_preview(document, 200, piece=True)
 
 
 # Folding copies can leave fewer distinct passages than asked for while the

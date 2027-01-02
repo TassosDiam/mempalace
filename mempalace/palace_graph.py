@@ -1108,7 +1108,7 @@ def follow_tunnels(wing: str, room: str, col=None, config=None, record: bool = T
                 for c in connections:
                     did = c.get("drawer_id")
                     if did and did in drawer_map:
-                        c["drawer_preview"] = output_preview(drawer_map[did], 300)
+                        c["drawer_preview"] = output_preview(drawer_map[did], 300, piece=True)
             except Exception:
                 logger.debug("Drawer preview hydration failed", exc_info=True)
 

@@ -42,7 +42,7 @@ def _response_safe_meta(meta):
 def _content_preview(content):
     from ..redact_gates import output_preview
 
-    return output_preview(content, 200) + "..." if len(content) > 200 else content
+    return output_preview(content, 200, piece=True) + "..." if len(content) > 200 else content
 
 
 def _single_drawer_record(col, drawer_id: str):

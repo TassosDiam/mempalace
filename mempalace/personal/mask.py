@@ -89,8 +89,9 @@ class Mask:
 
     def text(self, text: str, names: bool = False, piece: bool = False, said: bool = False) -> str:
         """All of ``text``; the same object when there is nothing in it. ``names`` says that it is a
-        name or an id, ``piece`` that it can have been cut from a longer one, and ``said`` that this
-        package wrote it, so what has a "_" in it or stands in quotes is a name too."""
+        name or an id, and ``piece`` that it is one of a drawer, which can have been cut from a longer
+        one and is shown the same whatever the call opened. ``said`` says that this package wrote it,
+        so what has a "_" in it or stands in quotes is a name too."""
         hits = self._hits(text, names, piece, said)
         return self._shown(text, hits, 0, len(text)) if hits else text
 
