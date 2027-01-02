@@ -95,9 +95,11 @@ class Mask:
         words = self._known.listed.form(name)
         return given.value(name) if words is None else words
 
-    def found(self, text: str, names: bool, piece: bool = False) -> List[Hit]:
-        """What :meth:`text` would hide, in order."""
-        return [hit for hit in self._hits(text, names, piece) if hit.name != _KEPT]
+    def found(self, text: str, names: bool, piece: bool = False, alone: bool = False) -> List[Hit]:
+        """What :meth:`text` would hide, in order. With ``alone`` only what would be hidden wherever
+        ``text`` is cut, as long as that is beside no value (:mod:`mempalace.personal.cutting`)."""
+        hits = self._hits(text, names, piece, alone=alone)
+        return [hit for hit in hits if hit.name != _KEPT]
 
     # ── A text ──
 
@@ -147,16 +149,18 @@ class Mask:
         out.append(text[at:ends])
         return "".join(out)
 
-    def _hits(self, text: str, names: bool, piece: bool, said: bool = False) -> List[Hit]:
+    def _hits(
+        self, text: str, names: bool, piece: bool, said: bool = False, alone: bool = False
+    ) -> List[Hit]:
         known = self._known
         reads = list(readings(text))
         found = self._of_the_list(text, names, piece, reads)
         found += _homes(known.homes, reads)
-        by_rules = list(rules.hits(text, names, reads, self._call, known.off))
+        by_rules = list(rules.hits(text, names, reads, self._call, known.off, alone))
         if piece:
             by_rules += rules.cut_hits(text, self._call, known.off)
         found += by_rules
-        found += self._beside(text, by_rules, names, piece)
+        found += self._beside(text, by_rules, names, piece, alone)
         if said:
             is_name = bytearray(len(text))
             joined = (m for m in _JOINED.finditer(text) if "_" in m.group())
@@ -199,7 +203,9 @@ class Mask:
             found += edges.beside(text, *m.span())
         return found
 
-    def _beside(self, text: str, hits: List[Hit], names: bool, piece: bool) -> List[Hit]:
+    def _beside(
+        self, text: str, hits: List[Hit], names: bool, piece: bool, alone: bool
+    ) -> List[Hit]:
         """What touches one of ``hits``, and is a word of its own once that is hidden: a name of the
         list, or another value."""
         known, found, apart = self._known, [], text
@@ -215,7 +221,7 @@ class Mask:
                 part = apart[begins:ends]
                 reads = list(readings(part))
                 of_list = known.listed.hits(part, names, reads)
-                by_rules = rules.hits(part, names, reads, self._call, known.off)
+                by_rules = rules.hits(part, names, reads, self._call, known.off, alone)
                 for some, edges in ((of_list, touching), (by_rules, near)):
                     for start, end, name, rank in some:
                         hit = Hit(begins + start, begins + end, name, rank)

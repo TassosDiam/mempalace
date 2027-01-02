@@ -167,6 +167,7 @@ from ..palace_graph import (  # noqa: E402
 )
 from ..privacy import redact_private_text  # noqa: E402
 from ..query_sanitizer import sanitize_query, sanitizer_report  # noqa: E402
+from ..redact_gates import in_pieces  # noqa: E402
 from ..retention import REWRITTEN_KEY, is_mined  # noqa: E402
 from ..search_util import chroma_known_wings, known_wings  # noqa: E402
 from ..searcher import (  # noqa: E402

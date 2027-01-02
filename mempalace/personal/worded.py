@@ -72,10 +72,15 @@ def around_numbers(reading: Reading) -> Reading:
     return "\n".join(text[begins:ends] for begins, ends in parts), back_from_part
 
 
-def places(form: Form, text: str) -> Places:
-    """Each value of ``form`` that has its word, and the same value wherever else it is in ``text``."""
+def places(form: Form, text: str, alone: bool = False) -> Places:
+    """Each value of ``form`` that has its word, and the same value wherever else it is in ``text``.
+    Not that one with ``alone``, for a text that is cut: its word can be in another piece."""
     found = list(form.find(text))
-    known = {_plain(text[a:b]) for a, b in found if _has_its_word(form, text, a)}
+    with_word = [(a, b) for a, b in found if _has_its_word(form, text, a)]
+    if alone:
+        yield from with_word
+        return
+    known = {_plain(text[a:b]) for a, b in with_word}
     for start, end in found if known else ():
         if _plain(text[start:end]) in known:
             yield start, end

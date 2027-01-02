@@ -71,10 +71,14 @@ _NUMBER = re.compile(rf"(?:\(\+(?=[0-9]+\))|\+\(?|00)({_CODE})((?:{_MARKS}[0-9])
 _ENDS = re.compile(rf"(?:\(\+(?=[0-9]+\))|\+\(?)({_CODE})((?:{_MARKS}[0-9]){{4,14}}){_MARKS}\Z")
 _GROUP = re.compile("[0-9]+")
 _LEAST = 8  # digits with the code: a few islands have shorter numbers, and so has much else
-# A sum, a version and an exponent: "1.5+49", "x[1]+49", "1e+49".
-_NO_BEGINNING = re.compile(r"(?:[0-9.+)\]]|[0-9][A-Za-z])\Z")
-# "00" is also the beginning of other numbers, and of a part of a UUID.
-_ZEROS = re.compile(r"00(?<![\w.\-/#]00)[1-9]")
+# A sum, a version and an exponent: "1.5+49", "x[1]+49", "1e+49". But "Tel.+49" is a phone.
+_NO_BEGINNING = re.compile(r"(?:[0-9+]|[0-9][.)\]A-Za-z])\Z")
+# "00" is also the beginning of other numbers, and of a part of a UUID, so right behind a mark it has
+# to have the word for a phone before that: "Tel.0044".
+_ZEROS = re.compile(
+    r"00(?:(?<![\w.\-/#]00)|(?<=[.\-]00)(?<=(?:tel|mob|fax|τηλ|κιν|φαξ).00)(?<![^\W_]....00))[1-9]",
+    re.I,
+)
 _NO_END = re.compile(r"[\w\-/]")
 
 

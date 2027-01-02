@@ -76,7 +76,7 @@ import re
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, Iterator, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Tuple
 
 from . import redact as _redact
 from ._env import env_flag, env_str
@@ -914,11 +914,13 @@ def _count_hidden(before, after) -> None:
 
 class Call:
     """What one call of a tool did with the stand-ins in its arguments: ``opened`` is what its answer
-    must not say, and ``kept`` the stand-ins that were taken as they are written."""
+    must not say, and ``kept`` the stand-ins that were taken as they are written. ``put_back`` says
+    that its texts hold real words in the place of some, also where another process put them there."""
 
     def __init__(self) -> None:
         self.opened: Any = None  # mempalace.personal.opened.Opened
         self.kept: Dict[str, None] = {}
+        self.put_back = False
 
 
 _CALL: contextvars.ContextVar[Optional[Call]] = contextvars.ContextVar("call", default=None)
@@ -937,6 +939,19 @@ def one_call() -> Iterator[Call]:
         yield call
     finally:
         _CALL.reset(token)
+
+
+def say_put_back() -> None:
+    """Of the call that runs: who sent it put real words in its texts (:class:`Call`)."""
+    call = _CALL.get()
+    if call is not None:
+        call.put_back = True
+
+
+def is_put_back() -> bool:
+    """Whether the call that runs has such words in its texts."""
+    call = _CALL.get()
+    return call is not None and call.put_back
 
 
 def _mask():
@@ -1138,6 +1153,41 @@ def output_tail(text: str, shown: int) -> str:
 
 # ── What an agent writes back ────────────────────────────────────────────
 
+# The tools that store a long text in pieces, which are read one by one.
+STORE_IN_PIECES = frozenset(
+    ("mempalace_add_drawer", "mempalace_update_drawer", "mempalace_diary_write")
+    + ("mempalace_checkpoint",)
+)
+
+
+def _size_of_a_piece(tool_name: str) -> int:
+    """How long a piece is that ``tool_name`` stores; 0 where it stores a text as a whole."""
+    if tool_name not in STORE_IN_PIECES:
+        return 0
+    from .config import MempalaceConfig
+
+    return max(1, MempalaceConfig().chunk_size)
+
+
+@_fail_closed
+def in_pieces(text: str, size: int, stored: bool = False) -> List[str]:
+    """``text`` in the pieces of ``size`` characters that a drawer is stored in. Where this call put
+    real words in the place of stand-ins, no cut falls in what is hidden from agents: it is a few
+    characters earlier then (:mod:`mempalace.personal.cutting`), or each half would be shown. So it
+    is for a text that was ``stored`` and is cut anew. Any other is cut at the same places always."""
+    size = max(1, size)
+    plain = [text[at : at + size] for at in range(0, len(text), size)] or [text]
+    if len(plain) == 1 or not (stored or is_put_back()) or not personal_enabled():
+        return plain
+    from .personal import cutting, mask
+
+    try:
+        known = mask.current()
+    except _redact.PersonalListUnavailable:
+        known = mask.without_a_list()  # a drawer can be moved without the list
+    with _redact.reading():
+        return cutting.pieces(known, text, size)
+
 
 @_fail_closed
 def reveal_arguments(
@@ -1155,7 +1205,8 @@ def reveal_arguments(
 
     if writes is None:
         writes = tool_name not in READ_TOOLS
-    way = reveal.Arguments(holds, writes=writes, stored=stored)
+    size = _size_of_a_piece(tool_name) if writes else 0
+    way = reveal.Arguments(holds, writes=writes, stored=stored, piece=size)
     try:
         opened = way.of(arguments)
     except reveal.NotOpened as exc:
@@ -1196,7 +1247,7 @@ def reveal_for_a_hub(tool_name: str, arguments):
 
     if given.nothing():
         return arguments
-    opened, way = reveal.for_a_hub(arguments, tool.get("holds", {}))
+    opened, way = reveal.for_a_hub(arguments, tool.get("holds", {}), _size_of_a_piece(tool_name))
     _remember(way)
     return opened if way.opened else arguments
 
@@ -1212,6 +1263,7 @@ def _remember(way) -> None:
     for shown, words in way.opened:
         call.opened.add(shown, words, shown in way.names)
     call.kept.update(way.kept)
+    call.put_back = call.put_back or way.put_back
 
 
 @_fail_closed

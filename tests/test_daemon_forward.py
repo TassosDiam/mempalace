@@ -358,6 +358,16 @@ def test_forward_returns_the_tools_own_result(scripted):
     assert payload["name"] == "mempalace_add_drawer"
     assert payload["arguments"] == {"content": "x"}
     assert payload[daemon_forward.MCP_REPLY_FLAG] is True
+    assert payload[daemon_forward.PUT_BACK_FLAG] is False
+
+
+def test_forward_says_that_real_words_were_put_back(scripted):
+    palace, install = scripted
+    made = install(wait={"id": "job-1", "state": "succeeded", "result": {"success": True}})
+    call = (palace, 99, "mempalace_add_drawer", {"content": "x"}, 4242)
+    daemon_forward.forward_write(*call, wait_seconds=1, put_back=True)
+    ((_, payload),) = made[0].submits
+    assert payload[daemon_forward.PUT_BACK_FLAG] is True
 
 
 def test_forward_returns_a_tool_level_failure_as_a_result(scripted):

@@ -7,6 +7,11 @@ from typing import Iterable, List, NamedTuple
 HOME = "~"  # what the home folder is shown as
 
 
+class NotOpened(Exception):
+    """Why a call is not run: it would store something else than what was meant, or look for it.
+    Holds no name."""
+
+
 class Hit(NamedTuple):
     """``name`` is the stand-in without its brackets, or :data:`HOME`. ``rank`` says how far the text is from what
     was looked for: 0 as it is spelled, 1 in other letters, 2 with another ending or other marks."""

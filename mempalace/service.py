@@ -608,7 +608,9 @@ def run_mcp_tool(payload: dict[str, Any]) -> dict[str, Any]:
     local call would have. Such a call is not ``internal``: the client sees
     what it would have seen locally, not the daemon's fuller error text.
     """
-    from .daemon_forward import MCP_ERROR_KEY, MCP_REPLY_FLAG, MCP_RESULT_KEY
+    from .daemon_forward import MCP_ERROR_KEY, MCP_REPLY_FLAG, MCP_RESULT_KEY, PUT_BACK_FLAG
+    from .hub_client import PUT_BACK
+    from .redact_gates import one_call
 
     reply_as_mcp = bool(payload.get(MCP_REPLY_FLAG))
     name = payload.get("name")
@@ -635,12 +637,13 @@ def run_mcp_tool(payload: dict[str, Any]) -> dict[str, Any]:
         return {"success": False, "error": f"unknown MCP tool: {name}", "exit_code": 2}
     # Whoever handed this over showed the names, and put them back. What is still written as a
     # stand-in is a text.
-    refusal, result = mcp_server.call_tool(
-        "daemon-mcp-tool",
-        {"name": name, "arguments": arguments},
-        internal=not reply_as_mcp,
-        as_written=True,
-    )
+    params = {"name": name, "arguments": arguments}
+    if payload.get(PUT_BACK_FLAG) is True:
+        params["_meta"] = {PUT_BACK: True}
+    with one_call():
+        refusal, result = mcp_server.call_tool(
+            "daemon-mcp-tool", params, internal=not reply_as_mcp, as_written=True
+        )
     if refusal is not None:
         out = _daemon_result_from_mcp_refusal(refusal["error"])
         if reply_as_mcp:

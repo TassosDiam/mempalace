@@ -139,10 +139,9 @@ def tool_diary_write(
         chunk_ids: list[str] = []
         chunk_docs: list[str] = []
         chunk_metas: list[dict] = []
-        for i in range(0, len(entry), chunk_size):
-            chunk_idx = i // chunk_size
+        for chunk_idx, chunk_doc in enumerate(in_pieces(entry, chunk_size)):
             chunk_ids.append(f"{entry_id}_chunk_{chunk_idx:06d}")
-            chunk_docs.append(entry[i : i + chunk_size])
+            chunk_docs.append(chunk_doc)
             chunk_metas.append(
                 {
                     **base_metadata,

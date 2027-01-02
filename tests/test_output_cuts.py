@@ -105,7 +105,7 @@ NOT_SHOWN = {
             *("personal/lookup.py", "personal/names.py", "personal/stored.py"),
             *("personal/numbers.py", "personal/phones.py", "personal/rules.py"),
             *("personal/countries.py", "personal/worded.py"),
-            "personal/before.py",
+            *("personal/bare.py", "personal/before.py"),
         ),
         "they look for what is to be hidden, or for what is asked",
     ),
@@ -243,12 +243,10 @@ CUTS = {
     "mcp_server/tools_diary.py": {
         _LIST: ["entries[last_n:]"],
         _WAL: ["entry[:200]"],
-        _STORE: ["entry[i:i + chunk_size]"],
     },
     "mcp_server/tools_write.py": {
         _LIST: ["_result.failed_files[:20]"],
         _WAL: ["content[:200]", "new_doc[:200]", "record['content'][:200]"],
-        _STORE: ["content[i:i + chunk_size]", "content[start:start + chunk_size]"],
         _PART: ["drawers[offset:offset + limit]", "ordered.ids[offset:offset + limit]"],
     },
     "migrate.py": {
@@ -298,6 +296,11 @@ CUTS = {
     "personal/answers.py": {
         "a model wrote it, and no name in it is cut": ["out[:length]"],
     },
+    "personal/cutting.py": {
+        _STORE: ["self._text[begins:ends]", "self._text[start:]", "self._text[start:cut]"],
+        _LIST: ["self._own[first:second]", "self._own[second:last]"],
+        "a value to compare with, and never shown": ["text[hit.start:hit.end]"],
+    },
     "personal/edit.py": {
         _BYTES: ["forms[:place - 1]", "forms[place:]"],
     },
@@ -330,6 +333,7 @@ CUTS = {
             "text[:shown]",
             "text[start:]",
         ],
+        _STORE: ["text[at:at + size]"],
     },
     "repair.py": {
         _PART: [

@@ -498,28 +498,21 @@ def _collapse_drawer_rows(ids, documents, metadatas):
     return drawers
 
 
-def _build_chunk_rows(drawer_id: str, content: str, meta: dict, chunk_size: int):
+def _build_chunk_rows(
+    drawer_id: str, content: str, meta: dict, chunk_size: int, stored: bool = False
+):
+    """The rows of a text in pieces. ``stored`` is as in :func:`~mempalace.redact_gates.in_pieces`."""
     chunk_size = max(1, int(chunk_size or 1))
 
     base_meta = _safe_meta(meta)
     base_meta.pop("chunk_index", None)
     base_meta["parent_drawer_id"] = drawer_id
 
-    spans = (
-        [(0, "")]
-        if content == ""
-        else [
-            (start, content[start : start + chunk_size])
-            for start in range(0, len(content), chunk_size)
-        ]
-    )
-
     chunk_ids = []
     chunk_docs = []
     chunk_metas = []
 
-    for start, chunk_doc in spans:
-        chunk_index = start // chunk_size
+    for chunk_index, chunk_doc in enumerate(in_pieces(content, chunk_size, stored)):
         chunk_ids.append(f"{drawer_id}_chunk_{chunk_index:06d}")
         chunk_docs.append(chunk_doc)
 
@@ -594,7 +587,8 @@ def tool_add_drawer(
     # (a) Single-doc path: drawer_id row exists (the only id used).
     # (b) Chunked path: probe the LAST chunk id — its presence implies
     #     every earlier chunk also landed, since the batched upsert
-    #     is all-or-nothing.
+    #     is all-or-nothing. A text that was cut beside hidden values can
+    #     have one more, never fewer, so this one is there then too.
     # (c) Legacy unchunked single-row write of oversized content under
     #     drawer_id: probe drawer_id alongside the last chunk id so a
     #     re-call with identical oversized content does not duplicate
@@ -652,10 +646,9 @@ def tool_add_drawer(
         chunk_ids: list[str] = []
         chunk_docs: list[str] = []
         chunk_metas: list[dict] = []
-        for i in range(0, len(content), chunk_size):
-            chunk_idx = i // chunk_size
+        for chunk_idx, chunk_doc in enumerate(in_pieces(content, chunk_size)):
             chunk_ids.append(f"{drawer_id}_chunk_{chunk_idx:06d}")
-            chunk_docs.append(content[i : i + chunk_size])
+            chunk_docs.append(chunk_doc)
             chunk_metas.append(
                 {**base_meta, "chunk_index": chunk_idx, "parent_drawer_id": drawer_id}
             )
@@ -1893,6 +1886,7 @@ def tool_update_drawer(drawer_id: str, content: str = None, wing: str = None, ro
                 new_doc,
                 new_meta,
                 chunk_size,
+                stored=content is None,
             )
 
             col.upsert(ids=chunk_ids, documents=chunk_docs, metadatas=chunk_metas)

@@ -38,6 +38,8 @@ logger = logging.getLogger(__name__)
 
 # Payload flag asking the daemon's mcp_tool job to keep the exact reply.
 MCP_REPLY_FLAG = "mcp_reply"
+# And one that says what hub_client.PUT_BACK does: no text in it is cut in what is hidden from agents.
+PUT_BACK_FLAG = "put_back"
 # Job-result keys carrying that reply: the tool's own result, or the JSON-RPC
 # error object a refused call answered with.
 MCP_RESULT_KEY = "mcp_result"
@@ -170,8 +172,9 @@ def forward_write(
     holder_pid: Optional[int],
     *,
     wait_seconds: Optional[float] = None,
+    put_back: bool = False,
 ):
-    """Run one refused write in the palace's daemon.
+    """Run one refused write in the palace's daemon. ``put_back`` is for :data:`PUT_BACK_FLAG`.
 
     Returns ``(error_response, result)`` shaped like ``call_tool``'s return.
     Raises :class:`NotForwarded` when no forward happened and nothing was
@@ -212,6 +215,7 @@ def forward_write(
         "arguments": dict(arguments),
         "palace_path": canonical,
         MCP_REPLY_FLAG: True,
+        PUT_BACK_FLAG: put_back,
     }
     try:
         job_id = client.submit("mcp_tool", payload)["id"]

@@ -9,7 +9,8 @@ one that stands there between the same words stands for what was stored there.
 Words are compared and no white space, so it does not matter how the lines are broken. Two of them
 beside it have to be the same, or one where no other stand-in has the place: else it is a new one. A
 ``~`` can be anything, as in "~5 days", so it takes the same path behind it, and three words when there
-is no path.
+is no path. Of those without digits two can be of other values, and it takes more to tell them apart
+(:mod:`mempalace.personal.bare`).
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from typing import TYPE_CHECKING, Container, Dict, List, NamedTuple, Optional, S
 
 from .. import redact as _redact
 from ..redact_gates import redact_value
-from . import entries as _entries, rules
+from . import bare as _bare, entries as _entries, rules
 from .edges import OF_WORDS
 from .spans import HOME
 
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
 BETWEEN = "\n\n"  # two texts that were read together
 _LINE = "\n"  # the start and the end of a line, however many are empty
 _TOKEN = re.compile(rf"{_entries.STAND_IN.pattern}|{rules.BARE}|\w+|\n\s*|[^\w\s]")
+_BARE = re.compile(rules.BARE)
 # What follows a ``~`` in the path of a file, as far as it is compared.
 _PATH = re.compile(r"[^\s'\"`<>|;,)~]{0,400}")
 _TO_A_BLANK = re.compile(r"\S*\s?")
@@ -116,6 +118,8 @@ class Before:
             at = 0
             for hit in mask.found(text, names=False, piece=True):
                 stand_in = HOME if hit.name == HOME else f"[{hit.name}]"
+                if _BARE.fullmatch(stand_in):
+                    rules.remember(hit.name, "")  # an agent was shown it, also by another process
                 shown += text[at : hit.start], stand_in
                 length += hit.start - at
                 hidden[length] = text[hit.start : hit.end], hit.rank == OF_WORDS
@@ -131,12 +135,26 @@ class Before:
 
     def links(self, text: str) -> Dict[int, Mark]:
         """Which one each stand-in and each ``~`` in ``text`` was, by where it begins in ``text``.
-        One that is new is not there."""
+        One that is new is not there. Raises :class:`~mempalace.personal.spans.NotOpened` where that
+        cannot be told of one without digits."""
         if text == self.shown:
             return {mark.start: mark for mark in self.marks}
+        out = self._by_what_is_beside(text)
+        for name in sorted({m.group() for m in _BARE.finditer(text)}):
+            there = {mark.start: mark for mark in self.marks if mark.shown == name}
+            if any(mark.is_hidden for mark in there.values()):
+                words = [mark.words for mark in there.values()]
+                placed = _bare.places(self.shown, text, name, words)
+                out.update((start, there[was]) for start, was in placed.items())
+        return out
+
+    def _by_what_is_beside(self, text: str) -> Dict[int, Mark]:
+        """:meth:`links` of all but those without digits."""
         if not self._alike:
             hidden = set()
             for number, (_, token, key, side) in enumerate(self._seen):
+                if _BARE.fullmatch(key):
+                    continue
                 self._alike.setdefault(key, _Alike()).add(number, side)
                 if token != HOME or self.marks[number].is_hidden:
                     hidden.add(key)

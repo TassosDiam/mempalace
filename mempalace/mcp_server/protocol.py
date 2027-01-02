@@ -1025,9 +1025,10 @@ def call_tool(
     # Default to filtering on inspect failure (safe fallback).
     import inspect
 
-    from ..hub_client import written_as_is
+    from ..hub_client import was_put_back, written_as_is
     from ..output_filter import Clean
     from ..redact import SecretPatternsUnavailable
+    from ..redact_gates import say_put_back
 
     schema_props = TOOLS[tool_name]["input_schema"].get("properties", {})
     try:
@@ -1057,6 +1058,8 @@ def call_tool(
         tool_args = {k: v for k, v in tool_args.items() if k in schema_props}
     try:
         as_written = as_written or written_as_is(params)
+        if was_put_back(params):
+            say_put_back()
         tool_args = validate_tool_arguments(tool_name, tool_args, as_written)
     except ToolArgumentError as e:
         message = f"Invalid params for tool {tool_name}: {e}"

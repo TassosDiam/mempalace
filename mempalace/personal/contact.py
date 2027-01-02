@@ -105,10 +105,13 @@ _NUMBER = r"[0-9]{1,3}"
 # A pattern that begins with a digit is looked for six times as fast as one that looks back first.
 _FIRST_NUMBER = r"[0-9](?<![0-9].)(?<![0-9]\..)[0-9]{0,2}"
 _IPV4 = re.compile(rf"{_FIRST_NUMBER}(?:\.{_NUMBER}){{3}}(?!\.?[0-9])")
-_IPV6 = re.compile(
-    r"(?:(?<![0-9A-Za-z:.])|(?<=[G-Zg-z]:))"
-    r"(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:])"
+# At no letter, or behind a word that is no group of one: "addr:", "IPv6:", "ip6:". "AAAA:", as the
+# name of a record, could be one.
+_IPV6_FROM = (
+    r"(?:(?<![0-9A-Za-z:.])|(?<=[G-Zg-z]:)|(?<=[G-Zg-z]6:)"
+    r"|(?<=[Aa]{4}:)(?<![0-9A-Za-z:.][Aa]{4}:))"
 )
+_IPV6 = re.compile(rf"{_IPV6_FROM}(?:[0-9A-Fa-f]{{0,4}}:){{2,7}}[0-9A-Fa-f]{{0,4}}(?![0-9A-Za-z:])")
 _TWO_MARKS = re.compile(r":[0-9A-Fa-f]{0,4}:")
 # What says that four numbers are a version: the word, "v", what a package manager compares with, and
 # the name of a program as a browser says it ("Chrome/120.0.0.0").
@@ -161,13 +164,12 @@ def addresses(text: str, names: bool) -> Places:
             continue
         # Its first group is before the first of these, or the word for it, "addr:".
         places = range(max(last, marks.start() - 4), marks.start() + 2)
-        m = next(filter(None, (_IPV6.match(text, at) for at in places)), None)
-        if m is None:
-            continue
-        last = m.end()
-        # Two groups are as often code, "a::b".
-        if sum(map(bool, m.group().split(":"))) >= 3 and _is_public(m.group()):
-            yield m.span()
+        for m in filter(None, (_IPV6.match(text, at) for at in places)):
+            last = m.end()
+            # Two groups are as often code, "a::b".
+            if sum(map(bool, m.group().split(":"))) >= 3 and _is_public(m.group()):
+                yield m.span()
+                break
 
 
 def _is_a_version(text: str, start: int, end: int, parts: Sequence[str]) -> bool:
@@ -185,7 +187,7 @@ _IP_BEGINS = re.compile(
 
 
 _GROUP = "[0-9A-Fa-f]{0,4}"
-_IPV6_ENDS = re.compile(rf"(?<![0-9A-Za-z:.])[23][0-9A-Fa-f]{{3}}(?::{_GROUP}){{2,7}}\Z")
+_IPV6_ENDS = re.compile(rf"{_IPV6_FROM}[23][0-9A-Fa-f]{{3}}(?::{_GROUP}){{2,7}}\Z")
 _IPV6_BEGINS = re.compile(rf"{_GROUP}(?::{_GROUP}){{2,7}}(?![0-9A-Za-z:])")
 # No clock and no number of a line looks so.
 _A_LETTER_AND_A_DIGIT = re.compile(r"[0-9][A-Fa-f]|[A-Fa-f][0-9]")

@@ -677,12 +677,16 @@ def test_a_drawer_in_many_pieces_is_written_back_as_a_whole(served):
     shown = _said(_call("mempalace_get_drawer", {"drawer_id": drawer}))["content"]
     assert "[PERSON_1]" in shown and "KOSTAS" not in shown
     _call("mempalace_update_drawer", {"drawer_id": drawer, "content": shown})
-    assert _rows() == stored
+    assert "".join(_rows().values()) == text and _rows().keys() == stored.keys()
     changed = shown.replace("a lamp of", "a key of")
     _call("mempalace_update_drawer", {"drawer_id": drawer, "content": changed})
     assert "".join(_rows().values()) == text.replace("a lamp of", "a key of")
     # And so is one of its pieces, which begins or ends with a part of the name.
-    for piece, was in _rows().items():
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("MEMPALACE_REDACT_PERSONAL", "0")
+        _call("mempalace_update_drawer", {"drawer_id": drawer, "content": text})
+    assert _rows() == stored
+    for piece, was in stored.items():
         shown = _said(_call("mempalace_get_drawer", {"drawer_id": piece}))["content"]
         _call("mempalace_update_drawer", {"drawer_id": piece, "content": shown})
         assert was in _rows().values()
@@ -691,12 +695,19 @@ def test_a_drawer_in_many_pieces_is_written_back_as_a_whole(served):
 @pytest.mark.parametrize("ask", [_call, _light], ids=["full", "light"])
 def test_a_long_entry_of_the_diary_shows_no_part_of_a_name(served, ask):
     """Each of its pieces is an entry there, and one of them ends in the middle of a name."""
-    given = {"agent_name": "bob", "entry": "w" * 795 + " [PERSON_1] met them. " + "a lamp " * 100}
+    entry = "w" * 795 + " Kostas Vren met them. " + "a lamp " * 100
+    given = {"agent_name": "bob", "entry": entry}
     assert _said(_call("mempalace_diary_write", given))["chunks"] == 2
     assert sorted(text[:8] for text in _rows().values()) == ["as Vren ", "w" * 8]
     said = _said(ask("mempalace_diary_read", {"agent_name": "bob"}))["entries"]
     shown = sorted(entry["content"] for entry in said)
     assert shown[0].startswith("[PERSON_1] met them.") and shown[1] == "w" * 795 + " [PERSON_1]"
+
+
+def test_an_entry_with_a_stand_in_is_not_cut_in_the_name(served):
+    given = {"agent_name": "bob", "entry": "w" * 795 + " [PERSON_1] met them. " + "a lamp " * 100}
+    assert _said(_call("mempalace_diary_write", given))["chunks"] == 2
+    assert sorted(text[:12] for text in _rows().values()) == ["Kostas Vren ", "w" * 12]
 
 
 def test_the_answer_says_what_stayed_and_none_of_the_words(served):

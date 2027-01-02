@@ -8,9 +8,11 @@ This is the one way to all of them. In ``config.json`` ``personal_rules_off`` tu
 and ``personal_countries`` says of which countries the forms are looked for.
 
 A value is shown as its kind and eight digits, ``[EMAIL_c5658306]``. They are made of the value as it
-is written, with the key of this machine, so one value has one stand-in in the whole palace, and
-nobody can try values against it. Where there is no key it is ``[EMAIL]``. What one stands for is
-remembered by the process that showed it (:mod:`mempalace.personal.given`).
+is written, with the key of this machine, so one value has one stand-in in the whole palace, and who
+has only the digits cannot try values against them. Who has the tools can: what an agent writes is
+shown to it with the same digits, so it learns whether a value that it guessed is there. Where there
+is no key it is ``[EMAIL]``. What one stands for is remembered by the process that showed it
+(:mod:`mempalace.personal.given`).
 """
 
 from __future__ import annotations
@@ -153,9 +155,11 @@ def hits(
     reads: Sequence[Reading],
     called: Called,
     but: FrozenSet[str] = frozenset(),
+    alone: bool = False,
 ) -> Iterator[Hit]:
     """Every value in ``text`` of each kind and country ``but`` those, also where two overlap.
-    ``reads`` are its :func:`~mempalace.personal.reading.readings`."""
+    ``reads`` are its :func:`~mempalace.personal.reading.readings`, and ``alone`` is as in
+    :func:`~mempalace.personal.worded.places`."""
     found: List[Hit] = []
     for rule, find in RULES.items():
         if rule not in but:
@@ -163,7 +167,7 @@ def hits(
             found += _found(text, 0, rule, reads, within, called, _RANK)
     near = [worded.around_numbers(read) for read in reads]
     for form in forms(but) if any(read for read, _ in near) else ():
-        within = functools.partial(worded.places, form)
+        within = functools.partial(worded.places, form, alone=alone)
         found += _found(text, 0, form.kind, near, within, called, _RANK)
     return _each_with_one_end(found)
 

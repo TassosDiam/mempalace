@@ -255,6 +255,9 @@ class HubHidesOtherNames(egress.EgressRefused):
 # In the ``_meta`` of a call: its arguments are what was said in a conversation or typed by the user.
 # A stand-in in them is a part of that, so nobody puts a name in its place.
 AS_WRITTEN = "mempalace/as_written"
+# And this: real words were put in its arguments in the place of stand-ins. Who runs it sees only the
+# words, and must not cut a text in them (:func:`mempalace.redact_gates.in_pieces`).
+PUT_BACK = "mempalace/put_back"
 
 
 def _redact_request(request: Mapping):
@@ -269,21 +272,34 @@ def _redact_request(request: Mapping):
     from .redact_gates import redact_tool_arguments, reveal_for_a_hub
 
     name, arguments = str(params.get("name")), params["arguments"]
+    meta = {}
     try:
         if not written_as_is(params):
             arguments = reveal_for_a_hub(name, arguments)
+            if arguments is not params["arguments"]:
+                given = params.get("_meta")
+                meta = {"_meta": {**(given if isinstance(given, Mapping) else {}), PUT_BACK: True}}
         arguments = redact_tool_arguments(name, arguments)
     except SecretPatternsUnavailable as exc:
         raise HubRedactionUnavailable(f"{why_unavailable(exc)}; nothing was sent") from exc
     if arguments is params["arguments"]:
         return request
-    return {**request, "params": {**params, "arguments": arguments}}
+    return {**request, "params": {**params, "arguments": arguments, **meta}}
 
 
 def written_as_is(params) -> bool:
     """Whether the ``params`` of a call say :data:`AS_WRITTEN`."""
+    return _says(params, AS_WRITTEN)
+
+
+def was_put_back(params) -> bool:
+    """Whether they say :data:`PUT_BACK`."""
+    return _says(params, PUT_BACK)
+
+
+def _says(params, what: str) -> bool:
     meta = params.get("_meta") if isinstance(params, Mapping) else None
-    return isinstance(meta, Mapping) and meta.get(AS_WRITTEN) is True
+    return isinstance(meta, Mapping) and meta.get(what) is True
 
 
 def _check_of_names(request: Mapping):

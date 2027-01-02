@@ -17,7 +17,7 @@ from . import rules
 from .before import Before
 from .mask import Mask
 from .reveal import Arguments
-from .spans import HOME
+from .spans import HOME, NotOpened
 
 # A model can leave the brackets out.
 _BARE = re.compile(rf"(?<![\w\[]){rules.WITHOUT_BRACKETS}(?![\w\]])")
@@ -41,7 +41,10 @@ class Answers:
             bare.difference_update(_BARE.findall(self._before.shown))  # these are in the text
             said = _BARE.sub(lambda m: f"[{m[0]}]" if m[0] in bare else m[0], said)
             way = Arguments({}, writes=True, mask=self._mask, in_a_drawer=False)
-            out = way.put_in(said, self._before)
+            try:
+                out = way.put_in(said, self._before)
+            except NotOpened:
+                return None
             stored = {mark.shown for mark in self._before.marks if not mark.is_hidden}
             if not way.kept.keys() <= stored:
                 return None

@@ -81,6 +81,7 @@ An agent uses a stand-in as the name: in a question, in the name of a wing or an
 - **A drawer that an agent changes keeps its words.** A stand-in between the same words as before stands for what was stored there, with its case and spelling.
 - **Some stay as they are written.** In `x[PERSON_1]y` the name would be shown, so the stand-in is stored, and the answer lists it under `kept_as_text`. The same goes for one that stands for nothing in your list. Where that would change what a call means, as in an id, a path or the name of a wing, the call is refused and the message says why.
 - **One from a rule is known to the server that showed it, until that stops.** Nothing of it is written to a file. In a later session the agent has to read the drawer again first: until then the stand-in is kept as text, or the call is refused. One that is already in the drawer that an agent changes stays what it was.
+- **A long text is stored in pieces** of 800 characters, which can be read one by one. It is cut a little earlier where that is needed, never inside a value that was put back. Each piece is read by itself, so in such a text a value that needs a word needs it beside each place where it is written. Else the stand-in is stored as text there, or the call is refused where the drawer would lose the value.
 - **An example is taken for the name.** `the docs show [PERSON_1]` is stored with the name in it. Agents are told to write `[PERSON_n]` about the stand-ins themselves.
 - **What a hook stores from a conversation stays word for word**, with the stand-ins that the agent said.
 - **A patch or another artifact is stored as it is given.** One with names in it is not shown to an agent as a patch that applies. `mempalace artifact get ID --out FILE` writes it to a file as it was stored.
@@ -140,7 +141,7 @@ Your sessions are still stored. An agent can still write, and is told that the c
 
 If you began a new list on purpose, delete `.mempalace/personal_list.json` in the folder of the palace. MemPalace keeps there how long your list was, and no name.
 
-The digits come from `redaction.key`, the same key as [for secrets](/guide/redaction#when-it-cannot-work). While it is damaged, a value is shown as `[EMAIL]` and a mark as `~?`, and neither can be put back.
+The digits come from `redaction.key`, the same key as [for secrets](/guide/redaction#when-it-cannot-work). While it is damaged, a value is shown as `[EMAIL]` and a mark as `~?`, and two addresses look the same. In the drawer that an agent changes, each `[EMAIL]` goes back where the words beside it say which value it was. Where they do not, the call is refused and the drawer stays as it is. Anywhere else `[EMAIL]` is stored as text, and a name with `~?` cannot be put back.
 
 ## With a Shared Server
 
@@ -149,12 +150,13 @@ The hub is the one that puts a name back, so it needs the same list as your sess
 ## What It Does Not Do
 
 - **Make you anonymous.** What is said of `[PERSON_1]` can tell who that is, and an agent that searches for a name sees what comes back. Under the GDPR it is still personal data.
+- **Keep a guess from being tried.** The digits tell nobody the value. But an agent that writes `born 12/03/1984` itself is shown the stand-in of that date, and so learns whether a drawer has the same one. The score of a search tells it too, also of a part of the value. So an agent that sets out to can find a value that it nearly knows, or one with few possibilities, as a date of birth.
 - **Hide what an agent learns elsewhere.** Your message, a file it opens, `git log` and the folder it works in show what they hold. An agent with a shell can also read the palace and `personal.json` as files.
 - **Know a name that is not in your list**, or the home folder of somebody else, as `/home/nikos/plan.md`.
 - **Tell two people of one name apart.** With `Maria` in your list, `Maria Pappa` is shown as `[PERSON_1.2] Pappa`.
 - **Find a number without its word.** `094019245 is the ΑΦΜ` stays, since the word is behind it, and so does a number whose word is on another line or only in the head of a table. `ID: 123987` and `call me at 694 731 5528` stay too, since many other numbers are written like that.
 - **Know every way to write one.** `born 19840312`, a birthday without its year, and `37°58'45"N` stay. The number of an identity card is known as one or two letters and six digits.
-- **Hide all of what was cut.** A drawer can end inside a name or a number. Three letters or more of a name are hidden there, and with them a whole word that ends or begins like one of your names. Of a number, the part that is there is hidden when it is long enough to be known: ten digits of a card in its groups, three numbers of an IP. What is before the `@` of an address or behind it can be seen there, and so can the end of a phone without its country code and of a number that needs a word.
+- **Hide all of what was cut.** A drawer that was mined, or written with the real words, can end inside a name or a number. Three letters or more of a name are hidden there, and with them a whole word that ends or begins like one of your names. Of a number, the part that is there is hidden when it is long enough to be known: ten digits of a card in its groups, three numbers of an IP. What is before the `@` of an address or behind it can be seen there, and so can the end of a phone without its country code and of a number that needs a word.
 - **Keep a whole word at such an edge hidden for good.** When an agent adds text on that side of the drawer, a name that was cut is stored whole, and a whole word as it was. From then on `Maria` is shown there if only `Maria Lanari` is in your list.
 
 It can also hide what is not personal: a date near the word `born`, a number in the first 40 characters of a drawer, or the name of your account in the address of a page. Turn that rule off, or take that form out of your list. Nothing is lost, since the palace has the real words.

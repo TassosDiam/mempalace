@@ -600,10 +600,16 @@ def _forward_peer_refused_write(req_id, tool_name: str, tool_args: dict, refusal
     if not isinstance(data, dict) or data.get("holder") != "daemon":
         return None
     from ..daemon_forward import NotForwarded, forward_write
+    from ..redact_gates import is_put_back
 
     try:
         return forward_write(
-            _config.palace_path, req_id, tool_name, tool_args, data.get("holder_pid")
+            _config.palace_path,
+            req_id,
+            tool_name,
+            tool_args,
+            data.get("holder_pid"),
+            put_back=is_put_back(),
         )
     except NotForwarded as exc:
         data["daemon_forward"] = _error_text(exc)

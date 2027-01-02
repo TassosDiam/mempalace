@@ -166,6 +166,66 @@ def test_what_an_agent_writes_is_stored_as_the_page_says(served, monkeypatch):
     assert "x[PERSON_1]y, and the docs show Maria Lanari and [PERSON_n]" in _stored(monkeypatch)
 
 
+def _add_and_read(monkeypatch, content):
+    """The id of a new drawer with the real words in it, and how an agent reads it."""
+    with monkeypatch.context() as mp:
+        mp.setenv("MEMPALACE_REDACT_PERSONAL", "0")
+        given = {"wing": "shop", "room": "general", "content": content}
+        drawer = _json(_call("mempalace_add_drawer", given))["drawer_id"]
+    return drawer, _json(_call("mempalace_get_drawer", {"drawer_id": drawer}))["content"]
+
+
+def test_a_long_text_is_not_cut_in_a_value(served, monkeypatch):
+    section = _section("What an Agent Writes")
+    assert "never inside a value that was put back" in section
+    _, shown = _add_and_read(monkeypatch, "the office is 85.72.14.9")
+    content = f"{'a lamp ' * 112}{shown}"
+    asked = {"wing": "shop", "room": "general", "content": content}
+    pieces = _json(_call("mempalace_add_drawer", asked))["chunk_ids"]
+    read = [_json(_call("mempalace_get_drawer", {"drawer_id": one}))["content"] for one in pieces]
+    assert len(read) == 2 and "".join(read) == content
+    assert "a value that needs a word needs it beside each place" in section
+    _, shown = _add_and_read(monkeypatch, "ΑΦΜ 094019245")
+    name = shown.partition(" ")[2]
+    answer = _call(
+        "mempalace_add_drawer", {**asked, "content": f"{shown}\n{'a lamp ' * 120}\n{name}"}
+    )
+    assert _json(answer, 1)[output_filter.KEPT_KEY] == [name]
+
+
+def test_who_has_the_tools_can_try_a_guess(served, monkeypatch):
+    section = _section("What It Does Not Do")
+    assert "**Keep a guess from being tried.**" in section and "`born 12/03/1984`" in section
+    _, shown = _add_and_read(monkeypatch, "the owner was born 12/03/1984")
+    name = shown.rpartition(" ")[2]
+    for day, is_it in (("12/03/1984", True), ("13/03/1984", False)):
+        said = _call("mempalace_kg_query", {"entity": f"born {day}"})
+        assert (name in json.dumps(said)) is is_it
+    scores = []
+    for day in ("12/03/1984", "05/07/1961"):
+        found = _json(_call("mempalace_search", {"query": day, "wing": "shop"}))["results"]
+        scores.append(found[0]["bm25_score"])
+    assert scores[0] > 0 == scores[1]
+
+
+def test_without_the_key_a_drawer_can_still_be_changed(served, monkeypatch):
+    section = _section("When It Cannot Work")
+    assert "goes back where the words beside it say which value it was" in section
+    monkeypatch.setattr(rules, "caller", lambda: lambda kind, value: kind)
+    was = "Maria: maria@kettle.gr. Shop: shop@kettle.gr. Thanks"
+    drawer, shown = _add_and_read(monkeypatch, was)
+    assert shown == "[PERSON_1.2]: [EMAIL]. Shop: [EMAIL]. Thanks"
+    asked = {"drawer_id": drawer, "content": "Shop: [EMAIL]. Thanks"}
+    _call("mempalace_update_drawer", asked)
+    assert "Shop: shop@kettle.gr. Thanks" in _stored(monkeypatch)
+    was = f"At home. {was}"
+    drawer, _ = _add_and_read(monkeypatch, was)
+    asked = {"drawer_id": drawer, "content": "Write to [EMAIL]. Thanks"}
+    answer = _call("mempalace_update_drawer", asked)
+    assert answer["error"]["message"].endswith("The call was not run")
+    assert was in _stored(monkeypatch)
+
+
 def test_a_call_about_a_name_that_nobody_knows_is_refused(served):
     answer = _call("mempalace_list_drawers", {"wing": "[PERSON_9]"})
     assert "stands for nothing known here. The call was not run" in answer["error"]["message"]

@@ -45,13 +45,13 @@ from typing import (
 
 from .. import paths, redact as _redact
 from ..redact import PersonalListUnavailable
-from . import entries as _entries, mask as _mask, names as _names, rules
+from . import cutting, entries as _entries, mask as _mask, names as _names, rules
 from .before import Before
 from .edges import OF_WORDS
 from .fields import AGENT, ID as OF_AN_ID, WING, kind_of
 from .lookup import Lookup, NotFound, Place
 from .reading import readings
-from .spans import HOME
+from .spans import HOME, NotOpened
 
 if TYPE_CHECKING:
     from .stored import Stored
@@ -63,6 +63,7 @@ KINDS = frozenset((TEXT, QUERY, NAME, ID, PATH, EXACT, OVER, PLAIN, FIELDS))
 # A question and an entity take a stand-in without its brackets too: people leave them out.
 _WITHOUT_BRACKETS = frozenset(["entity"])
 _BARE = re.compile(rf"(?<!\w)({rules.WITHOUT_BRACKETS})(?!\w)")
+_BARE_KIND = re.compile(rules.BARE)
 # One that a rule gave, also one that is not here.
 _OF_A_RULE = re.compile(r"[A-Z]+_[0-9a-f]{8}")
 _WORD = re.compile(r"[^\W_]{3,}")
@@ -70,11 +71,6 @@ _WORD = re.compile(r"[^\W_]{3,}")
 _MARKED = re.compile(rf"(\b{rules.WITHOUT_BRACKETS}(?:\][^\s~]{{0,200}})?)" + _names.MARK.pattern)
 # How often a text is read again after some of it was closed. Each time takes as long as the text.
 _ROUNDS = 4
-
-
-class NotOpened(Exception):
-    """Why a call is not run: it would store something else than what was meant, or look for it.
-    Holds no name."""
 
 
 class _StandIn(NamedTuple):
@@ -91,7 +87,7 @@ class Arguments:
     """The way back for the arguments of one call. ``opened`` is what it opened, each stand-in with
     words that it stood for, and ``kept`` what stays as it is written. ``stored`` gives where a name
     is looked for that its stand-in does not say, and ``in_a_drawer`` says that a text is stored as
-    all of a drawer."""
+    all of a drawer. One that is longer than ``piece`` is stored in pieces, where that is not 0."""
 
     def __init__(
         self,
@@ -100,6 +96,7 @@ class Arguments:
         mask: Optional[_mask.Mask] = None,
         stored: Optional[Callable[[], "Stored"]] = None,
         in_a_drawer: bool = True,
+        piece: int = 0,
     ):
         self._kinds = {
             name: kind for kind, names in holds.items() if kind != FIELDS for name in names.split()
@@ -108,7 +105,11 @@ class Arguments:
         self._read = mask is not None
         self._known = mask  # stays None where the list cannot be used
         self._stored, self._looks = stored, None
-        self._in_a_drawer = in_a_drawer
+        self._in_a_drawer, self._piece = in_a_drawer, piece
+        self._over = ""  # the text that another one is put over
+        self._shown_before: Optional[Set[str]] = None  # its values that one of its pieces shows
+        self._far: Set[str] = set()  # the stand-ins that only the same value far away would hide
+        self.put_back = False  # whether a text holds something in the place of what was written
         self.opened: Dict[Tuple[str, str], None] = {}
         self.names: Set[str] = set()  # the stand-ins in ``opened`` that were a name, or in one
         self.kept: Dict[str, None] = {}
@@ -258,7 +259,8 @@ class Arguments:
     def _put_over(self, text: str, where: str, drawer: Any) -> str:
         """A text that is put over the one of ``drawer``."""
         found = self._stand_ins(text)
-        if not (found or HOME in text) or not self._list_is_read():
+        # One without digits can be of this drawer also where this process never showed it.
+        if not (found or HOME in text or _BARE_KIND.search(text)) or not self._list_is_read():
             return self._string(text, where, TEXT)
         if self._stored is None:
             raise NotOpened(f"'{where}' is put over a text that is not known here")
@@ -268,11 +270,13 @@ class Arguments:
             why = f"is put over a text that cannot be read ({type(exc).__name__})"
             raise NotOpened(f"'{where}' {why}") from None
         before = Before(self._mask, was)  # without one all of them are new
+        self._over, self._shown_before = before.text, None
         if text == before.shown:  # as it was, whatever a check would say of it
             links = before.links(text)
             self._keep(one for one in found if not links[one.start].is_hidden)
             hidden = (mark for mark in links.values() if mark.is_hidden and mark.shown != HOME)
             self.opened.update(((mark.shown, mark.words), None) for mark in hidden)
+            self.put_back = any(mark.is_hidden for mark in links.values())
             return before.text
         return self.put_in(text, before)
 
@@ -330,6 +334,17 @@ class Arguments:
             lost = {number for number in left if found[number].there}
             if not lost:
                 break
+            for shown in (found[number].shown for number in sorted(lost)):
+                if shown in self._far:
+                    raise NotOpened(
+                        f"a text holds {shown} far from the word that says what it is, and a long "
+                        "text is stored in pieces. Write that word beside it"
+                    )
+                if _BARE_KIND.fullmatch(shown):  # as a text it would stand for nothing
+                    raise NotOpened(
+                        f"a text holds {shown}, and the stored value would be shown there. Write it "
+                        "as a word of its own, and beside it the word that says what it is"
+                    )
             found = [
                 _StandIn(one.start, one.end, one.shown, self._mask.form(one.shown[1:-1]))
                 if number in lost
@@ -420,9 +435,16 @@ class Arguments:
             if len(good) == len(left):
                 said = (one for one in left if one.shown != HOME)
                 self.opened.update(((one.shown, one.words or ""), None) for one in said)
+                self.put_back = self.put_back or bool(left)
                 return "".join(_pieces(text, left, str)), left
             left = [one for one in left if one in good]
         return text, []
+
+    def _was_shown(self, value: Optional[str]) -> bool:
+        """Whether a piece of the text that this one is put over showed the ``value`` already."""
+        if self._shown_before is None:
+            self._shown_before = cutting.shown(self._mask, self._over, self._piece)
+        return value in self._shown_before
 
     def _hidden(
         self,
@@ -440,20 +462,28 @@ class Arguments:
         pieces[0], pieces[-1] = quote + pieces[0], pieces[-1] + quote
         whole = "".join(pieces)
         ends = list(itertools.accumulate(map(len, pieces)))
-        hits = self._mask.found(whole, names, piece)
-        starts = [hit.start for hit in hits]
-        hidden, parts = set(), set()
-        for one, begins, end in zip(left, ends[::2], ends[1::2]):
-            i = bisect.bisect_right(starts, begins) - 1
-            is_hidden = i >= 0 and hits[i].end >= end
-            if is_hidden or one.at_the_edge:
-                hidden.add(one)
-            if is_hidden and hits[i].rank >= OF_WORDS and one.there:
-                parts.add(one)
         # The secrets are taken out before it is stored, and one can be a part of a value: in
         # "http://a:name@host" the name is a password.
         with _redact.reading():
             clean = _redact.redact(whole)
+        hits = self._mask.found(whole, names, piece)
+        starts = [hit.start for hit in hits]
+        near = set(starts)
+        if 0 < self._piece < max(len(whole), len(clean)):
+            # Its pieces are read one by one, and the word of a value can be in another one.
+            alone = self._mask.found(whole, names, piece, alone=True)
+            near = {hit.start for hit in alone}
+        hidden, parts = set(), set()
+        for one, begins, end in zip(left, ends[::2], ends[1::2]):
+            i = bisect.bisect_right(starts, begins) - 1
+            is_hidden = i >= 0 and hits[i].end >= end
+            if is_hidden and hits[i].start not in near and not self._was_shown(one.words):
+                is_hidden = False
+                self._far.add(one.shown)
+            if is_hidden or one.at_the_edge:
+                hidden.add(one)
+            if is_hidden and hits[i].rank >= OF_WORDS and one.there:
+                parts.add(one)
         if clean == whole:
             return hidden, parts
         torn = set()
@@ -542,7 +572,7 @@ def _is_looked_for(text: str, where: str) -> bool:
 
 
 def for_a_hub(
-    arguments: Mapping[str, Any], holds: Mapping[str, str]
+    arguments: Mapping[str, Any], holds: Mapping[str, str], piece: int = 0
 ) -> Tuple[Dict[str, Any], Arguments]:
     """``arguments`` of a tool that a hub runs, with the stand-ins of a rule opened that this process
     gave: the hub does not remember what they stand for. All else is the hub's to open, and so is
@@ -552,7 +582,7 @@ def for_a_hub(
         # What is stored is not known here, where one that is put over a text is as in any text.
         kind = TEXT if kind == OVER else kind
         kinds[kind] = f"{kinds.get(kind, '')} {names}"
-    way = Arguments(kinds, writes=False, mask=_mask.of_the_rules())
+    way = Arguments(kinds, writes=False, mask=_mask.of_the_rules(), piece=piece)
     out = {}
     for name, value in arguments.items():
         is_question = way._kinds.get(name) == QUERY and isinstance(value, str)
