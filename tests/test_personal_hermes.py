@@ -123,6 +123,13 @@ def test_a_diary_entry_is_stored_with_the_name(hermes, call):
     assert "met Kostas Vren today" in "".join(_stored(hermes).values())
 
 
+def test_a_long_entry_of_the_diary_shows_no_part_of_a_name(hermes, call):
+    """Each of its pieces is an entry there, and one of them ends in the middle of a name."""
+    assert call("diary_write", entry="w" * 795 + " [PERSON_1] met them")["success"]
+    said = sorted(entry["entry"] for entry in call("diary_read")["entries"])
+    assert said == ["[PERSON_1] met them", "w" * 795 + " [PERSON_1]"]
+
+
 @pytest.mark.parametrize(
     "tool, arguments",
     [

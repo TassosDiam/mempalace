@@ -22,13 +22,13 @@ from .edges import Edges
 from .fields import (
     FIELDS,
     FILE,
-    HAS_PIECES,
     KEYED_BY_NAMES,
     MAY_BE_A_REPOSITORY,
     NAMES,
     OTHER,
     PIECES,
     SAID,
+    has_pieces,
     kind_of,
 )
 from .listed import Listed
@@ -202,7 +202,7 @@ class Mask:
         return value
 
     def _record(self, value: Dict[Any, Any], named_keys: str) -> Any:
-        piece = not HAS_PIECES.isdisjoint(value) or ("wing" in value and "room" in value)
+        piece = has_pieces(value)
         out, names = {}, {}
         for key, item in value.items():
             is_text = isinstance(key, str)

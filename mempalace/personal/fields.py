@@ -8,6 +8,7 @@ a field that is missing from the list hides too much, and shows nothing.
 from __future__ import annotations
 
 import re
+from typing import Any, Mapping
 
 # The name of a wing, a room, an agent or an entity, or an id that is made of some. The tools change
 # the case of these and the marks in them.
@@ -68,12 +69,17 @@ KEYED_BY_NAMES = {
     "wings": WING,
 }
 
-# A text that can have been cut from a longer one, in a record with one of the keys below: it is one of
-# a drawer, or of an event that a hub cut before it was read here.
+# A text that can have been cut from a longer one, in a record that :func:`has_pieces`: it is one of a
+# drawer, or of an event that a hub cut before it was read here.
 PIECES = frozenset(
-    "body closet_preview content content_preview context drawer_preview excerpt preview text".split()
+    """
+    body closet_preview content content_preview context drawer_preview entry excerpt preview text
+    """.split()
 )
 HAS_PIECES = frozenset("body_truncated chunk_index drawer_id parent_drawer_id".split())
+# Or all of one of these: where a drawer is, and an entry of the diary, which names no drawer, as the
+# server gives it and as Hermes does.
+_TOGETHER = tuple(frozenset(keys.split()) for keys in ("room wing", "timestamp topic", "entry ts"))
 
 # What this package says in its own words. It can name a wing, an id or a file.
 SAID = frozenset(
@@ -105,7 +111,7 @@ FIELDS = (
         deleted_meta description desktop_toast details diary direction distance distance_metric
         distinct_results_truncated divergence drawer drawer_index drawers dry_run duplicate
         duplicates effective_distance egress_policy embedder embedding_device embedding_function
-        enabled ended entries entry entry_preview error_class error_count estate_source event events
+        enabled ended entries entry_preview error_class error_count estate_source event events
         expired_facts explicit_tunnels fact facts failed_files failure_kind fallback fast_path filed
         filed_at files_failed filtered_by_max_distance filters follow future_facts gitignored
         graph_stats hallways handoff historical_facts hlc hnsw_capacity hnsw_count holder holder_pid
@@ -137,6 +143,11 @@ FIELDS = (
         """.split()
     )
 )
+
+
+def has_pieces(record: Mapping[Any, Any]) -> bool:
+    """Whether what is under :data:`PIECES` in ``record`` can have been cut from a longer text."""
+    return not HAS_PIECES.isdisjoint(record) or any(keys <= record.keys() for keys in _TOGETHER)
 
 
 def kind_of(key: str) -> str:

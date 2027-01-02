@@ -524,6 +524,7 @@ def _fill(*texts, **meta):
 def _light(tool, given):
     action = {"mempalace_update_drawer": ("palace_exec", "action", "update_drawer")}
     action["mempalace_get_drawer"] = ("palace_query", "target", "drawer")
+    action["mempalace_diary_read"] = ("palace_query", "target", "diary_read")
     name, key, said = action[tool]
     return _call(name, {key: said, **given}, light.dispatch_light_stdio_request)
 
@@ -565,12 +566,15 @@ READERS = {
     "in a wing": lambda drawer: _said(
         _call("mempalace_list_drawers", {"wing": "[HOST_1]", "include_content": True})
     )["drawers"][0],
+    "in the diary": lambda drawer: _said(
+        _call("mempalace_diary_read", {"agent_name": "bob", "wing": "[HOST_1]"})
+    )["entries"][0],
 }
 
 
 @pytest.mark.parametrize("read", READERS.values(), ids=READERS)
 def test_a_drawer_shows_the_same_text_whatever_the_call_opened(served, read):
-    drawer = _in_a_wing_with_a_name()
+    drawer = _in_a_wing_with_a_name(room="diary", agent="bob")
     shown = read(drawer)["content"]
     assert shown == NO_NAME_SHOWN == _shown(NO_NAME)
     for text, stored in ((shown, NO_NAME), (shown + "\nA line.", NO_NAME + "\nA line.")):
@@ -617,6 +621,17 @@ def test_a_drawer_in_many_pieces_is_written_back_as_a_whole(served):
         shown = _said(_call("mempalace_get_drawer", {"drawer_id": piece}))["content"]
         _call("mempalace_update_drawer", {"drawer_id": piece, "content": shown})
         assert was in _rows().values()
+
+
+@pytest.mark.parametrize("ask", [_call, _light], ids=["full", "light"])
+def test_a_long_entry_of_the_diary_shows_no_part_of_a_name(served, ask):
+    """Each of its pieces is an entry there, and one of them ends in the middle of a name."""
+    given = {"agent_name": "bob", "entry": "w" * 795 + " [PERSON_1] met them. " + "a lamp " * 100}
+    assert _said(_call("mempalace_diary_write", given))["chunks"] == 2
+    assert sorted(text[:8] for text in _rows().values()) == ["as Vren ", "w" * 8]
+    said = _said(ask("mempalace_diary_read", {"agent_name": "bob"}))["entries"]
+    shown = sorted(entry["content"] for entry in said)
+    assert shown[0].startswith("[PERSON_1] met them.") and shown[1] == "w" * 795 + " [PERSON_1]"
 
 
 def test_the_answer_says_what_stayed_and_none_of_the_words(served):
