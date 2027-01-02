@@ -129,6 +129,13 @@ def test_a_name_with_a_part_that_cannot_be_put_back_has_one(cfg):
     assert shown("entity", "zoecodes/shop") == "zoecodes/shop"
 
 
+def test_a_repository_with_a_hidden_name_is_shown_the_same_by_a_second_reading():
+    once = shown("entity", "zoecodes/harbour-box")
+    assert once == "zoecodes/[HOST_1]" and shown("entity", once) == once
+    once = shown("entity", "zoecodes/kostas_vren")
+    assert unmarked(once) == "zoecodes/[PERSON_1]" and shown("entity", once) == once
+
+
 def test_a_name_with_a_stand_in_of_its_own_has_one():
     """Somebody wrote it so. Alone it would be taken for the words of the list."""
     for key in ("wing", "room", "entity"):

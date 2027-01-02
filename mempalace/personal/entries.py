@@ -40,13 +40,12 @@ from typing import (
 )
 
 from .. import fsio, paths
-from .listed import Listed, spelled
+from .listed import STAND_IN, Listed, spelled
 from .reading import WORD
 
 Entries = Dict[str, Tuple[str, ...]]
 
 ENTRY = re.compile(r"([A-Z]{2,16})_([1-9][0-9]{0,3})")
-STAND_IN = re.compile(r"\[([A-Z]+_[0-9a-f]+)(?:\.[0-9]+)?\]")
 FORM_LIMIT = 200
 
 

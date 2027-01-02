@@ -115,6 +115,7 @@ def test_a_second_pass_changes_nothing():
             "_",
         ),
         *("zoecodes/shop", "https://github.com/zoecodes/shop", "[redacted token]", "'", "[", "]"),
+        *("zoecodes/", "zoecodes/my-"),
     ]
     for _ in range(2000):
         text = "".join(rng.choice(words) + rng.choice(["", " ", "-"]) for _ in range(6))
@@ -376,6 +377,26 @@ def test_an_old_id_without_its_apostrophe_is_a_name(key):
 def test_another_text_is_read_as_a_text():
     given = {"body": "a mark", "source_file": "/srv/mark/a.md", "type": "mark.read"}
     assert value(given) is given
+
+
+@pytest.mark.parametrize(
+    "text, out",
+    [
+        ("zoecodes/harbour-box", "zoecodes/[HOST_1.2]"),
+        ("zoecodes/harbour-box-notes.", "zoecodes/[HOST_1.2]-notes."),
+        ("zoecodes/my-harbour-box, kostas", "zoecodes/my-[HOST_1.2], [PERSON_2.2]"),
+        ("zoecodes/kostas-85.72.14.9", "zoecodes/[PERSON_2.2]-[HOST_1]"),
+        ("github.com/zoecodes/zoecodes", "github.com/zoecodes/[ACCOUNT_1]"),
+        ("zoecodes/harbour-box/src", "[ACCOUNT_1]/[HOST_1.2]/src"),
+        ("zoecodes/my-harbour-box/src", "[ACCOUNT_1]/my-[HOST_1.2]/src"),
+        ("zoecodes/Kostas Vren/src", "zoecodes/[PERSON_2]/src"),  # "zoecodes/Kostas" and more
+        ("zoecodes/my-Kostas Vren-/src", "zoecodes/my-[PERSON_2]-/src"),
+        ("zoecodes/[Kostas]", "[ACCOUNT_1]/[[PERSON_2.2]]"),
+    ],
+)
+def test_the_name_of_a_repository_can_be_hidden_beside_its_owner(text, out):
+    assert shown(text) == out
+    assert shown(out) == out
 
 
 def test_the_owner_of_a_repository_stays_in_the_graph():

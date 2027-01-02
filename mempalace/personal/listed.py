@@ -31,6 +31,7 @@ from .spans import Hit
 
 EXACT = "="
 ACCOUNT = "ACCOUNT"
+STAND_IN = re.compile(r"\[([A-Z]+_[0-9a-f]+)(?:\.[0-9]+)?\]")
 
 _APOSTROPHE = re.compile("['’]")
 IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
@@ -53,7 +54,9 @@ _CUT = ("οσ", "ου", "ησ", "ασ", "ωσ", "ο", "ε", "η", "α", "ω")
 _GREEK = re.compile("[α-ω]+")
 
 _FORGE = re.compile(r"(?<![\w-])(?:(?:github|gitlab)\.com|(?:codeberg|bitbucket)\.org)[:/]\Z")
-_REPOSITORY = re.compile(r"/[\w.-]+(?![\w/.-])")
+# A text can be read twice on its way out. An owner that is still there before a stand-in was seen to be
+# one the first time, when the name behind it could be read.
+_REPOSITORY = re.compile(rf"/(?:{STAND_IN.pattern}|[\w.-]+(?![\w/.-]))")
 
 
 class _Row(NamedTuple):

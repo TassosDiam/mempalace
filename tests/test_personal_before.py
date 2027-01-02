@@ -76,6 +76,7 @@ TEXTS = [
     "drawer_kostas_vren_notes_0a1b2c3d4e5f60718293a4b5 and ~7bf0, kostas~1234",
     "by KOSTAS%CE%9C, beside a letter that is an escape, and &#65;kostas_vren",
     "github.com/zoecodes/lantern by zoecodes, on HARBOUR_BOX and harbour-box.",
+    "zoecodes/harbour-box, a fork of zoecodes/zoecodes, is beside ZoeCodes/Harbour_Box-kostas.",
     "Kostas",
     "  Kostas\r\n\r\n\tKOSTAS  \n",
     "KOSTAS\n" * 40 + "Kostas\n" * 40,
@@ -94,6 +95,12 @@ CUT = [
 def test_what_was_shown_is_stored_as_it_was(was):
     assert _shown(was) != was or "nobody" in was
     assert _over(was, _shown(was)) == was
+
+
+@pytest.mark.parametrize("was", TEXTS + CUT)
+def test_a_second_reading_shows_the_same(was):
+    """A session in front of a hub reads what the hub has read."""
+    assert _shown(_shown(was)) == _shown(was)
 
 
 @pytest.mark.parametrize("was", TEXTS)
@@ -695,6 +702,7 @@ def test_a_drawer_that_is_not_in_the_palace_is_said_to_be_missing(served):
         ("ren took the caf\u00e9 lamp", "[PERSON_1] took the caf\u00e9 lamp", True),
         ("the caf\u00e9 of Kostas Vren is shut", "the caf\u00e9 of [PERSON_1] is shut", True),
         ("the caf\u00e9 is shut", "the caf\u00e9 is shut", False),
+        ("caf\u00e9 is zoecodes/harbour-box", "caf\u00e9 is zoecodes/[HOST_1]", True),
     ],
 )
 def test_the_bytes_of_a_piece_are_those_of_what_is_shown(served, text, shown, hidden):
