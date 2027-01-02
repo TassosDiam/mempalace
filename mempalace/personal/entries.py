@@ -40,12 +40,15 @@ from typing import (
 )
 
 from .. import fsio, paths
+from . import rules
 from .listed import STAND_IN, Listed, spelled
 from .reading import WORD
 
 Entries = Dict[str, Tuple[str, ...]]
 
 ENTRY = re.compile(r"([A-Z]{2,16})_([1-9][0-9]{0,3})")
+# One of a rule can be its kind alone (:func:`mempalace.personal.rules.is_one`).
+_WRITTEN = re.compile(r"\[([A-Z]+(?:_[0-9a-f]+)?)(?:\.[0-9]+)?\]")
 FORM_LIMIT = 200
 
 
@@ -63,9 +66,12 @@ def file() -> Path:
 
 
 def stand_ins(text: str, entries: Optional[Container[str]]) -> Iterator["re.Match[str]"]:
-    """The stand-ins in ``text`` of these ``entries``, also of one that holds no form any more; with
-    ``None`` everything that is written as one."""
-    return (m for m in STAND_IN.finditer(text) if entries is None or m[1] in entries)
+    """The stand-ins in ``text`` of these ``entries``, also of one that holds no form any more, and of
+    the rules; with ``None`` everything that is written as one."""
+    for m in _WRITTEN.finditer(text):
+        known = "_" in m[1] if entries is None else m[1] in entries
+        if known or rules.is_one(m[1]):
+            yield m
 
 
 # ── What an entry may hold ───────────────────────────────────────────────

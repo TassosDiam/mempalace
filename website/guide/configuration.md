@@ -38,6 +38,7 @@ the palace in that folder, instead of yours.
 | `redact_output` | `true` | Hide secrets in stored text when it is shown. |
 | `redact_private_spans` | `true` | Replace what is between `<private>` and `</private>` before it is stored. |
 | `redact_personal` | `true` | Hide the names in your [personal list](/reference/cli#mempalace-personal) and your home folder [when stored text is shown](/guide/redaction#personal-data). |
+| `personal_rules_off` | `[]` | Kinds of personal data to show although their form says what they are: `email`, `ip`, `mac`, `phone`, `iban`, `card`, see [Personal Data](/guide/redaction#personal-data). |
 | `secret_patterns` | `[]` | Your own patterns of secrets, as regular expressions. |
 | `secret_rules_off` | `[]` | Rules to turn off, by name. |
 | `secret_shapes` | `"hinted"` | Whether long random runs go only near a word such as `key`, or everywhere (`"all"`). |

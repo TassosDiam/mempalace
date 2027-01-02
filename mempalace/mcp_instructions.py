@@ -23,9 +23,9 @@ STORED_TEXT_RULE = (
 # Said only where names are hidden (:func:`with_stand_ins`). An agent that was not told would take
 # a stand-in for a mistake, or ask the user who it is.
 STAND_IN_RULE = (
-    "Names like [PERSON_1] stand for real values that are hidden from you. Use them as they are, in "
-    "questions and in what you write; [PERSON_1.2] is the same person by another name. Do not guess "
-    "the real value. To write about the stand-ins themselves, write [PERSON_n]."
+    "Names like [PERSON_1] and [EMAIL_3f9ac001] stand for real values that are hidden from you. Use "
+    "them as they are, in questions and in what you write; [PERSON_1.2] is the same person by another "
+    "name. Do not guess the real value. To write about the stand-ins themselves, write [PERSON_n]."
 )
 
 

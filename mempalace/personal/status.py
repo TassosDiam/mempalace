@@ -1,12 +1,14 @@
-"""What ``mempalace status`` says about the personal list. No line repeats anything from it."""
+"""What ``mempalace status`` says about the personal list and the rules beside it. No line repeats
+anything from the list."""
 
 from __future__ import annotations
 
 from typing import Optional
 
 from ..paths import home_as_tilde
+from ..redact import PersonalListUnavailable
 from ..redact_gates import personal_enabled
-from . import entries, palace_record
+from . import entries, palace_record, rules
 
 
 def switch() -> str:
@@ -30,14 +32,33 @@ def line(palace: str) -> Optional[str]:
     return f"Personal list: {palace_record.count(there)} in {home_as_tilde(entries.file())}; {switch()}"
 
 
-def note(palace: str) -> Optional[str]:
-    """What is wrong with the list, or with the list for this palace."""
+def rules_line() -> Optional[str]:
+    """What is hidden without a list, and what is not because the user said so; ``None`` where
+    nothing is hidden, or where :func:`note` tells of the setting."""
+    if not personal_enabled():
+        return None
     try:
+        off = rules.off()
+    except PersonalListUnavailable:
+        return None
+    on = [name for name in rules.RULES if name not in off]
+    said = f"Hidden by their form, in no list: {', '.join(on) or 'none'}"
+    return said + (f"; {rules.SETTING} turns off {', '.join(sorted(off))}" if off else "")
+
+
+def note(palace: str) -> Optional[str]:
+    """What is wrong with the list, with the list for this palace, or with the setting of the
+    rules."""
+    try:
+        rules.off()
         why = palace_record.why_short(palace, len(entries.current().entries))
     except entries.PersonalListUnusable as exc:
         why = f"the {exc} (put that right, or put back a copy of the file)"
+    except PersonalListUnavailable as exc:
+        why = str(exc)
     if not why:
         return None
     said = home_as_tilde(why)
-    until = ". Until then no stored text is shown" if personal_enabled() else ""
-    return f"{said[0].upper()}{said[1:]}{until}"
+    if not said.startswith(rules.SETTING):
+        said = said[0].upper() + said[1:]
+    return said + (". Until then no stored text is shown" if personal_enabled() else "")

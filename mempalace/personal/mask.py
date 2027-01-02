@@ -1,10 +1,11 @@
 """What an agent sees in place of the user's own data.
 
 A form of the personal list is shown as its stand-in, ``[PERSON_1]``, and the home folder as ``~``.
+What a rule knows by its form is shown as ``[EMAIL_c5658306]`` (:mod:`mempalace.personal.rules`).
 What is stored keeps the real words: :mod:`mempalace.redact_gates` puts what it shows through here,
 after it hid the secrets.
 
-A placeholder and a stand-in of this list are never read again, so a text can pass twice: the second
+A placeholder and a stand-in of this list or of a rule are never read again, so a text can pass twice: the second
 time hides the same, or a little more where two words came together. They are known by their whole
 form: a bracket that only begins like one is a text, and a name can stand in it.
 """
@@ -13,11 +14,11 @@ from __future__ import annotations
 
 import re
 import threading
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Optional, Tuple
 
 from .. import paths, redact as _redact
 from ..redact_gates import keys_apart
-from . import entries as _entries, names as _names, palace_record
+from . import entries as _entries, given, names as _names, palace_record, rules
 from .edges import Edges
 from .fields import (
     FIELDS,
@@ -37,16 +38,27 @@ from .reading import Reading, readings
 from .spans import HOME, Hit, widest
 
 _KEPT = ""  # the name of a place that is left as it is
+# How many values in a row can touch each other. Each time takes as long as the text.
+_ROUNDS = 4
+_REACH = 400  # as far as one reaches, with each letter of it written as an escape
+_TOUCHES = re.compile(r"[\w:@%+\-]")
 # A wing, an id or a file in a sentence: a tool joined words with "_", or put it in quotes.
 _JOINED = re.compile(r"[\w.-]+")
 _QUOTED = re.compile(r"""(?<!\w)'[^'\n]{1,200}'(?!\w)|"[^"\n]{1,200}"|`[^`\n]{1,200}`""")
 
 
 class Known:
-    """What is hidden on this machine: the personal list and the home folder."""
+    """What is hidden on this machine: the personal list, the home folder, and what the rules find
+    that are not ``off``."""
 
-    def __init__(self, entries: _entries.Entries, listed: Listed, homes: Tuple[str, ...]):
-        self.entries, self.listed, self.homes = entries, listed, homes
+    def __init__(
+        self,
+        entries: _entries.Entries,
+        listed: Listed,
+        homes: Tuple[str, ...],
+        off: FrozenSet[str] = frozenset(),
+    ):
+        self.entries, self.listed, self.homes, self.off = entries, listed, homes, off
         self.edges = Edges(entries, homes)
         self.marked: _names.Marked = {}
 
@@ -57,6 +69,7 @@ class Mask:
 
     def __init__(self, known: Known, opened: Optional[Opened] = None):
         self._known, self._opened = known, opened
+        self._called: Optional[rules.Called] = None
         self.marks = True  # behind the names that take one; for whoever gives a name to a tool
         self.hidden = 0
 
@@ -78,8 +91,9 @@ class Mask:
         return Mask(self._known, opened)
 
     def form(self, name: str) -> Optional[str]:
-        """What the stand-in ``name``, without brackets, stands for."""
-        return self._known.listed.form(name)
+        """What the stand-in ``name``, without brackets, stands for, as far as that is known."""
+        words = self._known.listed.form(name)
+        return given.value(name) if words is None else words
 
     def found(self, text: str, names: bool, piece: bool = False) -> List[Hit]:
         """What :meth:`text` would hide, in order."""
@@ -128,6 +142,7 @@ class Mask:
                 out.append(text[hit.start : hit.end])
                 continue
             out.append(HOME if hit.name == HOME else f"[{hit.name}]")
+            rules.remember(hit.name, text[hit.start : hit.end])
             self.hidden += 1
         out.append(text[at:ends])
         return "".join(out)
@@ -135,7 +150,13 @@ class Mask:
     def _hits(self, text: str, names: bool, piece: bool, said: bool = False) -> List[Hit]:
         known = self._known
         reads = list(readings(text))
-        found = [*known.listed.hits(text, names, reads), *_homes(known.homes, reads)]
+        found = self._of_the_list(text, names, piece, reads)
+        found += _homes(known.homes, reads)
+        by_rules = list(rules.hits(text, names, reads, self._call, known.off))
+        if piece:
+            by_rules += rules.cut_hits(text, self._call, known.off)
+        found += by_rules
+        found += self._beside(text, by_rules, names, piece)
         if said:
             is_name = bytearray(len(text))
             joined = (m for m in _JOINED.finditer(text) if "_" in m.group())
@@ -145,14 +166,13 @@ class Mask:
             if 1 in is_name or opened is not None:
                 found += [
                     hit
-                    for hit in known.listed.hits(text, True, reads)
+                    for hit in (
+                        *known.listed.hits(text, True, reads),
+                        *rules.hits(text, True, reads, self._call, known.off),
+                    )
                     if is_name.find(0, hit.start, hit.end) < 0
                     or (opened is not None and opened.is_name(hit.name))
                 ]
-        if piece:
-            found += known.edges.hits(text)
-        for m in _redact._KEEP.finditer(text) if "[redacted " in text else ():
-            found += known.edges.beside(text, *m.span())
         # A drawer shows the same text whatever a call opened: an agent writes it back.
         if self._opened is not None and not piece:
             found += self._opened.hits(text, reads, said)
@@ -166,8 +186,51 @@ class Mask:
             found = [hit for hit in found if taken.find(1, hit.start, hit.end) < 0]
         return sorted([*widest(found, len(text)), *kept])
 
+    def _of_the_list(
+        self, text: str, names: bool, piece: bool, reads: Optional[List[Reading]] = None
+    ) -> List[Hit]:
+        """The forms of the list in ``text``, and the parts of one where it or a value was cut."""
+        return [*self._known.listed.hits(text, names, reads), *self._parts(text, piece)]
+
+    def _parts(self, text: str, piece: bool) -> List[Hit]:
+        edges = self._known.edges
+        found = list(edges.hits(text)) if piece else []
+        for m in _redact._KEEP.finditer(text) if "[redacted " in text else ():
+            found += edges.beside(text, *m.span())
+        return found
+
+    def _beside(self, text: str, hits: List[Hit], names: bool, piece: bool) -> List[Hit]:
+        """What touches one of ``hits``, and is a word of its own once that is hidden: a name of the
+        list, or another value."""
+        known, found, apart = self._known, [], text
+        for _ in range(_ROUNDS):
+            # Of two that overlap only the one that is hidden is gone.
+            apart, places = _without_those_that_touch(apart, widest(hits, len(text)))
+            if not places:
+                break
+            touching, hits = {at for place in places for at in place}, []
+            # To a pattern it can be a part of the same with a mark between them too.
+            near = {at + step for at in touching for step in (-1, 0, 1)}
+            for begins, ends in _around(places, len(text)):
+                part = apart[begins:ends]
+                reads = list(readings(part))
+                of_list = known.listed.hits(part, names, reads)
+                by_rules = rules.hits(part, names, reads, self._call, known.off)
+                for some, edges in ((of_list, touching), (by_rules, near)):
+                    for start, end, name, rank in some:
+                        hit = Hit(begins + start, begins + end, name, rank)
+                        if hit.start in edges or hit.end in edges:
+                            hits.append(hit)
+            found += hits
+        return found if apart is text else [*found, *self._parts(apart, piece)]
+
+    def _call(self, kind: str, value: str) -> str:
+        if self._called is None:
+            self._called = rules.caller()
+        return self._called(kind, value)
+
     def _left_alone(self, text: str) -> List[Hit]:
-        """The placeholders in ``text``, and the stand-ins of this list."""
+        """The placeholders in ``text``, and the stand-ins of this list and of the rules."""
         if "[" not in text:
             return []
         kept = [Hit(*m.span(), _KEPT) for m in _redact._KEEP.finditer(text)]
@@ -219,6 +282,32 @@ class Mask:
         return value if all(out[key] is value[key] for key in value) else out
 
 
+def _without_those_that_touch(text: str, hits: Iterable[Hit]) -> Tuple[str, List[Tuple[int, int]]]:
+    """``text`` with a blank for each letter of those ``hits`` that something touches, a letter or a
+    mark that can be a part of a value, and where they are."""
+    pieces, places, at = [], [], 0
+    for start, end, *_ in sorted(hits):
+        beside = text[max(0, start - 1) : start], text[end : end + 1]
+        if start >= at and any(map(_TOUCHES.match, beside)):
+            pieces += text[at:start], " " * (end - start)
+            places.append((start, end))
+            at = end
+    return ("".join((*pieces, text[at:])), places) if places else (text, places)
+
+
+def _around(places: Iterable[Tuple[int, int]], length: int) -> Iterator[Tuple[int, int]]:
+    """The parts of a text that hold all that can touch one of ``places``. They do not overlap, so
+    together they are no longer than it."""
+    begins = ends = 0
+    for start, end in places:
+        if start - _REACH > ends:
+            if ends:
+                yield begins, ends
+            begins = start - _REACH
+        ends = min(length, end + _REACH)
+    yield begins, ends
+
+
 def _homes(homes: Iterable[str], reads: Iterable[Reading]) -> List[Hit]:
     return [
         Hit(back(m.start()), back(m.end()), HOME)
@@ -233,8 +322,14 @@ def _homes(homes: Iterable[str], reads: Iterable[Reading]) -> List[Hit]:
 
 
 def without_a_list() -> Mask:
-    """A mask for what is said while the list cannot be used: it knows the home folder alone."""
+    """A mask for what is said while the list, or a setting, cannot be used: it knows the home folder
+    and every rule."""
     return Mask(Known({}, Listed({}), paths.home_folders()))
+
+
+def of_the_rules() -> Mask:
+    """A mask that hides what the rules find, and nothing of the list."""
+    return Mask(Known({}, Listed({}), (), rules.off()))
 
 
 _lock = threading.Lock()
@@ -254,9 +349,10 @@ def current(opened: Optional[Opened] = None) -> Mask:
         why = palace_record.check(personal.entries)
     if why:
         raise _redact.PersonalListUnavailable(why)
-    homes = paths.home_folders()
+    homes, off = paths.home_folders(), rules.off()
     with _lock:
         known = _cached
-        if known is None or known.entries is not personal.entries or known.homes != homes:
-            _cached = known = Known(personal.entries, personal.listed, homes)
+        is_same = known is not None and known.entries is personal.entries
+        if not is_same or (known.homes, known.off) != (homes, off):
+            _cached = known = Known(personal.entries, personal.listed, homes, off)
         return Mask(known, opened)

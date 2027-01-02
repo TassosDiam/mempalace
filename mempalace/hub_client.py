@@ -258,17 +258,21 @@ AS_WRITTEN = "mempalace/as_written"
 
 
 def _redact_request(request: Mapping):
-    """A ``tools/call`` request with its arguments redacted; any other request as it is."""
+    """A ``tools/call`` request as it is sent: with the stand-ins opened that the hub could not open,
+    and then with its arguments redacted. Any other request as it is."""
     if not isinstance(request, Mapping) or request.get("method") != "tools/call":
         return request
     params = request.get("params")
     if not isinstance(params, Mapping) or not isinstance(params.get("arguments"), Mapping):
         return request
     from .redact import SecretPatternsUnavailable, why_unavailable
-    from .redact_gates import redact_tool_arguments
+    from .redact_gates import redact_tool_arguments, reveal_for_a_hub
 
+    name, arguments = str(params.get("name")), params["arguments"]
     try:
-        arguments = redact_tool_arguments(str(params.get("name")), params["arguments"])
+        if not written_as_is(params):
+            arguments = reveal_for_a_hub(name, arguments)
+        arguments = redact_tool_arguments(name, arguments)
     except SecretPatternsUnavailable as exc:
         raise HubRedactionUnavailable(f"{why_unavailable(exc)}; nothing was sent") from exc
     if arguments is params["arguments"]:
@@ -440,8 +444,10 @@ class HubClient:
 
         A tool call's arguments have their secrets redacted first, so nothing this process
         would not store reaches another one (mempalace.redact_gates). Stand-ins are sent as they
-        are: the hub runs the tool, and puts the names back."""
-        body = dumps_internal(_redact_request(request)).encode("utf-8")
+        are: the hub runs the tool, and puts the names back. Only what this process alone
+        remembers it puts back itself."""
+        request = _redact_request(request)
+        body = dumps_internal(request).encode("utf-8")
         check = _check_of_names(request)
         with self._open(f"{self.base_url}/mcp", body, timeout, check) as response:
             raw = response.read()

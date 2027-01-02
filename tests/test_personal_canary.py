@@ -2,15 +2,23 @@
 stands for, and nothing that was stored shows it when it is read again."""
 # ruff: noqa: F811  (the fixtures of the old palace)
 
+import itertools
 import json
 
 import pytest
-from _old_palace import LISTED, _call, hidden_names, names_in, settings  # noqa: F401
+from _old_palace import (  # noqa: F401
+    BY_FORM,
+    LISTED,
+    _call,
+    hidden_names,
+    names_in,
+    settings,
+)
 from test_personal_answers import palace  # noqa: F401
 
 from mempalace import mcp_light_server as light
 from mempalace.mcp_server import TOOLS, StandInRefused, validate_tool_arguments
-from mempalace.personal import entries
+from mempalace.personal import entries, mask
 
 WHERE = {"wing": "shop", "room": "general"}
 WHO = {"stream": "project/shop", "room": "general", "from_agent": "bob"}
@@ -69,6 +77,14 @@ FORMS = [
 LENGTHS = [*range(24, 42, 2), *range(104, 132, 3), *range(186, 202, 2), 238, 244, 250, 490, 1990]
 FORMS += ["a stone " * 300 + "{}"] + [("old stone " * 200)[: n - 1] + " {}" for n in LENGTHS]
 STAND_INS = [f"[{name}]" for name in (*LISTED, "PERSON_1.2", "PERSON_1.3")]
+
+
+def _stand_ins():
+    """Those of the list, and the ones that were shown for what no list has."""
+    shown = mask.current()
+    given = [shown.text(value) for value, _ in BY_FORM.values()]
+    assert all(one.startswith("[") and one.endswith("]") for one in given)
+    return [one for pair in itertools.zip_longest(given, STAND_INS) for one in pair if one]
 
 
 def _places(schema, before=()):
@@ -190,8 +206,9 @@ READERS = [
 @pytest.mark.parametrize("door", ["full", "light"])
 @pytest.mark.parametrize("tool, place", ARGUMENTS, ids=_named)
 def test_no_answer_says_what_it_stands_for(there, tool, place, door):
+    stand_ins = _stand_ins()
     for n, form in enumerate(FORMS):
-        given = _given(tool, place, form.format(STAND_INS[n % len(STAND_INS)]), there)
+        given = _given(tool, place, form.format(stand_ins[n % len(stand_ins)]), there)
         answer = (_call if door == "full" else _light)(tool, given)
         if answer is None:
             assert door == "light"

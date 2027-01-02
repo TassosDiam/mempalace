@@ -13,6 +13,7 @@ import unicodedata
 from types import SimpleNamespace
 
 import pytest
+from conftest import use_stable_embeddings
 
 from mempalace import mcp_server
 from mempalace.config import MempalaceConfig
@@ -62,11 +63,24 @@ LISTED = {
     "ACCOUNT_1": ("zwixplum",),
     "USER_1": ("=jqzorva",),
 }
+# And what no list has to name. Each with what may be left of it nowhere, in any writing of the tools.
+# Where a text was cut, a name without its "@" or a phone without its "+30" is one like any other.
+BY_FORM = {
+    "EMAIL": ("brozwik.tal@kvintorp.gr", r"(?:tal[\W_]|@)kvintorp"),
+    "IP": ("91.138.77.204", r"138\.77\.204"),
+    "IPV6": ("2a02:587:4c1f:9900::17", r"587[\W_]4c1f"),
+    "MAC": ("d8:bb:c1:0a:7e:52", r"bb[\W_]?c1[\W_]?0a[\W_]?7e"),
+    "PHONE": ("+30 694 731 5528", r"\+30[\W_]?694[\W_]?731"),
+    "IBAN": ("GR16 0110 1250 0000 0001 2300 695", r"0110[\W_]?1250"),
+    "CARD": ("4539 1488 0343 6467", r"1488[\W_]?0343"),
+}
+_LEFT_OF_ONE = re.compile("|".join(left for _, left in BY_FORM.values()))
 NAMES = "names"  # a kind of text beside those of KINDS
 EACH = (*KINDS, NAMES)
 NAMED = (
     "Kzostas Vrendolak and Ξένια Δρακοζύγου of Zyblonkraft (pluvnik@zyrqof.example, "
-    "+30 694 555 0187) keep /home/jqzorva/quaymazt_box/zwixplum on quaymazt-box, 10.77.3.41"
+    "+30 694 555 0187) keep /home/jqzorva/quaymazt_box/zwixplum on quaymazt-box, 10.77.3.41; "
+    + ", ".join(value for value, _ in BY_FORM.values())
 )
 _LETTERS = "kzostas vrendolak ξενια δρακοζυγου zyblonkraft quaymazt pluvnik zyrqof zwixplum jqzorva"
 _PIECES = {word[i : i + 4] for word in _LETTERS.split() for i in range(len(word) - 3)}
@@ -75,12 +89,13 @@ _START_OF_IP = re.compile(r"(?<![:\d])10\.77(?!\d)")  # not the seconds of a tim
 
 
 def names_in(text):
-    """The pieces of listed values in ``text``, four letters long, whatever their case and accents."""
+    """The pieces of listed values in ``text``, four letters long, whatever their case and accents, and
+    what is left of one of :data:`BY_FORM`."""
     text = text if isinstance(text, str) else json.dumps(text, ensure_ascii=False)
     plain = unicodedata.normalize("NFD", text.casefold())
     plain = "".join(c for c in plain if not unicodedata.combining(c))
     found = {piece for piece in _PIECES if piece in plain}
-    return sorted(found | set(_START_OF_IP.findall(plain)))
+    return sorted(found | set(_START_OF_IP.findall(plain)) | set(_LEFT_OF_ONE.findall(plain)))
 
 
 # Settings that stop the detector. A configured pattern can be a password that someone wrote as it is.
@@ -194,6 +209,7 @@ def old(tmp_path_factory):
     )
     planted, ids = Planted(), {}
     with pytest.MonkeyPatch.context() as mp:
+        use_stable_embeddings(mp)
         mp.setenv("MEMPALACE_CONFIG_DIR", str(folder / "palace-config"))
         mp.setenv("MEMPALACE_REDACT_SECRETS", "0")
         mp.setenv("MEMPALACE_REDACT_OUTPUT", "0")

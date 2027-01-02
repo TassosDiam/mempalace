@@ -41,13 +41,14 @@ again when it leaves: :mod:`mempalace.output_filter` puts every answer of a serv
 switch of its own, ``redact_output`` and ``MEMPALACE_REDACT_OUTPUT``, with the rules of the one
 below, and works also while the gates are off. It changes what is shown, never what is stored.
 
-The user's own data, the names in their list and their home folder, is stored as it is and hidden
-in the same functions when it is shown, unless ``redact_personal``, ``MEMPALACE_REDACT_PERSONAL`` or
-the filter is off (:func:`personal_enabled`, :mod:`mempalace.personal.mask`). A stand-in
-that an agent was shown is not what the user said, so in the arguments of a tool the real words are
-put back in its place (:func:`reveal_arguments`, :mod:`mempalace.personal.reveal`). Where nothing
-does that, a write that holds one is refused (:func:`why_not_stored`). An embedding endpoint and a
-model get stand-ins (:func:`without_names`).
+The user's own data is stored as it is and hidden in the same functions when it is shown: the names
+in their list, their home folder, and what its form says is personal, as an e-mail address
+(:mod:`mempalace.personal.rules`). That is so unless ``redact_personal``,
+``MEMPALACE_REDACT_PERSONAL`` or the filter is off (:func:`personal_enabled`,
+:mod:`mempalace.personal.mask`). A stand-in that an agent was shown is not what the user said, so in
+the arguments of a tool the real words are put back in its place (:func:`reveal_arguments`,
+:mod:`mempalace.personal.reveal`). Where nothing does that, a write that holds one is refused
+(:func:`why_not_stored`). An embedding endpoint and a model get stand-ins (:func:`without_names`).
 
 ``redact_secrets`` in ``config.json`` turns every gate off when it is the JSON value ``false``; any
 other value leaves them on, with a warning. ``MEMPALACE_REDACT_SECRETS`` in the environment wins
@@ -72,6 +73,7 @@ import hashlib
 import inspect
 import json
 import re
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterator, NamedTuple, Optional, Tuple
@@ -1176,6 +1178,27 @@ def reveal_query(query: str) -> str:
     if opened == query:
         return query
     return redact_tool_arguments("mempalace_search", {"query": opened})["query"]
+
+
+@_fail_closed
+def reveal_for_a_hub(tool_name: str, arguments):
+    """The arguments of a tool that a hub is to run, with the real values in the place of the
+    stand-ins that only this process can open: it gave them by a rule, when it answered a call itself
+    (:func:`mempalace.personal.reveal.for_a_hub`). The hub opens the others.
+
+    Only a process that loaded the tools has run one. A thin proxy has not, and does not load them for
+    this: what it cannot open goes as it is."""
+    server = sys.modules.get("mempalace.mcp_server")
+    tool = getattr(server, "TOOLS", {}).get(tool_name)
+    if not arguments or tool is None or not personal_enabled():
+        return arguments
+    from .personal import given, reveal
+
+    if given.nothing():
+        return arguments
+    opened, way = reveal.for_a_hub(arguments, tool.get("holds", {}))
+    _remember(way)
+    return opened if way.opened else arguments
 
 
 def _remember(way) -> None:

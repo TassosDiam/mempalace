@@ -13,13 +13,14 @@ from __future__ import annotations
 import re
 from typing import Iterable, Optional, Sequence
 
+from . import rules
 from .before import Before
 from .mask import Mask
 from .reveal import Arguments
 from .spans import HOME
 
 # A model can leave the brackets out.
-_BARE = re.compile(r"(?<![\w\[])[A-Z]+_[0-9]+(?:\.[0-9]+)?(?![\w\]])")
+_BARE = re.compile(rf"(?<![\w\[]){rules.WITHOUT_BRACKETS}(?![\w\]])")
 
 
 class Answers:

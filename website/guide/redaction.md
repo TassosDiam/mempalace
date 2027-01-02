@@ -58,13 +58,31 @@ Names have no form that a rule could know, so you list them: [`mempalace persona
 
 The number tells the entries apart, and the digit after the dot says which form of the name was there. What is stored keeps the real words, so your own search finds them, and a backup or an export with the filter off has them. It covers all that is shown to an agent, and what a command prints of files and folders too.
 
-This is on by default, and without a list only the home folder is hidden. `"redact_personal": false` in `config.json` shows the names again, and `MEMPALACE_REDACT_PERSONAL=0` does so for one command or one server.
+Some personal data does have a form, and is hidden without a list:
+
+| Rule | Stored | Shown |
+|------|--------|-------|
+| `email` | `write to maria@kettle.gr` | `write to [EMAIL_3f9ac001]` |
+| `ip` | `the office is 85.72.14.9` | `the office is [IP_c01d92be]` |
+| `mac` | `the printer d8:bb:c1:0a:7e:52` | `the printer [MAC_77b0e4f2]` |
+| `phone` | `call +44 20 7946 0958` | `call [PHONE_0be51c9d]` |
+| `iban` | `to GR16 0110 1250 0000 0001 2300 695` | `to [IBAN_e2a6180b]` |
+| `card` | `paid with 4539 1488 0343 6467` | `paid with [CARD_5d3c7f14]` |
+
+The digits are made of the value with a [key that only your machine has](#when-it-cannot-work), so the same address looks the same everywhere. `"personal_rules_off": ["ip"]` in `config.json` turns single rules off.
+
+- **What belongs to nobody stays:** `no-reply@` and `git@` addresses, private networks such as `192.168.1.5`, the addresses of Tailscale, `8.8.8.8`, the version of a program, and the MAC that a container made up.
+- **What needs a word to be known stays too.** A phone is found with the code of its country, as `+44` or `0044`, and with as many digits as numbers have there. An IBAN and a card are found when their check digits are right. Put any other number in your list.
+- **Where a drawer begins or ends inside a value**, the part that is there is hidden when it is long enough to be known: ten digits of a card in its groups, three numbers of an IP. What is before the `@` of an address or behind it, or the end of a phone without its country code, can be seen there.
+
+`redact_personal` is on by default, and without a list these and the home folder are hidden. `"redact_personal": false` in `config.json` shows the names again, and `MEMPALACE_REDACT_PERSONAL=0` does so for one command or one server.
 
 - **An agent can use a stand-in as the name.** In a question, in the name of a wing or an agent, and in a text to store, MemPalace puts the real words back. What is stored holds the name, and the answer shows the stand-in again.
 - **Some stay as they are written.** In `x[PERSON_1]y` the name would be shown, so the stand-in is stored, and the answer lists it under `kept_as_text`. The same goes for one that stands for nothing in your list. Where that would change what a call means, as in an id, a path or the name of a wing, the call is refused and the message says why.
 - **The same holds in the terminal and in Hermes.** `mempalace search "where is [PERSON_1]" --wing "[PERSON_1]"` looks for the name, and `mempalace logstream append` stores it. A folder of yours that is really called `[PERSON_1]` stays that folder.
 - **A model that helps with your palace reads stand-ins too.** What it says of them is kept with the real words: in a closet, in the plan of `mempalace kg normalize`, and in what `mempalace rooms propose` says of a room. A room that it names after a stand-in is refused.
-- **Names come back only from your own list.** What a hook stores from a conversation stays word for word.
+- **One from a rule is known to the server that showed it, until that stops.** Nothing of it is written to a file. In a later session the agent has to read the drawer again first: until then the stand-in is kept as text, or the call is refused. One that is already in the drawer that an agent changes stays what it was.
+- **Names come back only from your own list and from what was shown.** What a hook stores from a conversation stays word for word.
 - **A patch is refused too** when names in it are hidden, since it would not apply. `mempalace artifact get ID --out FILE` writes it to a file as it was stored.
 - **Another machine of yours gets the real words** when it asks for the agent logstream.
 - **The log of a server has no names either**, so you can copy lines of it into a report. That holds for its stderr and for `MEMPALACE_LOG_FILE`. An application that loads the server itself keeps its own log as it is, and so does `hook.log`.
@@ -99,6 +117,7 @@ They go in [`config.json`](/guide/configuration#global-config):
 | `redact_output` | `true` | Hide secrets in stored text when it is shown |
 | `redact_private_spans` | `true` | Replace `<private>` text before it is stored |
 | `redact_personal` | `true` | Hide the names in your [personal list](/reference/cli#mempalace-personal) and your home folder when stored text is shown, see [Personal Data](#personal-data). `redact_output: false` turns this off too |
+| `personal_rules_off` | `[]` | Kinds of personal data to show, by the names [above](#personal-data): `["ip", "mac"]` |
 | `secret_patterns` | `[]` | Your own patterns, as Python regular expressions. Write the form of a secret, never a secret. Keep to a prefix and a set of characters, without numbered group references. Write a flag as `(?i:…)` |
 | `secret_rules_off` | `[]` | Rules to turn off, by the names [below](#rules) |
 | `secret_shapes` | `"hinted"` | `"hinted"` takes a long random run only near a word such as `key` or `token`. `"all"` takes every one, also digests and names in code |
@@ -138,7 +157,7 @@ To see what the rules take out of your own sessions before you store them, run [
 
 ## When It Cannot Work
 
-A pattern that does not compile, an unknown rule name or a `config.json` that does not parse stops every write and every search. The message names the setting to fix. Nothing is stored or shown unread. `mempalace status` still answers and says what is wrong. Once the setting is fixed, a session that is open goes on.
+A pattern that does not compile, an unknown name in `secret_rules_off` or `personal_rules_off`, or a `config.json` that does not parse stops every write and every search. The message names the setting to fix. Nothing is stored or shown unread. `mempalace status` still answers and says what is wrong. Once the setting is fixed, a session that is open goes on.
 
 The key for the digits is in `redaction.key`, beside `config.json`. MemPalace makes it, and only you can read it. Keep it out of backups that others can read. If it is damaged, nothing is stored until you repair or remove it, while reading works and the placeholders have no digits. A new key gives other digits for the same secret.
 
@@ -155,7 +174,7 @@ With `redact_personal` on, the hub is the one that puts a name back, so it needs
 
 - **A password alone.** `kettle9orchard` in a sentence looks like any other word. It goes only beside a name such as `password`, in a URL, in a login such as `curl -u`, or between `<private>` tags.
 - **A number in a data field.** `{"pin": 4821}` stays, `{"pin": "4821"}` does not.
-- **Personal data that you did not list.** Names, e-mail addresses, phone numbers and card numbers stay, unless they are in your [personal list](#personal-data). Where stored text can go is a setting of its own, see [Network Access](/guide/network).
+- **Personal data that you did not list.** Names, addresses and customers stay, unless they are in your [personal list](#personal-data). So do a phone number without its country code, and the number of an identity card or of a tax office. Where stored text can go is a setting of its own, see [Network Access](/guide/network).
 - **What the assistant already read.** The output of a tool went to the provider of your model during the session. MemPalace changes only what it stores and shows.
 - **Long secrets that are already stored.** A key longer than one drawer, stored before redaction, can still be shown in parts. `mempalace privacy scan` finds those.
 - **Logs of errors.** `hook.log` and the other logs of hooks and servers get no stored text, but an error can quote what caused it. When a Cursor or Antigravity hook cannot parse its input, it keeps the first 4,096 bytes as they came, in `cursor_last_input.log` or `antigravity_last_input.log` under `~/.mempalace/hook_state`. Only you can read those files.

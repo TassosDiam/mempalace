@@ -645,7 +645,7 @@ def test_a_model_is_asked_with_stand_ins_where_a_text_is_from():
 
 # ── What an agent is told about stand-ins ────────────────────────────────
 
-RULE = "Names like [PERSON_1] stand for real values that are hidden from you."
+RULE = "Names like [PERSON_1] and [EMAIL_3f9ac001] stand for real values that are hidden from you."
 
 
 def _told(server):

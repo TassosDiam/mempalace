@@ -176,7 +176,13 @@ def _stable_embedding_function_for_tests(request, monkeypatch):
     if module_name in _REAL_EMBEDDING_TEST_MODULES:
         yield
         return
+    use_stable_embeddings(monkeypatch)
+    yield
 
+
+def use_stable_embeddings(monkeypatch) -> None:
+    """For a fixture of a whole module too, which is made before the one above: what it stores is else
+    embedded by another function than what a test asks."""
     ef = _StableTestEmbeddingFunction()
 
     from chromadb.api.types import DefaultEmbeddingFunction
@@ -194,7 +200,6 @@ def _stable_embedding_function_for_tests(request, monkeypatch):
         chroma_mod.ChromaBackend, "_resolve_embedding_function", staticmethod(lambda **_: ef)
     )
     monkeypatch.setattr(embedding_wrapper, "_embed_texts", lambda texts, **_: ef(input=list(texts)))
-    yield
 
 
 def _reset_loaded_mcp_writer_state(mcp_server) -> None:
@@ -370,14 +375,16 @@ def _fresh_one_shot_warnings():
 
 @pytest.fixture(autouse=True)
 def _no_palace_of_another_test():
-    """Forget the palaces that a command of an earlier test was given with ``--palace``.
+    """Forget the palaces that a command of an earlier test was given with ``--palace``, and the
+    values that an earlier test was shown.
 
     The process keeps them as long as it runs, and a palace that was used with a longer list of names
     stops every answer. So whether a test passed hung on which others ran before it in its process.
     """
-    from mempalace.personal import palace_record
+    from mempalace.personal import given, palace_record
 
     palace_record._given.clear()
+    given.clear()
 
 
 @pytest.fixture(autouse=True)

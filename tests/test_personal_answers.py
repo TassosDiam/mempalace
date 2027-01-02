@@ -246,13 +246,14 @@ def test_a_name_that_a_mine_cut_is_hidden_on_both_sides(palace, hidden_names, mo
     def texts():
         listed = _json(_call("mempalace_list_drawers", asked))["drawers"]
         ids = [row["drawer_id"] for row in listed]
-        found = _json(_call("mempalace_search", {"query": NAMED, "wing": "shop", "limit": 50}))
+        names = NAMED.partition(";")[0]
+        found = _json(_call("mempalace_search", {"query": names, "wing": "shop", "limit": 50}))
         return listed, _json(_call("mempalace_get_drawers", {"drawer_ids": ids})), found
 
     with monkeypatch.context() as mp:
         mp.setenv("MEMPALACE_REDACT_PERSONAL", "0")
         raw = [row["content"] for row in texts()[0]]
-    cut = [text for text in raw if not text.endswith((".", "10.77.3.41"))]
+    cut = [text for text in raw if not text.endswith((".", "6467"))]
     assert len(raw) > 20 and len(cut) > 10
     for answer in texts():
         assert names_in(answer) == []

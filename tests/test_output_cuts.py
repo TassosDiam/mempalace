@@ -103,6 +103,7 @@ NOT_SHOWN = {
             *("personal/edges.py", "personal/listed.py", "personal/reading.py"),
             *("personal/opened.py", "personal/reveal.py", "personal/spans.py"),
             *("personal/lookup.py", "personal/names.py", "personal/stored.py"),
+            *("personal/numbers.py", "personal/phones.py", "personal/rules.py"),
             "personal/before.py",
         ),
         "they look for what is to be hidden, or for what is asked",
@@ -303,9 +304,15 @@ CUTS = {
         "what stands between two places that were found": [
             "is_name[m.start():m.end()]",
             "taken[hit.start:hit.end]",
+            "apart[begins:ends]",
+            "text[at:]",
             "text[at:ends]",
             "text[at:hit.start]",
+            "text[at:start]",
+            "text[end:end + 1]",
             "text[hit.start:hit.end]",
+            "text[hit.start:hit.end]",
+            "text[max(0, start - 1):start]",
         ],
     },
     "personal/terminal.py": {

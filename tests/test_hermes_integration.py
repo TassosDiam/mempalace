@@ -1125,9 +1125,11 @@ def test_on_memory_write_skips_unknown_target_and_non_add(initialized_provider):
 
 
 @pytest.fixture
-def hidden_names(monkeypatch):
+def hidden_names(monkeypatch, tmp_path):
     from mempalace.personal import entries
 
+    # A palace remembers the list, and no later test has one.
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "1")
     entries.save({"PERSON_1": ("Kostas Vren",)})
 

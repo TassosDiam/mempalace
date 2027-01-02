@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Container, Dict, List, NamedTuple, Optional, S
 
 from .. import redact as _redact
 from ..redact_gates import redact_value
-from . import entries as _entries
+from . import entries as _entries, rules
 from .edges import OF_WORDS
 from .spans import HOME
 
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 BETWEEN = "\n\n"  # two texts that were read together
 _LINE = "\n"  # the start and the end of a line, however many are empty
-_TOKEN = re.compile(rf"{_entries.STAND_IN.pattern}|\w+|\n\s*|[^\w\s]")
+_TOKEN = re.compile(rf"{_entries.STAND_IN.pattern}|{rules.BARE}|\w+|\n\s*|[^\w\s]")
 # What follows a ``~`` in the path of a file, as far as it is compared.
 _PATH = re.compile(r"[^\s'\"`<>|;,)~]{0,400}")
 _TO_A_BLANK = re.compile(r"\S*\s?")

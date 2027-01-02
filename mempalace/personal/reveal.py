@@ -45,10 +45,10 @@ from typing import (
 
 from .. import paths, redact as _redact
 from ..redact import PersonalListUnavailable
-from . import entries as _entries, mask as _mask, names as _names
+from . import entries as _entries, mask as _mask, names as _names, rules
 from .before import Before
 from .edges import OF_WORDS
-from .fields import ID as OF_AN_ID, WING, kind_of
+from .fields import AGENT, ID as OF_AN_ID, WING, kind_of
 from .lookup import Lookup, NotFound, Place
 from .reading import readings
 from .spans import HOME
@@ -62,12 +62,12 @@ KINDS = frozenset((TEXT, QUERY, NAME, ID, PATH, EXACT, OVER, PLAIN, FIELDS))
 
 # A question and an entity take a stand-in without its brackets too: people leave them out.
 _WITHOUT_BRACKETS = frozenset(["entity"])
-_BARE = re.compile(r"(?<!\w)([A-Z]+_[0-9]+(?:\.[0-9]+)?)(?!\w)")
-# One that a rule gave, for a value that is in no list.
+_BARE = re.compile(rf"(?<!\w)({rules.WITHOUT_BRACKETS})(?!\w)")
+# One that a rule gave, also one that is not here.
 _OF_A_RULE = re.compile(r"[A-Z]+_[0-9a-f]{8}")
 _WORD = re.compile(r"[^\W_]{3,}")
 # A stand-in, and what is behind it up to the mark of the name that it is in.
-_MARKED = re.compile(r"(\b[A-Z]+_[0-9]+(?:\.[0-9]+)?(?:\][^\s~]{0,200})?)" + _names.MARK.pattern)
+_MARKED = re.compile(rf"(\b{rules.WITHOUT_BRACKETS}(?:\][^\s~]{{0,200}})?)" + _names.MARK.pattern)
 # How often a text is read again after some of it was closed. Each time takes as long as the text.
 _ROUNDS = 4
 
@@ -197,14 +197,28 @@ class Arguments:
             raise glued
         if is_name:
             # The tools write a name in a way of their own, and answer with that.
-            there = [hit.name for hit in self._mask.found(out, names=True)]
-            for spelled in _spellings(out):
-                if [hit.name for hit in self._mask.found(spelled, names=True)] != there:
-                    raise glued
+            if not self._is_hidden_as_written(out, where):
+                raise glued
             self.names.update(one.shown for one in found)
             if _kind(where) == WING:  # some tools store a wing as it is given
                 return _names.as_written(out, WING)
         return out
+
+    def _is_hidden_as_written(self, name: str, where: str) -> bool:
+        """Whether the same is hidden in ``name`` however a tool writes it. A rule knows a value by
+        its form, which a slug can take from it: "maria_firm.gr" is no address."""
+        there = self._mask.found(name, names=True)
+        slug, as_an_entity = _spellings(name)
+        by_rules_alone = all(rules.is_one(hit.name) for hit in there)
+        every = (slug, as_an_entity)
+        if there and by_rules_alone and not _is_a_slug(where):
+            every = (as_an_entity,)
+        # In other letters it has another stand-in of the same kind.
+        kinds = [rules.kind_of(hit.name) for hit in there]
+        return all(
+            [rules.kind_of(hit.name) for hit in self._mask.found(spelled, names=True)] == kinds
+            for spelled in every
+        )
 
     def _of_home(self, text: str, where: str) -> str:
         if not _is_looked_for(text, where) or not self._list_is_read():
@@ -527,6 +541,28 @@ def _is_looked_for(text: str, where: str) -> bool:
     )
 
 
+def for_a_hub(
+    arguments: Mapping[str, Any], holds: Mapping[str, str]
+) -> Tuple[Dict[str, Any], Arguments]:
+    """``arguments`` of a tool that a hub runs, with the stand-ins of a rule opened that this process
+    gave: the hub does not remember what they stand for. All else is the hub's to open, and so is
+    an argument that cannot be opened here, for the hub says why. Also gives what opened them."""
+    kinds: Dict[str, str] = {}
+    for kind, names in holds.items():
+        # What is stored is not known here, where one that is put over a text is as in any text.
+        kind = TEXT if kind == OVER else kind
+        kinds[kind] = f"{kinds.get(kind, '')} {names}"
+    way = Arguments(kinds, writes=False, mask=_mask.of_the_rules())
+    out = {}
+    for name, value in arguments.items():
+        is_question = way._kinds.get(name) == QUERY and isinstance(value, str)
+        try:
+            out[name] = way.question(value) if is_question else way.of({name: value})[name]
+        except NotOpened:
+            out[name] = value
+    return out, way
+
+
 def taken(mask: _mask.Mask, name: str) -> Optional[str]:
     """What ``name``, which holds stand-ins, is for a tool that takes a name; ``None`` where the call
     is stopped."""
@@ -540,9 +576,17 @@ def taken(mask: _mask.Mask, name: str) -> Optional[str]:
 def _is_like_one(name: str, entries: Iterable[str]) -> bool:
     """Whether ``name`` is written as a stand-in that an agent can have from somewhere else."""
     kind = name.rpartition("_")[0]
-    return bool(_OF_A_RULE.fullmatch(name)) or any(
-        entry.rpartition("_")[0] == kind for entry in entries
+    return (
+        bool(_OF_A_RULE.fullmatch(name))
+        or rules.is_one(name)
+        or any(entry.rpartition("_")[0] == kind for entry in entries)
     )
+
+
+def _is_a_slug(where: str) -> bool:
+    """Whether a tool writes the argument ``where`` as one: a wing, the one of an agent's diary, and
+    the project of a task in its stream."""
+    return _kind(where) in (WING, AGENT) or where.rpartition(".")[2] == "project"
 
 
 def _spellings(name: str) -> Tuple[str, ...]:

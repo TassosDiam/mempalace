@@ -130,10 +130,12 @@ def test_sorts_response_by_index(monkeypatch):
 
 
 @pytest.mark.parametrize("secrets", ["1", "0"])
-def test_a_name_of_the_personal_list_is_not_sent(monkeypatch, secrets):
+def test_a_name_of_the_personal_list_is_not_sent(monkeypatch, tmp_path, secrets):
     """It follows its own switch, also to an endpoint on this machine: that one can send it on."""
     from mempalace.personal import entries
 
+    # A palace remembers the list, and no later test has one.
+    monkeypatch.setenv("MEMPALACE_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("MEMPALACE_REDACT_SECRETS", secrets)
     monkeypatch.setenv("MEMPALACE_REDACT_PERSONAL", "1")
     entries.save({"PERSON_1": ("Kostas Vren",), "HOST_1": ("harbour-box",)})

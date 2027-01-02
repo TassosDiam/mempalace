@@ -23,7 +23,7 @@ LIST = {
     "PERSON_2": ("Μαρία",),
     "HOST_1": ("harbour-box",),
 }
-RULE = "Names like [PERSON_1] stand for real values that are hidden from you."
+RULE = "Names like [PERSON_1] and [EMAIL_3f9ac001] stand for real values that are hidden from you."
 
 
 @pytest.fixture
